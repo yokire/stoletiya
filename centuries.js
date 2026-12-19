@@ -237,6 +237,97 @@
         return id >= 0 ? nation(id).name : "Вольные земли";
     }
 
+    function fleetById(id) {
+        return (G.fleets || []).filter(function (f) { return f.id === id; })[0] || null;
+    }
+
+    // Море видно, если видно хоть одну область на его берегу
+    function seaVisible(z) {
+        return !visible || G.seas[z].coast.some(function (pid) { return visible[pid]; });
+    }
+
+    // Точка порта на берегу и направление в открытое море
+    function portSpot(p) {
+        if (p.portPt) {
+            return p.portPt;
+        }
+        const S = G.geo.subs;
+        const z = G.seas[p.sea[0]];
+        let best = S[p.city];
+        let bd = Infinity;
+        p.subs.forEach(function (sid) {
+            const sb = S[sid];
+            if (!sb.coastal) {
+                return;
+            }
+            const d = Math.hypot(sb.x - z.x, sb.y - z.y);
+            if (d < bd) {
+                bd = d;
+                best = sb;
+            }
+        });
+        let dx = z.x - best.x;
+        let dy = z.y - best.y;
+        const len = Math.hypot(dx, dy) || 1;
+        dx /= len;
+        dy /= len;
+        p.portPt = { x: best.x, y: best.y, dx: dx, dy: dy, reach: Math.min(55, len * 0.6) };
+        return p.portPt;
+    }
+
+    // Где флот на карте: в центре моря или на пути в соседнее
+    function fleetPos(f) {
+        const A = G.seas[f.sea];
+        const k = (f.owner * 37) % 5;
+        const ox = (k - 2) * 9;
+        const oy = ((f.owner * 13) % 3 - 1) * 7;
+        if (!f.path.length) {
+            return [A.x + ox, A.y + oy];
+        }
+        const B = G.seas[f.path[0]];
+        const t = Math.min(1, (f.prog + hourFraction()) / C.FLEET_HOP_HOURS);
+        return [A.x + (B.x - A.x) * t + ox, A.y + (B.y - A.y) * t + oy];
+    }
+
+    // Кораблик: корпус и парус. war: военный (с флажком цвета страны)
+    function drawShip(x, y, k, sail, war) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(k, k);
+        ctx.fillStyle = war ? "#3b2a1e" : "#7a5332";
+        ctx.beginPath();
+        ctx.moveTo(-8, 1);
+        ctx.lineTo(8, 1);
+        ctx.lineTo(5, 5);
+        ctx.lineTo(-5, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = "#2a1d12";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, 1);
+        ctx.lineTo(0, -10);
+        ctx.stroke();
+        ctx.fillStyle = sail;
+        ctx.beginPath();
+        ctx.moveTo(1, -9);
+        ctx.lineTo(7, -1);
+        ctx.lineTo(1, -1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(-1, -8);
+        ctx.lineTo(-6, -1);
+        ctx.lineTo(-1, -1);
+        ctx.closePath();
+        ctx.fill();
+        if (war) {
+            ctx.fillStyle = "#c0392b";
+            ctx.fillRect(0, -13, 5, 3);
+        }
+        ctx.restore();
+    }
+
     function armyById(id) {
         return G.armies.filter(function (a) { return a.id === id; })[0] || null;
     }
@@ -1639,6 +1730,96 @@
             tokens.push({ kind: "army", id: a.id, x: box.x, y: box.y, w: box.w, h: box.h });
         });
 
+        // Порты, торговые корабли и флоты
+        const tnow = performance.now() / 1000;
+        if (view.s >= 0.9) {
+            G.provinces.forEach(function (p) {
+                if ((!p.tport && !p.wport) || !isVisible(p.id) || !p.sea.length) {
+                    return;
+                }
+                const pt = portSpot(p);
+                const s0 = toScreen(pt.x, pt.y);
+                if (s0[0] < -80 || s0[1] < -80 || s0[0] > cw + 80 || s0[1] > ch + 80) {
+                    return;
+                }
+                const kz = Math.min(1.6, Math.max(0.7, view.s / 2.4));
+                // Якорь порта: золотой у торгового, красный у военного
+                ctx.save();
+                ctx.font = "700 " + Math.round(13 * kz) + "px system-ui, sans-serif";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = "rgba(255,255,255,0.85)";
+                const icons = (p.tport ? "⚓" : "") + (p.wport ? "⚔" : "");
+                ctx.strokeText(icons, s0[0] + pt.dx * 8 * view.s, s0[1] + pt.dy * 8 * view.s);
+                ctx.fillStyle = p.wport && !p.tport ? "#a3271c" : "#8a5a00";
+                ctx.fillText(icons, s0[0] + pt.dx * 8 * view.s, s0[1] + pt.dy * 8 * view.s);
+                ctx.restore();
+                // Торговые корабли ходят от порта в море и обратно
+                const ships = p.tport ? (p.tships || 0) : 0;
+                const stopped = C.blockaded(G, p);
+                for (let i = 0; i < ships; i++) {
+                    const phase = paused || stopped ? 0.15 + i * 0.25 : (Math.sin(tnow * 0.35 + i * 2.1 + p.id) + 1) / 2;
+                    const d = 10 + phase * pt.reach;
+                    const side = (i - (ships - 1) / 2) * 7;
+                    const bx = pt.x + pt.dx * d - pt.dy * side;
+                    const by = pt.y + pt.dy * d + pt.dx * side;
+                    const sb = toScreen(bx, by);
+                    drawShip(sb[0], sb[1], kz * 0.9, stopped ? "#b9b2a6" : "#fbf6e8", false);
+                }
+                if (ships && !paused && !stopped) {
+                    needDraw = true;
+                }
+            });
+        }
+        (G.fleets || []).forEach(function (f) {
+            const own = f.owner === G.player;
+            if (!own && !seaVisible(f.sea) && !(f.path.length && seaVisible(f.path[0]))) {
+                return;
+            }
+            const pos = fleetPos(f);
+            const s0 = toScreen(pos[0], pos[1]);
+            if (s0[0] < -40 || s0[1] < -40 || s0[0] > cw + 40 || s0[1] > ch + 40) {
+                return;
+            }
+            const kz = Math.min(1.8, Math.max(1, view.s / 2));
+            const isSelF = sel && sel.kind === "fleet" && sel.id === f.id;
+            if (isSelF) {
+                ctx.save();
+                ctx.strokeStyle = "#fff3c4";
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(s0[0], s0[1] - 3 * kz, 16 * kz, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            }
+            drawShip(s0[0] - 5 * kz, s0[1], kz, nation(f.owner).color, true);
+            drawShip(s0[0] + 6 * kz, s0[1] + 3 * kz, kz * 0.8, nation(f.owner).color, true);
+            drawBadge(s0[0], s0[1] + 13 * kz, "⚔ " + f.ships, isSelF ? "#fff3c4" : nation(f.owner).color, own, 1);
+            tokens.push({ kind: "fleet", id: f.id, x: s0[0] - 16 * kz, y: s0[1] - 16 * kz, w: 32 * kz, h: 36 * kz });
+            if (f.path.length && !paused) {
+                needDraw = true;
+            }
+            if (own && f.path.length) {
+                const pts = [pos].concat(f.path.map(function (z) { return [G.seas[z].x, G.seas[z].y]; }));
+                ctx.save();
+                ctx.strokeStyle = isSelF ? "#fff3c4" : "rgba(255,255,255,0.6)";
+                ctx.setLineDash([5, 5]);
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                pts.forEach(function (q, i) {
+                    const sq = toScreen(q[0], q[1]);
+                    if (i) {
+                        ctx.lineTo(sq[0], sq[1]);
+                    } else {
+                        ctx.moveTo(sq[0], sq[1]);
+                    }
+                });
+                ctx.stroke();
+                ctx.restore();
+            }
+        });
+
         // Рамка выделения мышкой
         if (box && box.active) {
             const r = els.canvas.getBoundingClientRect();
@@ -1993,7 +2174,7 @@
     // Путь, дни и шансы до мелкой провинции dest (для подсказки под курсором)
     function routeFor(dest) {
         const sel = leadSel();
-        if (!sel || dest < 0) {
+        if (!sel || dest < 0 || sel.kind === "fleet") {
             return null;
         }
         const S = G.geo.subs;
@@ -2030,7 +2211,7 @@
             label += " · в тумане";
         } else if (t.owner !== G.player) {
             if (sb.kind === "city") {
-                const o = C.oddsLabel(units * C.armyBonus(G, G.player) * C.mixAtk(mix) * C.counter(mix, t.mix) * (r.sea.length ? 0.7 : 1) / Math.max(0.5, C.defenseOf(G, t)));
+                const o = C.oddsLabel(units * C.armyBonus(G, G.player) * C.mixAtk(mix) * C.counter(mix, t.mix) * (r.sea.length ? C.landingMult(G, G.player, t.id) : 1) / Math.max(0.5, C.defenseOf(G, t)));
                 label += " · штурм: " + o.text.toLowerCase();
             } else {
                 label += " · занять";
@@ -2388,6 +2569,36 @@
         if (mode !== "play") {
             return;
         }
+        // Флот: выбрать свой или посмотреть чужой
+        if (tok && !right && tok.kind === "fleet") {
+            const f = fleetById(tok.id);
+            if (f && f.owner === G.player) {
+                clearSel();
+                sel = { kind: "fleet", id: f.id };
+                els.hint.innerHTML = "Нажмите на море, куда плыть. <button class='g-btn' id='cancelMoveBtn' type='button'>Отмена</button>";
+                els.hint.hidden = false;
+                $("cancelMoveBtn").addEventListener("click", function () {
+                    clearSel();
+                });
+            }
+            showFleet(tok.id);
+            draw();
+            return;
+        }
+        // Выбран флот: плывём в море, куда нажали
+        if (sel && sel.kind === "fleet") {
+            const fid = sel.id;
+            if (hit.sea >= 0) {
+                const r = C.moveFleet(G, G.player, fid, hit.sea);
+                toast(r.ok ? "Флот плывёт в " + G.seas[hit.sea].name + ": " + hoursText(r.hours) + "." : r.why);
+                save();
+            } else {
+                toast("Флот плавает только по морю.");
+            }
+            clearSel();
+            showFleet(fid);
+            return;
+        }
         // Shift+клик по своему войску: добавить к выбору или убрать
         if (shiftClick && tok && !right && ((tok.kind === "army" && armyById(tok.id) && armyById(tok.id).owner === G.player) ||
             (tok.kind === "garrison" && G.provinces[tok.pid].owner === G.player))) {
@@ -2425,6 +2636,15 @@
         }
         if (right) {
             return;
+        }
+        // Открыта дипломатия: нажатие на видимую чужую страну сразу открывает дипломатию с ней
+        if (sidePanel === "diplomacy" || sidePanel === "nation") {
+            const dp = tok && tok.kind === "garrison" ? tok.pid : hit.prov;
+            const owner = dp >= 0 ? shownOwner(dp) : -1;
+            if (owner >= 0 && owner !== G.player && nation(owner) && nation(owner).alive && diploVisible(owner)) {
+                openSide("nation", nation(owner).name, renderNation(owner), owner);
+                return;
+            }
         }
         const pid = tok && tok.kind === "garrison" ? tok.pid : hit.prov;
         if (pid >= 0) {
@@ -2549,12 +2769,50 @@
         return chips.join(" ");
     }
 
+    function showFleet(id) {
+        const f = fleetById(id);
+        if (!f) {
+            if (sidePanel === "fleet") {
+                closeSide();
+            }
+            return;
+        }
+        const own = f.owner === G.player;
+        let html = '<div class="g-owner">' + flag(f.owner) + "<span>" + esc(nameOf(f.owner)) + "</span></div>";
+        html += row("Военных кораблей", fmt(f.ships));
+        html += row(f.path.length ? "Плывёт в" : "Стоит в", esc(G.seas[f.path.length ? f.path[f.path.length - 1] : f.sea].name));
+        if (own) {
+            html += '<p class="g-note">Нажмите на флот, потом на море, куда плыть. Флот бьётся с вражескими кораблями, перекрывает их торговлю, а войска высаживаются с моря в полную силу, если рядом свой флот.</p>';
+        }
+        openSide("fleet", own ? "Ваш флот" : "Чужой флот", html, id);
+    }
+
     function renderSea(z) {
         const s = G.seas[z];
         const coast = s.coast.map(function (p) { return G.provinces[p].name; });
         return '<p class="g-note">Море не дорога: войско можно перевезти только с берега на берег, это стоит монет, ' +
             'а высадка слабее обычной атаки.</p>' +
-            row("Берега", coast.length ? esc(coast.slice(0, 8).join(", ")) + (coast.length > 8 ? "…" : "") : "нет");
+            row("Берега", coast.length ? esc(coast.slice(0, 8).join(", ")) + (coast.length > 8 ? "…" : "") : "нет") + seaFleetsHtml(z);
+    }
+
+    function seaFleetsHtml(z) {
+        if (!seaVisible(z)) {
+            return '<p class="g-note">Море в тумане: чьи здесь корабли, не видно.</p>';
+        }
+        const here = (G.fleets || []).filter(function (f) { return f.sea === z && !f.path.length; });
+        if (!here.length) {
+            return row("Флоты", "нет");
+        }
+        let html = '<div class="g-group">Флоты</div>';
+        here.forEach(function (f) {
+            html += row(nameOf(f.owner), fmt(f.ships) + " кор.");
+        });
+        const mine = C.shipsIn(G, G.player, z);
+        const foe = C.enemyShipsIn(G, G.player, z);
+        if (foe > 0 && foe > mine) {
+            html += '<p class="g-warn">Враг держит это море: ваши порты на его берегу не торгуют.</p>';
+        }
+        return html;
     }
 
     function resText(p) {
@@ -2615,6 +2873,19 @@
         html += row("Стены", p.fort ? p.fort + " из 3" : "нет");
         html += row("Фермы", (p.farm || 0) + " из 3");
         html += row("Ресурс", resText(p));
+        if (p.coastal) {
+            const ports = [];
+            if (p.tport) {
+                ports.push("торговый (кораблей " + (p.tships || 0) + ")");
+            }
+            if (p.wport) {
+                ports.push("военный");
+            }
+            html += row("Порт", ports.length ? ports.join(", ") : "нет, берег моря");
+            if (p.tport && C.blockaded(G, p)) {
+                html += '<p class="g-warn">Море перекрыто вражеским флотом: торговые корабли стоят без дохода.</p>';
+            }
+        }
         html += row("Гарнизон", fmt(p.army) + " отр. (" + fmt(p.army * C.SOLDIERS) + " воинов)");
         if (p.army > 0) {
             html += '<p class="g-note">' + esc(troopsText(p.mix, p.army)) + "</p>";
@@ -2651,12 +2922,29 @@
             html += '<button class="g-btn" data-act="develop" data-arg="' + pid + '"' + (!busy && p.dev < 6 && n.gold >= dc ? "" : " disabled") + ">Расширить город · " + moneyShort(dc) + " · " + buildText(C.buildDays(G, G.player, "develop")) + "</button>";
             html += '<button class="g-btn" data-act="fortify" data-arg="' + pid + '"' + (!busy && p.fort < 3 && n.gold >= fc ? "" : " disabled") + ">Строить стены · " + moneyShort(fc) + " · " + buildText(C.buildDays(G, G.player, "fort")) + "</button>";
             const ffc = C.farmCost(p);
+
             html += '<button class="g-btn" data-act="farm" data-arg="' + pid + '"' + (!busy && (p.farm || 0) < 3 && n.gold >= ffc ? "" : " disabled") + ">Ферма · " + moneyShort(ffc) + " · " + buildText(C.buildDays(G, G.player, "farm")) + "</button>";
             if (p.res && !p.mine) {
                 const mc = C.mineCost(p);
                 html += '<button class="g-btn" data-act="mine" data-arg="' + pid + '"' + (!busy && n.gold >= mc ? "" : " disabled") + ">" + esc(C.RESOURCES[p.res].mine) + " · " + moneyShort(mc) + " · " + buildText(C.buildDays(G, G.player, "mine")) + "</button>";
             }
             html += "</div>";
+            if (p.coastal) {
+                const tc = C.PORT_COST.tport;
+                const wc = C.PORT_COST.wport;
+                html += '<div class="g-group">Порт и флот</div><div class="g-actions">';
+                if (!p.tport) {
+                    html += '<button class="g-btn" data-act="tport" data-arg="' + pid + '"' + (!busy && n.gold >= tc ? "" : " disabled") + ">Торговый порт · " + moneyShort(tc) + " · " + buildText(C.buildDays(G, G.player, "tport")) + "</button>";
+                } else {
+                    html += '<button class="g-btn" data-act="tship" data-arg="' + pid + '"' + ((p.tships || 0) < C.TSHIP_MAX && n.gold >= C.TSHIP_COST ? "" : " disabled") + ">Торговый корабль · " + moneyShort(C.TSHIP_COST) + " · " + (p.tships || 0) + " из " + C.TSHIP_MAX + ", +" + moneyShort(C.TSHIP_INCOME) + " в год</button>";
+                }
+                if (!p.wport) {
+                    html += '<button class="g-btn" data-act="wport" data-arg="' + pid + '"' + (!busy && n.gold >= wc ? "" : " disabled") + ">Военный порт · " + moneyShort(wc) + " · " + buildText(C.buildDays(G, G.player, "wport")) + "</button>";
+                } else {
+                    html += '<button class="g-btn" data-act="wship" data-arg="' + pid + '"' + (n.gold >= C.WSHIP_COST ? "" : " disabled") + ">Военный корабль · " + moneyShort(C.WSHIP_COST) + "</button>";
+                }
+                html += "</div>";
+            }
             html += '<p class="g-note">Большой город даёт больше монет и людей. Стены помогают при обороне. Фермы дают урожай осенью, чтобы народ и войско не голодали. ' +
                 (p.res ? "Рудник: " + esc(C.RESOURCES[p.res].note) + ". " : "") + "В области идёт одна стройка за раз.</p>";
         } else if (owner >= 0 && G.player >= 0) {
@@ -2753,14 +3041,21 @@
 
     /* ---------- Дипломатия ---------- */
 
+    // Страна в списке дипломатии: её земли видно, это союзник, враг или там наши шпионы
+    function diploVisible(id) {
+        return nationKnown(id) || C.atWar(G, G.player, id);
+    }
+
     function renderDiplomacy() {
         const meId = G.player;
-        const list = G.nations.filter(function (n) { return n.alive && n.id !== meId; }).map(function (n) {
+        const all = G.nations.filter(function (n) { return n.alive && n.id !== meId; });
+        const hidden = all.filter(function (n) { return !diploVisible(n.id); }).length;
+        const list = all.filter(function (n) { return diploVisible(n.id); }).map(function (n) {
             const prio = C.atWar(G, meId, n.id) ? 0 : C.allied(G, meId, n.id) ? 1 : C.areNeighbors(G, meId, n.id) ? 2 : 3;
             return { n: n, prio: prio, rel: C.getRel(G, meId, n.id) };
         }).sort(function (a, b) { return a.prio - b.prio || b.rel - a.rel; });
         const groups = ["Война", "Союзники", "Соседи", "Остальные"];
-        let html = '<p class="g-note">Нажмите на страну: она засветится на карте, а остальные потемнеют.</p>';
+        let html = '<p class="g-note">Нажмите на страну в списке или прямо на карте: откроется дипломатия с ней.</p>';
         let last = -1;
         list.forEach(function (it) {
             if (it.prio !== last) {
@@ -2773,6 +3068,12 @@
                 (C.spyLeft(G, n.id) > 0 ? " · шпионы" : "") + "</small></span>" +
                 relText(it.rel) + "</button>";
         });
+        if (!list.length) {
+            html += '<p class="g-note">Рядом пока никого не видно.</p>';
+        }
+        if (hidden) {
+            html += '<p class="g-note">Ещё ' + hidden + " " + plural(hidden, "страна", "страны", "стран") + " далеко, в тумане. Они появятся здесь, когда вы увидите их земли.</p>";
+        }
         return html;
     }
 
@@ -2809,6 +3110,10 @@
             parts.push("алмазы " + m.diamond);
         }
         html += row("Рудники", parts.length ? parts.join(", ") + " (+" + fmt(eco.mineIncome) + ")" : "нет");
+        const ports = C.ownedBy(G, G.player).filter(function (p) { return p.tport; });
+        if (ports.length) {
+            html += row("Торговля", ports.length + " " + plural(ports.length, "порт", "порта", "портов") + " (+" + fmt(eco.tradeIncome) + ")");
+        }
         return html;
     }
 
@@ -3029,6 +3334,8 @@
             els.sideBody.scrollTop = scroll;
         } else if (sidePanel === "army") {
             showArmy(sideArg);
+        } else if (sidePanel === "fleet") {
+            showFleet(sideArg);
         } else if (sidePanel === "group") {
             if (sel && sel.kind === "group") {
                 showGroup();
@@ -3102,6 +3409,29 @@
                 showProvince(rp);
                 return;
             }
+            case "tport":
+                buildToast(C.startBuild(G, G.player, id, "tport"), "Торговый порт строится");
+                afterAction();
+                showProvince(id);
+                return;
+            case "wport":
+                buildToast(C.startBuild(G, G.player, id, "wport"), "Военный порт строится");
+                afterAction();
+                showProvince(id);
+                return;
+            case "tship":
+                res = C.buyTradeShip(G, G.player, id);
+                toast(res.ok ? "Торговый корабль спущен на воду." : res.why);
+                afterAction();
+                showProvince(id);
+                return;
+            case "wship":
+                res = C.buildWarships(G, G.player, id, 1);
+                toast(res.ok ? "Военный корабль вышел в " + G.seas[res.fleet.sea].name + ". Кораблей во флоте: " + res.fleet.ships + "." : res.why);
+                afterAction();
+                showProvince(id);
+                draw();
+                return;
             case "farm":
                 buildToast(C.startBuild(G, G.player, id, "farm"), "Ферма строится");
                 afterAction();
@@ -3364,8 +3694,19 @@
                 toast("Враг занял " + KIND[S[e.sub].kind].toLowerCase() + " " + S[e.sub].name + ".");
             } else if (e.type === "built" && e.owner === meId) {
                 const p = G.provinces[e.pid];
-                const what = { develop: "город вырос", fort: "стены построены", mine: "рудник построен", farm: "ферма построена" }[e.what];
+                const what = { develop: "город вырос", fort: "стены построены", mine: "рудник построен", farm: "ферма построена", tport: "торговый порт построен, первый корабль вышел в море", wport: "военный порт построен, можно строить корабли" }[e.what];
                 toast(p.name + ": " + what + ".");
+            } else if (e.type === "seabattle") {
+                const z = G.seas[e.sea];
+                const mineFight = e.a === meId || e.b === meId;
+                if (mineFight || seaVisible(e.sea)) {
+                    fx.push({ x: z.x, y: z.y, t: performance.now(), mine: mineFight });
+                }
+                if (mineFight) {
+                    const lost = e.a === meId ? e.la : e.lb;
+                    const sunk = e.a === meId ? e.lb : e.la;
+                    toast("Морской бой в " + z.name + ": потеряно кораблей " + lost + ", потоплено у врага " + sunk + ".");
+                }
             } else if (e.type === "harvest") {
                 toast("Урожай собран: +" + fmt(e.amount) + " провизии.");
             } else if (e.type === "crisis") {
@@ -3551,6 +3892,7 @@
             "<p><b>Рода войск.</b> Мечники надёжны везде, копейщики держат конницу, лучники сильны в обороне, арбалетчики пробивают латы (нужен железный рудник), конница быстрая и мощная, но боится копий.</p>" +
             "<p><b>Войны.</b> Вольные земли можно занимать сразу. Чтобы напасть на страну, сначала объявите ей войну в «Дипломатии». Горы, холмы, лес и стены помогают защитникам. Война бьёт по слабым соседям: у них начинается кризис, а если войн много, приходит мировой кризис.</p>" +
             "<p><b>Народ и еда.</b> Урожай собирают осенью, народ и войско едят каждый месяц. Если провизии нет, начинается голод. Фермы дают больше урожая.</p>" +
+            "<p><b>Порты и флот.</b> В городе на берегу можно построить торговый порт (⚓) и военный порт (⚔). Торговые корабли ходят в море и приносят монеты каждый год. Военный порт строит военные корабли: флот стоит в море, его можно водить кликом по морю. Флоты воюющих стран бьются, а если враг держит море сильнее вас, ваши порты на его берегу не торгуют. Свой флот у берега убирает слабость высадки.</p>" +
             "<p><b>Море не дорога.</b> Войско можно перевезти с берега на берег, но это стоит монет, а высадка слабее обычной атаки.</p>" +
             "<p><b>Города и стройки.</b> Нажмите на свою провинцию: можно нанять воинов, расширить город, построить стены или рудник. Стройка идёт несколько месяцев. Приблизьте карту, чтобы видеть дома, стены и леса строек.</p>" +
             "<p><b>Казна и ресурсы.</b> В некоторых областях есть железо (серый знак), золото (жёлтый) или алмазы (голубой). Рудник приносит монеты, железо ещё и усиливает войско. Богатая казна сама делает войско сильнее и стройки быстрее.</p>" +

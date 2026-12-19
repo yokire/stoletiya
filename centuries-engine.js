@@ -164,8 +164,293 @@
         develop: { name: "Город растёт", days: 210 },
         fort: { name: "Строятся стены", days: 300 },
         mine: { name: "Строится рудник", days: 240 },
-        farm: { name: "Строится ферма", days: 150 }
+        farm: { name: "Строится ферма", days: 150 },
+        tport: { name: "Строится торговый порт", days: 180 },
+        wport: { name: "Строится военный порт", days: 220 }
     };
+
+    /* ---------- Порты и флот ---------- */
+
+    // Торговый порт даёт торговые корабли: они приносят монеты, пока море не перекрыто врагом.
+    // Военный порт строит военные корабли: флот стоит в море, бьётся с вражеским флотом,
+    // перекрывает вражескую торговлю и помогает высадке войск
+    const PORT_COST = { tport: 30, wport: 40 };
+    const TSHIP_COST = 10;
+    const WSHIP_COST = 12;
+    const TSHIP_MAX = 3;
+    const TSHIP_INCOME = 3;     // монет (в единицах казны) в год с одного торгового корабля
+    const FLEET_HOP_HOURS = 12; // столько часов флот плывёт в соседнее море
+
+    function seaNeighbors(G) {
+        const geo = G.geo;
+        if (geo.seaNb) {
+            return geo.seaNb;
+        }
+        const nb = G.seas.map(function () { return new Set(); });
+        const W = geo.W;
+        const H = geo.H;
+        const so = geo.seaOf;
+        for (let y = 0; y < H; y++) {
+            for (let x = 0; x < W; x++) {
+                const i = y * W + x;
+                const a = so[i];
+                if (a < 0) {
+                    continue;
+                }
+                if (x < W - 1) {
+                    const b = so[i + 1];
+                    if (b >= 0 && b !== a) {
+                        nb[a].add(b);
+                        nb[b].add(a);
+                    }
+                }
+                if (y < H - 1) {
+                    const b = so[i + W];
+                    if (b >= 0 && b !== a) {
+                        nb[a].add(b);
+                        nb[b].add(a);
+                    }
+                }
+            }
+        }
+        geo.seaNb = nb.map(function (set) { return Array.from(set); });
+        return geo.seaNb;
+    }
+
+    // Путь флота по морям (список морей после текущего)
+    function seaPath(G, from, to) {
+        if (from === to) {
+            return [];
+        }
+        const nb = seaNeighbors(G);
+        const prev = new Int32Array(G.seas.length).fill(-1);
+        prev[from] = from;
+        const queue = [from];
+        while (queue.length) {
+            const z = queue.shift();
+            if (z === to) {
+                break;
+            }
+            nb[z].forEach(function (q) {
+                if (prev[q] < 0) {
+                    prev[q] = z;
+                    queue.push(q);
+                }
+            });
+        }
+        if (prev[to] < 0) {
+            return null;
+        }
+        const path = [];
+        let c = to;
+        while (c !== from) {
+            path.unshift(c);
+            c = prev[c];
+        }
+        return path;
+    }
+
+    function fleetsIn(G, sea) {
+        return (G.fleets || []).filter(function (f) { return f.sea === sea && !f.path.length; });
+    }
+
+    // Сколько военных кораблей страны стоит в море
+    function shipsIn(G, owner, sea) {
+        return fleetsIn(G, sea).reduce(function (s, f) { return s + (f.owner === owner ? f.ships : 0); }, 0);
+    }
+
+    function enemyShipsIn(G, owner, sea) {
+        return fleetsIn(G, sea).reduce(function (s, f) { return s + (atWar(G, owner, f.owner) ? f.ships : 0); }, 0);
+    }
+
+    // Море у порта перекрыто: враг держит там больше кораблей, чем мы
+    function blockaded(G, p) {
+        return p.sea.some(function (z) {
+            const e = enemyShipsIn(G, p.owner, z);
+            return e > 0 && e > shipsIn(G, p.owner, z);
+        });
+    }
+
+    function tradeIncome(G, id) {
+        let sum = 0;
+        G.provinces.forEach(function (p) {
+            if (p.owner === id && p.tport && !blockaded(G, p)) {
+                sum += (p.tships || 0) * TSHIP_INCOME;
+            }
+        });
+        return sum;
+    }
+
+    // Высадка с моря: без своего флота у берега войско бьётся слабее
+    function landingMult(G, owner, pid) {
+        const p = G.provinces[pid];
+        return p.sea.some(function (z) { return shipsIn(G, owner, z) > 0; }) ? 1 : 0.7;
+    }
+
+    function buyTradeShip(G, id, pid) {
+        const n = G.nations[id];
+        const p = G.provinces[pid];
+        if (p.owner !== id || !p.tport) {
+            return { ok: false, why: "Здесь нет вашего торгового порта." };
+        }
+        if ((p.tships || 0) >= TSHIP_MAX) {
+            return { ok: false, why: "В порту уже " + TSHIP_MAX + " торговых корабля." };
+        }
+        if (n.gold < TSHIP_COST) {
+            return { ok: false, why: "Не хватает монет: нужно " + money(TSHIP_COST) + "." };
+        }
+        n.gold -= TSHIP_COST;
+        p.tships = (p.tships || 0) + 1;
+        return { ok: true };
+    }
+
+    // Военные корабли: сразу выходят в море у порта и встают к своему флоту
+    function buildWarships(G, id, pid, count) {
+        const n = G.nations[id];
+        const p = G.provinces[pid];
+        if (p.owner !== id || !p.wport) {
+            return { ok: false, why: "Здесь нет вашего военного порта." };
+        }
+        const k = Math.min(count, Math.floor(n.gold / WSHIP_COST));
+        if (k <= 0) {
+            return { ok: false, why: "Не хватает монет: корабль стоит " + money(WSHIP_COST) + "." };
+        }
+        n.gold -= k * WSHIP_COST;
+        const sea = p.sea[0];
+        G.fleets = G.fleets || [];
+        let f = G.fleets.filter(function (x) { return x.owner === id && x.sea === sea && !x.path.length; })[0];
+        if (!f) {
+            f = { id: G.nextFleet = (G.nextFleet || 0) + 1, owner: id, ships: 0, sea: sea, path: [], prog: 0, home: pid };
+            G.fleets.push(f);
+        }
+        f.ships += k;
+        return { ok: true, count: k, fleet: f };
+    }
+
+    function moveFleet(G, id, fleetId, to) {
+        const f = (G.fleets || []).filter(function (x) { return x.id === fleetId; })[0];
+        if (!f || f.owner !== id) {
+            return { ok: false, why: "Этого флота уже нет." };
+        }
+        const from = f.path.length ? f.path[0] : f.sea;
+        const path = seaPath(G, from, to);
+        if (!path) {
+            return { ok: false, why: "Туда флоту не доплыть." };
+        }
+        if (f.path.length) {
+            f.path = [f.path[0]].concat(path);
+        } else {
+            f.path = path;
+            f.prog = 0;
+        }
+        return { ok: true, hours: Math.max(0, f.path.length * FLEET_HOP_HOURS - f.prog) };
+    }
+
+    // Флоты плывут, а стоящие рядом сливаются
+    function fleetHour(G) {
+        const F = G.fleets || [];
+        F.slice().forEach(function (f) {
+            if (!f.path.length) {
+                return;
+            }
+            f.prog += 1;
+            if (f.prog >= FLEET_HOP_HOURS) {
+                f.sea = f.path.shift();
+                f.prog = 0;
+                if (!f.path.length) {
+                    const mate = F.filter(function (x) { return x !== f && x.owner === f.owner && x.sea === f.sea && !x.path.length; })[0];
+                    if (mate) {
+                        mate.ships += f.ships;
+                        F.splice(F.indexOf(f), 1);
+                    }
+                }
+            }
+        });
+    }
+
+    // Раз в день: морские сражения между флотами воюющих стран
+    function seaBattles(G) {
+        const F = G.fleets || [];
+        G.seas.forEach(function (z) {
+            const here = F.filter(function (f) { return f.sea === z.id && !f.path.length && f.ships > 0; });
+            for (let i = 0; i < here.length; i++) {
+                for (let j = i + 1; j < here.length; j++) {
+                    const a = here[i];
+                    const b = here[j];
+                    if (a.ships <= 0 || b.ships <= 0 || !atWar(G, a.owner, b.owner)) {
+                        continue;
+                    }
+                    const la = Math.min(a.ships, Math.max(1, Math.round(b.ships * 0.3 * (0.6 + Math.random() * 0.8))));
+                    const lb = Math.min(b.ships, Math.max(1, Math.round(a.ships * 0.3 * (0.6 + Math.random() * 0.8))));
+                    a.ships -= la;
+                    b.ships -= lb;
+                    G.events.push({ type: "seabattle", sea: z.id, a: a.owner, b: b.owner, la: la, lb: lb });
+                    if (a.ships <= 0 || b.ships <= 0) {
+                        const win = a.ships > 0 ? a.owner : b.ships > 0 ? b.owner : -1;
+                        if (win >= 0) {
+                            addLog(G, "Морской бой в " + z.name + ": " + G.nations[win].name + " разбивает флот " +
+                                G.nations[win === a.owner ? b.owner : a.owner].name + ".", "war", [a.owner, b.owner]);
+                        }
+                    }
+                }
+            }
+        });
+        G.fleets = F.filter(function (f) { return f.ships > 0 && G.nations[f.owner] && G.nations[f.owner].alive; });
+    }
+
+    // ИИ: порты, корабли и флот
+    function aiNavy(G, id) {
+        const n = G.nations[id];
+        const own = ownedBy(G, id).filter(function (p) { return p.coastal; });
+        if (!own.length) {
+            return;
+        }
+        const wars = enemiesOf(G, id);
+        // Торговый порт в самом развитом прибрежном городе
+        if (!wars.length && n.gold > 55 && Math.random() < 0.35) {
+            const tp = own.filter(function (p) { return !p.tport && !p.build; }).sort(function (a, b) { return b.dev - a.dev; })[0];
+            if (tp && own.filter(function (p) { return p.tport; }).length < 2) {
+                startBuild(G, id, tp.id, "tport");
+            }
+        }
+        own.forEach(function (p) {
+            if (p.tport && (p.tships || 0) < 2 && n.gold > 45 && Math.random() < 0.3) {
+                buyTradeShip(G, id, p.id);
+            }
+        });
+        // Военный порт, когда рядом война
+        const wp = own.filter(function (p) { return p.wport; });
+        if (!wp.length && (wars.length || n.aggr > 0.6) && n.gold > 50 && Math.random() < 0.3) {
+            const cand = own.filter(function (p) { return !p.build; }).sort(function (a, b) { return b.dev - a.dev; })[0];
+            if (cand) {
+                startBuild(G, id, cand.id, "wport");
+            }
+        }
+        const ships = (G.fleets || []).reduce(function (s, f) { return s + (f.owner === id ? f.ships : 0); }, 0);
+        if (wp.length && ships < 2 + Math.floor(sumDev(G, id) / 6) && n.gold > (wars.length ? 25 : 60)) {
+            buildWarships(G, id, wp[0].id, wars.length ? 2 : 1);
+        }
+        // На войне флот идёт туда, где враг слабее, или защищает свой берег
+        if (wars.length) {
+            (G.fleets || []).filter(function (f) { return f.owner === id && !f.path.length; }).forEach(function (f) {
+                const nb = seaNeighbors(G)[f.sea].concat([f.sea]);
+                let best = -1;
+                let score = 0;
+                nb.forEach(function (z) {
+                    const e = enemyShipsIn(G, id, z);
+                    const enemyCoast = G.seas[z].coast.some(function (pid) { return wars.indexOf(G.provinces[pid].owner) >= 0; });
+                    const sc = (e > 0 && e < f.ships ? 3 : 0) + (enemyCoast ? 1 : 0) - (e >= f.ships ? 5 : 0);
+                    if (sc > score) {
+                        score = sc;
+                        best = z;
+                    }
+                });
+                if (best >= 0 && best !== f.sea) {
+                    moveFleet(G, id, f.id, best);
+                }
+            });
+        }
+    }
 
     // Деньги и войска показываются крупнее: 1 единица казны = 100 монет, 1 отряд = 100 воинов
     const COIN = 100;
@@ -1087,6 +1372,8 @@
             month: 0,
             day: 0,
             armies: [],
+            fleets: [],
+            nextFleet: 0,
             nextArmy: 1,
             sandbox: false,
             events: []
@@ -1274,7 +1561,8 @@
             provinces: G.provinces.map(function (p) {
                 const b = p.build;
                 return [p.owner, p.army, p.dev, p.fort, p.mine, b ? b.t : 0, b ? b.left : 0, b ? b.total : 0,
-                    p.farm, Math.round(p.pop), TROOP_KEYS.map(function (k) { return Math.round((p.mix[k] || 0) * 1000) / 1000; })];
+                    p.farm, Math.round(p.pop), TROOP_KEYS.map(function (k) { return Math.round((p.mix[k] || 0) * 1000) / 1000; }),
+                    p.tport || 0, p.wport || 0, p.tships || 0];
             }),
             occ: G.geo.subs.filter(function (sb) { return sb.occ >= 0; }).map(function (sb) { return [sb.id, sb.occ]; }),
             worldCrisis: G.worldCrisis,
@@ -1292,6 +1580,8 @@
             hour: G.hour || 0,
             armies: G.armies,
             nextArmy: G.nextArmy,
+            fleets: G.fleets || [],
+            nextFleet: G.nextFleet || 0,
             sandbox: G.sandbox,
             player: G.player,
             log: G.log.slice(-80),
@@ -1331,6 +1621,8 @@
             armies: s.version === 3 ? (s.armies || []) : [],
             worldCrisis: s.worldCrisis || 0,
             nextArmy: s.nextArmy || 1,
+            fleets: Array.isArray(s.fleets) ? s.fleets : [],
+            nextFleet: s.nextFleet || 0,
             sandbox: Boolean(s.sandbox),
             player: s.player,
             log: s.log || [],
@@ -1360,6 +1652,9 @@
                 p.build = d[5] ? { t: d[5], left: d[6], total: d[7] } : null;
             }
             p.ready = p.army;
+            p.tport = d[11] || 0;
+            p.wport = d[12] || 0;
+            p.tships = d[13] || 0;
             if (s.version === 3) {
                 p.farm = d[8] || 0;
                 p.pop = d[9] || 0;
@@ -1595,7 +1890,8 @@
         }
         mult *= 0.7 + n.stability * 0.006;
         const mines = minesOf(G, id);
-        const income = (dev * 1.4 + pop / 1000 * 0.12 + mines.income) * mult;
+        const trade = tradeIncome(G, id);
+        const income = (dev * 1.4 + pop / 1000 * 0.12 + mines.income + trade) * mult;
         const upkeep = army * 0.22;
         let mpGain = dev * 0.6;
         if (n.gov === "tribes") {
@@ -1609,6 +1905,7 @@
             pop: Math.round(pop),
             mines: mines,
             mineIncome: Math.round(mines.income * mult * 10) / 10,
+            tradeIncome: Math.round(trade * mult * 10) / 10,
             income: Math.round(income * 10) / 10,
             upkeep: Math.round(upkeep * 10) / 10,
             net: Math.round((income - upkeep) * 10) / 10,
@@ -1719,6 +2016,14 @@
                 return { ok: false, why: "Здесь уже три фермы." };
             }
             cost = farmCost(p);
+        } else if (type === "tport" || type === "wport") {
+            if (!p.coastal) {
+                return { ok: false, why: "Порт строят только на берегу моря." };
+            }
+            if (p[type]) {
+                return { ok: false, why: "Такой порт здесь уже есть." };
+            }
+            cost = PORT_COST[type];
         } else {
             return { ok: false, why: "Нельзя." };
         }
@@ -1742,6 +2047,11 @@
             p.mine = 1;
         } else if (b.t === "farm") {
             p.farm = Math.min(3, (p.farm || 0) + 1);
+        } else if (b.t === "tport") {
+            p.tport = 1;
+            p.tships = Math.max(1, p.tships || 0);
+        } else if (b.t === "wport") {
+            p.wport = 1;
         }
         G.events.push({ type: "built", pid: p.id, owner: p.owner, what: b.t });
     }
@@ -3131,7 +3441,7 @@
         const p = G.provinces[region];
         const defOwner = p.owner;
         const units = a.units;
-        const att = units * (bySea ? 0.7 : 1) * armyBonus(G, a.owner) * mixAtk(a.mix) * counter(a.mix, p.mix || GOV_MIX.free) * (0.85 + Math.random() * 0.3);
+        const att = units * (bySea ? landingMult(G, a.owner, region) : 1) * armyBonus(G, a.owner) * mixAtk(a.mix) * counter(a.mix, p.mix || GOV_MIX.free) * (0.85 + Math.random() * 0.3);
         const def = Math.max(0.3, defenseOf(G, p)) * (0.85 + Math.random() * 0.3);
         const res = { ok: true, kind: "battle", from: -1, to: region, attacker: a.owner, defender: defOwner, units: units, defenders: p.army };
         if (att > def) {
@@ -3239,6 +3549,7 @@
             }
         });
         gatherArmies(G);
+        fleetHour(G);
         G.provinces.forEach(function (p) {
             if (p.build) {
                 p.build.left -= BUILD_PER_HOUR;
@@ -3285,6 +3596,7 @@
                 }
             }
         });
+        seaBattles(G);
         G.day++;
         if (G.day >= 30) {
             G.day = 0;
@@ -3390,6 +3702,9 @@
             }
             if ((id + G.month) % 2 === 0) {
                 aiEconomy(G, id);
+            }
+            if (id !== G.player && (id + G.month) % 3 === 0) {
+                aiNavy(G, id);
             }
             if ((id + G.month) % 4 === 1) {
                 aiMilitary(G, id);
@@ -3699,6 +4014,20 @@
         TRAITS: TRAITS,
         advanceDay: advanceDay,
         advanceHour: advanceHour,
+        PORT_COST: PORT_COST,
+        TSHIP_COST: TSHIP_COST,
+        WSHIP_COST: WSHIP_COST,
+        TSHIP_MAX: TSHIP_MAX,
+        TSHIP_INCOME: TSHIP_INCOME,
+        FLEET_HOP_HOURS: FLEET_HOP_HOURS,
+        seaNeighbors: seaNeighbors,
+        shipsIn: shipsIn,
+        enemyShipsIn: enemyShipsIn,
+        blockaded: blockaded,
+        landingMult: landingMult,
+        buyTradeShip: buyTradeShip,
+        buildWarships: buildWarships,
+        moveFleet: moveFleet,
         ARMY_PER_HOUR: ARMY_PER_HOUR,
         BUILD_PER_HOUR: BUILD_PER_HOUR,
         simulateYear: simulateYear,
