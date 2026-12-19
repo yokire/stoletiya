@@ -281,6 +281,112 @@
         return sum;
     }
 
+    /* ---------- Снабжение войск ---------- */
+
+    // Сколько отрядов может прокормить область, если войско стоит в чужих землях
+    function supplyCap(p) {
+        return 4 + p.dev * 3 + Math.floor(p.pop / 3000) + (p.farm || 0) * 2;
+    }
+
+    // Расстояние (в областях) от каждой области до своих или союзных земель
+    function supplyDist(G, owner) {
+        const key = G.year * 400 + G.month * 31 + G.day;
+        G._sup = G._sup || {};
+        const c = G._sup[owner];
+        if (c && c.key === key) {
+            return c.d;
+        }
+        const P = G.provinces;
+        const d = new Int16Array(P.length).fill(99);
+        const q = [];
+        P.forEach(function (p) {
+            if (p.owner === owner || (p.owner >= 0 && allied(G, owner, p.owner))) {
+                d[p.id] = 0;
+                q.push(p.id);
+            }
+        });
+        for (let h = 0; h < q.length; h++) {
+            const u = q[h];
+            P[u].nb.forEach(function (v) {
+                if (d[v] > d[u] + 1) {
+                    d[v] = d[u] + 1;
+                    q.push(v);
+                }
+            });
+        }
+        G._sup[owner] = { key: key, d: d };
+        return d;
+    }
+
+    // Снабжение войска: как меняется за день и почему
+    function supplyInfo(G, a) {
+        const S = G.geo.subs;
+        const P = G.provinces;
+        const p = P[S[a.at].region];
+        const dist = supplyDist(G, a.owner)[p.id];
+        const cap = supplyCap(p);
+        let rate;
+        let why;
+        if (dist === 0) {
+            rate = 10;
+            why = "своя земля";
+        } else if (dist === 1) {
+            rate = a.units > cap ? -2 : 1;
+            why = "у границы";
+        } else {
+            rate = -(3 + 3 * (dist - 1));
+            why = "далеко от своих земель";
+        }
+        if (dist > 0 && a.units > cap) {
+            rate -= 3;
+            why += ", войско больше, чем край прокормит";
+        }
+        if (dist > 0 && S[a.at].occ === a.owner) {
+            rate += 2;
+        }
+        if (dist > 0 && a.sea) {
+            rate -= 2;
+        }
+        return { rate: rate, dist: dist, cap: cap, why: why, sup: a.sup === undefined ? 100 : a.sup };
+    }
+
+    // Сила войска с учётом снабжения: голодное войско бьётся хуже
+    function supplyMult(a) {
+        const s = a.sup === undefined ? 100 : a.sup;
+        return 0.6 + 0.4 * s / 100;
+    }
+
+    // Раз в день: запасы войск в поле, голод и потери от него
+    function supplyDay(G) {
+        G.armies.slice().forEach(function (a) {
+            if (G.armies.indexOf(a) < 0) {
+                return;
+            }
+            const info = supplyInfo(G, a);
+            const before = info.sup;
+            a.sup = Math.max(0, Math.min(100, before + info.rate));
+            if (a.sup < 30) {
+                let loss = 0;
+                if (a.sup === 0) {
+                    loss = Math.max(1, Math.round(a.units * 0.02));
+                } else if (Math.random() < (30 - a.sup) / 60) {
+                    loss = 1;
+                }
+                if (loss) {
+                    a.units -= loss;
+                    if (a.units <= 0) {
+                        removeArmy(G, a);
+                        G.events.push({ type: "starved", owner: a.owner, sub: a.at });
+                        return;
+                    }
+                }
+            }
+            if (before >= 30 && a.sup < 30) {
+                G.events.push({ type: "lowsupply", owner: a.owner, army: a.id });
+            }
+        });
+    }
+
     // Высадка с моря: без своего флота у берега войско бьётся слабее
     function landingMult(G, owner, pid) {
         const p = G.provinces[pid];
@@ -3196,7 +3302,7 @@
         }
         n.gold -= gold;
         p.army -= units;
-        const a = { id: G.nextArmy++, owner: owner, units: units, mix: mix, at: p.city, path: r.path.slice(), prog: 0, edge: 0, sea: false, dest: to };
+        const a = { id: G.nextArmy++, owner: owner, units: units, mix: mix, at: p.city, path: r.path.slice(), prog: 0, edge: 0, sea: false, dest: to, sup: 100 };
         startEdge(G, a);
         G.armies.push(a);
         return { ok: true, army: a, days: r.days, gold: gold };
@@ -3307,6 +3413,9 @@
 
     // Слить войско a с войском into (оба в поле, в одном месте)
     function joinArmy(G, into, a) {
+        const si = into.sup === undefined ? 100 : into.sup;
+        const sa = a.sup === undefined ? 100 : a.sup;
+        into.sup = Math.round((si * into.units + sa * a.units) / Math.max(1, into.units + a.units));
         into.mix = blendMix(into.mix, into.units, a.mix, a.units);
         into.units += a.units;
         removeArmy(G, a);
@@ -3441,7 +3550,7 @@
         const p = G.provinces[region];
         const defOwner = p.owner;
         const units = a.units;
-        const att = units * (bySea ? landingMult(G, a.owner, region) : 1) * armyBonus(G, a.owner) * mixAtk(a.mix) * counter(a.mix, p.mix || GOV_MIX.free) * (0.85 + Math.random() * 0.3);
+        const att = units * (bySea ? landingMult(G, a.owner, region) : 1) * supplyMult(a) * armyBonus(G, a.owner) * mixAtk(a.mix) * counter(a.mix, p.mix || GOV_MIX.free) * (0.85 + Math.random() * 0.3);
         const def = Math.max(0.3, defenseOf(G, p)) * (0.85 + Math.random() * 0.3);
         const res = { ok: true, kind: "battle", from: -1, to: region, attacker: a.owner, defender: defOwner, units: units, defenders: p.army };
         if (att > def) {
@@ -3473,8 +3582,8 @@
     // Сражение двух войск в поле
     function fieldBattle(G, a, f, q) {
         const t = TERRAIN[G.provinces[G.geo.subs[q].region].terrain];
-        const att = a.units * mixAtk(a.mix) * counter(a.mix, f.mix) * armyBonus(G, a.owner) * (0.85 + Math.random() * 0.3);
-        const def = f.units * mixDef(f.mix) * counter(f.mix, a.mix) * armyBonus(G, f.owner) * (1 + t.def * 0.5) * (0.85 + Math.random() * 0.3);
+        const att = a.units * mixAtk(a.mix) * counter(a.mix, f.mix) * armyBonus(G, a.owner) * supplyMult(a) * (0.85 + Math.random() * 0.3);
+        const def = f.units * mixDef(f.mix) * counter(f.mix, a.mix) * armyBonus(G, f.owner) * supplyMult(f) * (1 + t.def * 0.5) * (0.85 + Math.random() * 0.3);
         let won;
         if (att > def) {
             a.units = Math.max(1, a.units - Math.round(a.units * (def / att) * 0.5));
@@ -3597,6 +3706,7 @@
             }
         });
         seaBattles(G);
+        supplyDay(G);
         G.day++;
         if (G.day >= 30) {
             G.day = 0;
@@ -4014,6 +4124,9 @@
         TRAITS: TRAITS,
         advanceDay: advanceDay,
         advanceHour: advanceHour,
+        supplyInfo: supplyInfo,
+        supplyCap: supplyCap,
+        supplyDist: supplyDist,
         PORT_COST: PORT_COST,
         TSHIP_COST: TSHIP_COST,
         WSHIP_COST: WSHIP_COST,

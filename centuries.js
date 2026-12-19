@@ -87,6 +87,10 @@
     let visible = null;     // по областям: 1 видно, 0 в тумане; null, если тумана нет
     let fogCanvas = null;
     let outlineCanvas = null;   // контуры стран и берегов поверх тени
+    // Гладкие границы стран и берега (векторы): чёткие при любом приближении
+    let borderLines = [];
+    let bordersDirty = true;
+    let bordersAt = 0;
 
     // Путь под курсором (ПК)
     let hoverPid = -1;
@@ -816,22 +820,15 @@
                             edge = Math.max(edge, 1);
                         }
                     }
-                    if (edge === 4) {
-                        r *= 0.5;
-                        g *= 0.45;
-                        b *= 0.38;
-                    } else if (edge === 3) {
-                        r *= 0.4;
-                        g *= 0.4;
-                        b *= 0.44;
-                    } else if (edge === 2) {
-                        r *= 0.72;
-                        g *= 0.72;
-                        b *= 0.72;
+                    // Границы областей и стран рисуются гладкими линиями поверх, здесь только лёгкая тень
+                    if (edge >= 2) {
+                        r *= 0.92;
+                        g *= 0.92;
+                        b *= 0.92;
                     } else if (edge === 1) {
-                        r *= 0.9;
-                        g *= 0.9;
-                        b *= 0.9;
+                        r *= 0.95;
+                        g *= 0.95;
+                        b *= 0.95;
                     }
                 } else {
                     const near = (x > 1 && provOf[i - 2] >= 0) || (x < W - 2 && provOf[i + 2] >= 0) ||
@@ -853,6 +850,7 @@
     }
 
     function paintMap() {
+        bordersDirty = true;
         colorCache = G.nations.map(function (n) { return hexRgb(n.color); });
         updateFog();
         if (!visible) {
@@ -907,9 +905,7 @@
         G.dirtySubs = null;
         G.dirtyRegions = null;
         if (regions) {
-            if (visible) {
-                paintOutlines();
-            }
+            bordersDirty = true;
             computeNationLabels();
             if (spot.nation >= 0) {
                 paintSpot(spot.nation);
@@ -1077,6 +1073,258 @@
             return [u * u * A.x + 2 * u * t * mx + t * t * B.x, u * u * A.y + 2 * u * t * my + t * t * B.y];
         }
         return [A.x + (B.x - A.x) * t, A.y + (B.y - A.y) * t];
+    }
+
+    /* ---------- Гладкие границы ---------- */
+
+    // Собрать границы стран и берега в линии. Ступеньки пикселей сглаживаются:
+    // берём середины шагов и дважды скругляем углы (алгоритм Чайкина)
+    // Упростить ломаную (Дуглас — Пекер): ступеньки пикселей становятся прямыми
+    function simplify(pts, eps) {
+        const m = pts.length / 2;
+        if (m < 3) {
+            return pts;
+        }
+        const keep = new Uint8Array(m);
+        keep[0] = 1;
+        keep[m - 1] = 1;
+        const stack = [0, m - 1];
+        while (stack.length) {
+            const b = stack.pop();
+            const a = stack.pop();
+            const ax = pts[a * 2];
+            const ay = pts[a * 2 + 1];
+            const dx = pts[b * 2] - ax;
+            const dy = pts[b * 2 + 1] - ay;
+            const len = Math.hypot(dx, dy) || 1;
+            let best = -1;
+            let bd = eps;
+            for (let i = a + 1; i < b; i++) {
+                const d = Math.abs((pts[i * 2] - ax) * dy - (pts[i * 2 + 1] - ay) * dx) / len;
+                if (d > bd) {
+                    bd = d;
+                    best = i;
+                }
+            }
+            if (best >= 0) {
+                keep[best] = 1;
+                stack.push(a, best, best, b);
+            }
+        }
+        const out = [];
+        for (let i = 0; i < m; i++) {
+            if (keep[i]) {
+                out.push(pts[i * 2], pts[i * 2 + 1]);
+            }
+        }
+        return out;
+    }
+
+    // Отрезки сетки (пары номеров точек) в гладкие линии
+    function segsToPath(segs, W1) {
+        const n = segs.length / 2;
+        const byPt = new Map();
+        for (let s0 = 0; s0 < n; s0++) {
+            for (let e = 0; e < 2; e++) {
+                const pt = segs[s0 * 2 + e];
+                const l = byPt.get(pt);
+                if (l) {
+                    l.push(s0);
+                } else {
+                    byPt.set(pt, [s0]);
+                }
+            }
+        }
+        const used = new Uint8Array(n);
+        const path = new Path2D();
+        for (let s0 = 0; s0 < n; s0++) {
+            if (used[s0]) {
+                continue;
+            }
+            used[s0] = 1;
+            const chain = [segs[s0 * 2], segs[s0 * 2 + 1]];
+            for (let dir = 0; dir < 2; dir++) {
+                for (;;) {
+                    const end = dir === 0 ? chain[chain.length - 1] : chain[0];
+                    const list = byPt.get(end);
+                    let next = -1;
+                    for (let j = 0; j < list.length; j++) {
+                        if (!used[list[j]]) {
+                            next = list[j];
+                            break;
+                        }
+                    }
+                    if (next < 0) {
+                        break;
+                    }
+                    used[next] = 1;
+                    const other = segs[next * 2] === end ? segs[next * 2 + 1] : segs[next * 2];
+                    if (dir === 0) {
+                        chain.push(other);
+                    } else {
+                        chain.unshift(other);
+                    }
+                }
+            }
+            const closed = chain.length > 3 && chain[0] === chain[chain.length - 1];
+            let pts = [];
+            for (let j = 0; j < chain.length; j++) {
+                const x = chain[j] % W1;
+                pts.push(x, (chain[j] - x) / W1);
+            }
+            pts = simplify(pts, 0.9);
+            for (let it = 0; it < 2 && pts.length >= 6; it++) {
+                const q = [];
+                const m = pts.length / 2;
+                if (!closed) {
+                    q.push(pts[0], pts[1]);
+                }
+                const lim = closed ? m - 1 : m - 1;
+                for (let j = 0; j < lim; j++) {
+                    const x0 = pts[j * 2];
+                    const y0 = pts[j * 2 + 1];
+                    const x1 = pts[j * 2 + 2];
+                    const y1 = pts[j * 2 + 3];
+                    q.push(x0 * 0.75 + x1 * 0.25, y0 * 0.75 + y1 * 0.25, x0 * 0.25 + x1 * 0.75, y0 * 0.25 + y1 * 0.75);
+                }
+                if (!closed) {
+                    q.push(pts[pts.length - 2], pts[pts.length - 1]);
+                } else {
+                    q.push(q[0], q[1]);
+                }
+                pts = q;
+            }
+            path.moveTo(pts[0], pts[1]);
+            for (let j = 2; j < pts.length; j += 2) {
+                path.lineTo(pts[j], pts[j + 1]);
+            }
+        }
+        return path;
+    }
+
+    // Собрать границы стран, областей и берега в гладкие линии
+    function buildBorders() {
+        const geo = G.geo;
+        const W = geo.W;
+        const H = geo.H;
+        const W1 = W + 1;
+        const provOf = geo.provOf;
+        const P = G.provinces;
+        const own = new Int16Array(W * H);
+        for (let i = 0; i < W * H; i++) {
+            const pr = provOf[i];
+            own[i] = pr < 0 ? -3 : P[pr].owner;
+        }
+        const groups = new Map();
+        const provSegs = [];
+        const add = function (i, j, p1, p2) {
+            const ka = own[i];
+            const kb = own[j];
+            if (ka === kb) {
+                if (ka !== -3 && provOf[i] !== provOf[j]) {
+                    provSegs.push(p1, p2);
+                }
+                return;
+            }
+            const lo = Math.min(ka, kb);
+            const hi = Math.max(ka, kb);
+            const key = lo * 1000 + hi;
+            let g = groups.get(key);
+            if (!g) {
+                g = { a: lo, b: hi, segs: [] };
+                groups.set(key, g);
+            }
+            g.segs.push(p1, p2);
+        };
+        for (let y = 0; y < H; y++) {
+            for (let x = 0; x < W; x++) {
+                const i = y * W + x;
+                if (x < W - 1) {
+                    add(i, i + 1, y * W1 + x + 1, (y + 1) * W1 + x + 1);
+                }
+                if (y < H - 1) {
+                    add(i, i + W, (y + 1) * W1 + x, (y + 1) * W1 + x + 1);
+                }
+            }
+        }
+        const lines = [];
+        groups.forEach(function (g) {
+            lines.push({ a: g.a, b: g.b, coast: g.a === -3, path: segsToPath(g.segs, W1) });
+        });
+        lines.provPath = segsToPath(provSegs, W1);
+        borderLines = lines;
+        bordersDirty = false;
+        bordersAt = performance.now();
+    }
+
+    // Рисуется внутри уже приближенного холста: толщина делится на масштаб
+    function drawBorders() {
+        if (!G || !G.geo) {
+            return;
+        }
+        if (bordersDirty && (borderLines.length === 0 || performance.now() - bordersAt > 400)) {
+            buildBorders();
+        } else if (bordersDirty) {
+            needDraw = true;
+        }
+        const k = 1 / view.s;
+        const me = G.player;
+        const t = performance.now();
+        ctx.save();
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        // Границы областей внутри страны: тонкие
+        if (borderLines.provPath && view.s >= 0.9) {
+            ctx.strokeStyle = "rgba(50,40,30,0.32)";
+            ctx.lineWidth = Math.max(1 * k, 0.35);
+            ctx.stroke(borderLines.provPath);
+        }
+        // Берега
+        ctx.strokeStyle = "rgba(60,45,28,0.75)";
+        ctx.lineWidth = Math.max(1.3 * k, 0.9);
+        borderLines.forEach(function (l) {
+            if (l.coast) {
+                ctx.stroke(l.path);
+            }
+        });
+        // Границы стран: светлая кайма и тёмная линия
+        const front = [];
+        borderLines.forEach(function (l) {
+            if (l.coast || l.a < 0) {
+                if (!l.coast && l.a === -1) {
+                    ctx.strokeStyle = "rgba(60,50,40,0.45)";
+                    ctx.lineWidth = 1 * k;
+                    ctx.stroke(l.path);
+                }
+                return;
+            }
+            if (me >= 0 && C.atWar(G, l.a, l.b) && (l.a === me || l.b === me || (nationKnown(l.a) && nationKnown(l.b)))) {
+                front.push(l);
+            }
+            ctx.strokeStyle = "rgba(255,248,228,0.55)";
+            ctx.lineWidth = Math.max(4 * k, 1.6);
+            ctx.stroke(l.path);
+            ctx.strokeStyle = "rgba(40,30,26,0.9)";
+            ctx.lineWidth = Math.max(1.9 * k, 0.6);
+            ctx.stroke(l.path);
+        });
+        // Линия фронта: где идёт война. Своя война — красная, бегущий пунктир; чужая — оранжевая
+        front.forEach(function (l) {
+            const mine = l.a === me || l.b === me;
+            ctx.save();
+            ctx.shadowColor = mine ? "rgba(255,60,40,0.9)" : "rgba(255,150,40,0.7)";
+            ctx.shadowBlur = 8;
+            ctx.strokeStyle = mine ? "rgba(220,40,30,0.95)" : "rgba(235,140,40,0.85)";
+            ctx.lineWidth = Math.max((mine ? 3.6 : 2.4) * k, mine ? 0.9 : 0.6);
+            ctx.setLineDash([9 * k, 6 * k]);
+            ctx.lineDashOffset = mine && !paused ? -(t / 50) * k : 0;
+            ctx.stroke(l.path);
+            ctx.restore();
+        });
+        if (front.some(function (l) { return l.a === me || l.b === me; }) && !paused) {
+            needDraw = true;
+        }
+        ctx.restore();
     }
 
     function drawRouteLine(points, color, width, dash) {
@@ -1565,10 +1813,8 @@
         ctx.drawImage(mapCanvas, 0, 0);
         if (visible && fogCanvas) {
             ctx.drawImage(fogCanvas, 0, 0, fogCanvas.width * FOG_K, fogCanvas.height * FOG_K);
-            if (outlineCanvas) {
-                ctx.drawImage(outlineCanvas, 0, 0);
-            }
         }
+        drawBorders();
         ctx.drawImage(hlCanvas, 0, 0);
         if (spot.alpha > 0.01 && spot.painted >= 0) {
             ctx.globalAlpha = spot.alpha;
@@ -1728,6 +1974,19 @@
             const k = Math.min(2, Math.max(0.85, view.s / 2.4));
             const box = drawFigure(s[0], s[1], a.mix, nation(a.owner).color, a.units, k, isSel, dim(a.owner));
             tokens.push({ kind: "army", id: a.id, x: box.x, y: box.y, w: box.w, h: box.h });
+            // Полоска снабжения: зелёная — сыты, жёлтая — запасы тают, красная — голод
+            const sup = a.sup === undefined ? 100 : a.sup;
+            if (sup < 100 || a.owner === G.player) {
+                const bw = 22 * k;
+                const bx = s[0] - bw / 2;
+                const by = box.y - 5 * k;
+                ctx.save();
+                ctx.fillStyle = "rgba(20,16,10,0.7)";
+                ctx.fillRect(bx - 1, by - 1, bw + 2, 3.5 * k + 2);
+                ctx.fillStyle = sup >= 60 ? "#5bc06b" : sup >= 30 ? "#e6c040" : "#e05545";
+                ctx.fillRect(bx, by, bw * sup / 100, 3.5 * k);
+                ctx.restore();
+            }
         });
 
         // Порты, торговые корабли и флоты
@@ -1947,7 +2206,7 @@
             return;
         }
         const rect = els.mapWrap.getBoundingClientRect();
-        view.s = Math.max(minScale(), Math.min(8, view.s));
+        view.s = Math.max(minScale(), Math.min(16, view.s));
         const w = G.geo.W * view.s;
         const h = G.geo.H * view.s;
         const pad = 80;
@@ -1957,7 +2216,7 @@
 
     function zoomAt(factor, sx, sy) {
         const old = view.s;
-        view.s = Math.max(minScale(), Math.min(8, view.s * factor));
+        view.s = Math.max(minScale(), Math.min(16, view.s * factor));
         const k = view.s / old;
         view.tx = sx - (sx - view.tx) * k;
         view.ty = sy - (sy - view.ty) * k;
@@ -2219,6 +2478,10 @@
         }
         if (gold) {
             label += " · море " + moneyShort(gold);
+        }
+        const far = C.supplyDist(G, G.player)[t.id];
+        if (far >= 2) {
+            label += " · без снабжения";
         }
         return { path: r.path, days: r.days + extra, gold: gold, label: label, bad: gold > me().gold };
     }
@@ -2886,6 +3149,7 @@
                 html += '<p class="g-warn">Море перекрыто вражеским флотом: торговые корабли стоят без дохода.</p>';
             }
         }
+        html += row("Прокормит войско", "до " + C.supplyCap(p) + " отр.");
         html += row("Гарнизон", fmt(p.army) + " отр. (" + fmt(p.army * C.SOLDIERS) + " воинов)");
         if (p.army > 0) {
             html += '<p class="g-note">' + esc(troopsText(p.mix, p.army)) + "</p>";
@@ -3022,6 +3286,14 @@
         let html = '<div class="g-owner">' + flag(a.owner) + "<span>" + esc(nameOf(a.owner)) + "</span></div>";
         html += row("Отрядов", fmt(a.units) + " (" + fmt(a.units * C.SOLDIERS) + " воинов)");
         html += '<p class="g-note">' + esc(troopsText(a.mix, a.units)) + "</p>";
+        if (own || armyVisible(a)) {
+            const si = C.supplyInfo(G, a);
+            const tone = si.sup >= 60 ? "good" : si.sup >= 30 ? "warn" : "bad";
+            html += row("Снабжение", '<span class="g-rel ' + tone + '">' + Math.round(si.sup) + "%</span> " +
+                (si.rate >= 0 ? "+" : "") + si.rate + " в день");
+            html += '<p class="g-note">' + esc(si.why[0].toUpperCase() + si.why.slice(1)) + ". Край прокормит до " + si.cap + " отр." +
+                (si.sup < 30 ? " Войско голодает: теряет людей и бьётся слабее." : si.rate < 0 ? " Запасы тают: без своих земель рядом войско начнёт голодать." : "") + "</p>";
+        }
         if (destSub) {
             html += row("Идёт в", esc(KIND[destSub.kind].toLowerCase() + " " + destSub.name) + (destOwner !== a.owner ? " (" + esc(nameOf(destOwner)) + ")" : ""));
             html += row("Осталось", moveText(C.daysLeft(G, a)));
@@ -3696,6 +3968,10 @@
                 const p = G.provinces[e.pid];
                 const what = { develop: "город вырос", fort: "стены построены", mine: "рудник построен", farm: "ферма построена", tport: "торговый порт построен, первый корабль вышел в море", wport: "военный порт построен, можно строить корабли" }[e.what];
                 toast(p.name + ": " + what + ".");
+            } else if (e.type === "lowsupply" && e.owner === meId) {
+                toast("Войску не хватает снабжения: оно голодает и теряет людей. Верните его ближе к своим землям.");
+            } else if (e.type === "starved" && e.owner === meId) {
+                toast("Войско в " + S[e.sub].name + " погибло от голода.");
             } else if (e.type === "seabattle") {
                 const z = G.seas[e.sea];
                 const mineFight = e.a === meId || e.b === meId;
@@ -3892,6 +4168,7 @@
             "<p><b>Рода войск.</b> Мечники надёжны везде, копейщики держат конницу, лучники сильны в обороне, арбалетчики пробивают латы (нужен железный рудник), конница быстрая и мощная, но боится копий.</p>" +
             "<p><b>Войны.</b> Вольные земли можно занимать сразу. Чтобы напасть на страну, сначала объявите ей войну в «Дипломатии». Горы, холмы, лес и стены помогают защитникам. Война бьёт по слабым соседям: у них начинается кризис, а если войн много, приходит мировой кризис.</p>" +
             "<p><b>Народ и еда.</b> Урожай собирают осенью, народ и войско едят каждый месяц. Если провизии нет, начинается голод. Фермы дают больше урожая.</p>" +
+            "<p><b>Снабжение.</b> Войско в своих и союзных землях всегда сыто. В чужих землях запасы тают, тем быстрее, чем дальше от своих границ и чем больше войско, чем край может прокормить. Полоска над войском показывает запас: зелёная — сыты, жёлтая — тает, красная — голод. Голодное войско теряет людей и бьётся слабее. Занятые деревни немного подкармливают войско.</p>" +
             "<p><b>Порты и флот.</b> В городе на берегу можно построить торговый порт (⚓) и военный порт (⚔). Торговые корабли ходят в море и приносят монеты каждый год. Военный порт строит военные корабли: флот стоит в море, его можно водить кликом по морю. Флоты воюющих стран бьются, а если враг держит море сильнее вас, ваши порты на его берегу не торгуют. Свой флот у берега убирает слабость высадки.</p>" +
             "<p><b>Море не дорога.</b> Войско можно перевезти с берега на берег, но это стоит монет, а высадка слабее обычной атаки.</p>" +
             "<p><b>Города и стройки.</b> Нажмите на свою провинцию: можно нанять воинов, расширить город, построить стены или рудник. Стройка идёт несколько месяцев. Приблизьте карту, чтобы видеть дома, стены и леса строек.</p>" +
