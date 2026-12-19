@@ -62,6 +62,7 @@
     let sel = null;         // выбранное войско: {kind: "garrison", pid, count} или {kind: "army", id}
     let sidePanel = null;
     const nationTab = {};   // открытый раздел дипломатии у каждой страны
+    let buildView = false;  // раздел «Стройки»: мир тёмный, светятся свои постройки
     let sideArg = -1;
     let pickNation = -1;
 
@@ -1076,6 +1077,115 @@
         return [A.x + (B.x - A.x) * t, A.y + (B.y - A.y) * t];
     }
 
+    /* ---------- Режим «Стройки» ---------- */
+
+    // Весь мир тёмный, светятся только города и постройки игрока
+    function drawBuildView(cw, ch) {
+        ctx.save();
+        ctx.fillStyle = "rgba(4,6,12,0.84)";
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.restore();
+        const S = G.geo.subs;
+        const own = G.provinces.filter(function (p) { return p.owner === G.player; });
+        const zoomed = view.s >= 2.2;
+        const z = Math.min(2.8, Math.max(0.8, view.s / 2.8));
+        const t = performance.now() / 1000;
+        // Свои земли: слабое золотое свечение по области
+        ctx.save();
+        ctx.translate(view.tx, view.ty);
+        ctx.scale(view.s, view.s);
+        ctx.globalCompositeOperation = "lighter";
+        own.forEach(function (p) {
+            const r = 26 + p.dev * 4;
+            const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+            g.addColorStop(0, "rgba(255,190,90,0.28)");
+            g.addColorStop(1, "rgba(255,190,90,0)");
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+            ctx.fill();
+        });
+        ctx.restore();
+        // Деревни и города своей страны светятся
+        own.forEach(function (p) {
+            p.subs.forEach(function (sid) {
+                const sb = S[sid];
+                const s0 = toScreen(sb.x, sb.y);
+                if (s0[0] < -40 || s0[1] < -40 || s0[0] > cw + 40 || s0[1] > ch + 40) {
+                    return;
+                }
+                ctx.save();
+                ctx.shadowColor = "rgba(255,205,110,0.95)";
+                ctx.shadowBlur = 14;
+                if (zoomed) {
+                    drawSettlement(sb, s0[0], s0[1], z, false);
+                } else {
+                    ctx.fillStyle = sb.kind === "city" ? "#ffd27a" : "rgba(255,214,140,0.8)";
+                    const r0 = sb.kind === "city" ? 4 : 2;
+                    ctx.beginPath();
+                    ctx.arc(s0[0], s0[1], r0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            });
+            // Постройки области: значки у города
+            const s0 = toScreen(p.x, p.y);
+            if (s0[0] < -80 || s0[1] < -80 || s0[0] > cw + 80 || s0[1] > ch + 80) {
+                return;
+            }
+            const marks = ["🏛" + p.dev];
+            if (p.fort) {
+                marks.push("🧱" + p.fort);
+            }
+            if (p.farm) {
+                marks.push("🌾" + p.farm);
+            }
+            if (p.mine) {
+                marks.push("⛏");
+            }
+            if (p.tport) {
+                marks.push("⚓");
+            }
+            if (p.wport) {
+                marks.push("⚔");
+            }
+            const label = marks.join(" ");
+            ctx.save();
+            ctx.font = "700 " + (zoomed ? 13 : 11) + "px system-ui, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            const w = ctx.measureText(label).width + 12;
+            const y = s0[1] + (zoomed ? 26 * z : 14);
+            ctx.shadowColor = "rgba(255,200,100,0.7)";
+            ctx.shadowBlur = 10;
+            ctx.fillStyle = "rgba(30,22,10,0.85)";
+            roundRect(s0[0] - w / 2, y - 10, w, 20, 8);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = "rgba(255,205,110,0.9)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = "#ffe9bd";
+            ctx.fillText(label, s0[0], y + 0.5);
+            // Идёт стройка: мигающее кольцо и полоска
+            if (p.build) {
+                const pulse = 0.5 + 0.5 * Math.sin(t * 3);
+                ctx.strokeStyle = "rgba(120,220,255," + (0.5 + pulse * 0.5) + ")";
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(s0[0], s0[1], 12 + pulse * 4, 0, Math.PI * 2);
+                ctx.stroke();
+                const pct = 1 - p.build.left / p.build.total;
+                ctx.fillStyle = "rgba(0,0,0,0.6)";
+                ctx.fillRect(s0[0] - 18, y + 12, 36, 5);
+                ctx.fillStyle = "#7fd8ff";
+                ctx.fillRect(s0[0] - 18, y + 12, 36 * pct, 5);
+                needDraw = true;
+            }
+            ctx.restore();
+        });
+    }
+
     /* ---------- Гладкие границы ---------- */
 
     // Собрать границы стран и берега в линии. Ступеньки пикселей сглаживаются:
@@ -1887,6 +1997,11 @@
         }
         ctx.restore();
 
+        if (buildView) {
+            drawBuildView(cw, ch);
+            return;
+        }
+
         const spotOn = spot.alpha > 0.3 && spot.nation >= 0;
         const dim = function (owner) {
             return spotOn && owner !== spot.nation ? 0.45 : 1;
@@ -2505,9 +2620,9 @@
         return selPids().indexOf(pid) >= 0;
     }
 
+    // Город держит стража, поэтому в поход уходит весь гарнизон
     function garrisonSend(pid) {
-        const p = G.provinces[pid];
-        return p.army > 1 ? p.army - 1 : 1;
+        return Math.max(1, G.provinces[pid].army);
     }
 
     // Самое крупное войско группы: по нему считаем путь и дни под курсором
@@ -2609,10 +2724,19 @@
         }
     }
 
+    // Своё войско в городе: выводим всё в поле одной армией и сразу выбираем (без вопроса «сколько»)
     function selectGarrison(pid) {
         const p = G.provinces[pid];
         if (p.army <= 0) {
             return;
+        }
+        if (p.owner === G.player) {
+            const r = C.musterArmy(G, G.player, pid);
+            if (r.ok) {
+                selectArmy(r.army.id);
+                draw();
+                return;
+            }
         }
         sel = { kind: "garrison", pid: pid, count: p.army > 1 ? p.army - 1 : 1 };
         selected = -1;
@@ -2936,6 +3060,16 @@
         if (mode !== "play") {
             return;
         }
+        // Режим «Стройки»: нажатие на свою область открывает её стройки
+        if (buildView) {
+            const bp = hit.prov;
+            if (bp >= 0 && G.provinces[bp].owner === G.player) {
+                selected = bp;
+                paintHighlight();
+                showProvince(bp);
+            }
+            return;
+        }
         // Флот: выбрать свой или посмотреть чужой
         if (tok && !right && tok.kind === "fleet") {
             const f = fleetById(tok.id);
@@ -3056,8 +3190,15 @@
         els.side.hidden = false;
         els.sideBody.scrollTop = keepScroll;
         els.game.classList.add("side-open");
+        // Режим «Стройки»: остаётся, пока смотрим свои области
+        const wasBuild = buildView;
+        buildView = kind === "build" || (buildView && kind === "province");
+        if (wasBuild !== buildView) {
+            draw();
+        }
+        const btnKind = kind === "army-list" ? "army" : kind;
         document.querySelectorAll("[data-panel]").forEach(function (b) {
-            b.classList.toggle("active", b.getAttribute("data-panel") === kind);
+            b.classList.toggle("active", b.getAttribute("data-panel") === btnKind || (buildView && b.getAttribute("data-panel") === "build"));
         });
         // Подсветка страны: в дипломатии, у своей державы и при выборе страны
         if (kind === "nation") {
@@ -3073,6 +3214,10 @@
     }
 
     function closeSide() {
+        if (buildView) {
+            buildView = false;
+            draw();
+        }
         sidePanel = null;
         sideArg = -1;
         els.side.hidden = true;
@@ -3419,6 +3564,12 @@
             if (gen) {
                 html += '<button class="g-btn" data-act="unassignGen" data-arg="' + a.id + '">Снять полководца</button>';
             }
+            html += "</div><div class=\"g-actions\">";
+            html += '<button class="g-btn" data-act="split" data-arg="' + a.id + '"' + (a.units >= 2 ? "" : " disabled") + ">Разделить 50 / 50</button>";
+            const hp = G.provinces[S[a.at].region];
+            if (!a.path.length && hp.owner === G.player && a.at === hp.city) {
+                html += '<button class="g-btn" data-act="disband" data-arg="' + a.id + '">Оставить в городе</button>';
+            }
             if (!free.length && !gen) {
                 html += '<p class="g-note">Свободных полководцев нет. Нанять можно в «Державе».</p>';
             }
@@ -3752,6 +3903,123 @@
 
     let chronicleMine = false;
 
+    // Раздел «Армия»: все войска в поле и в городах, разделить и объединить
+    function supBar(sup) {
+        const c = sup >= 60 ? "#5bc06b" : sup >= 30 ? "#e6c040" : "#e05545";
+        return '<span class="g-sup"><span style="width:' + Math.round(sup) + "%;background:" + c + '"></span></span>';
+    }
+
+    function renderArmyPanel() {
+        const S = G.geo.subs;
+        const field = G.armies.filter(function (a) { return a.owner === G.player; }).sort(function (a, b) { return b.units - a.units; });
+        const towns = C.ownedBy(G, G.player).filter(function (p) { return p.army > 0; }).sort(function (a, b) { return b.army - a.army; });
+        const groupIds = sel && sel.kind === "group" ? sel.armies : sel && sel.kind === "army" ? [sel.id] : [];
+        let html = '<p class="g-note">Войска в поле ходят по карте. Войска в городах выводятся в поле целиком или половиной. Стража остаётся в городе.</p>';
+        html += '<div class="g-actions">';
+        html += '<button class="g-btn" data-act="selAll"' + (field.length ? "" : " disabled") + ">Выбрать все армии</button>";
+        html += '<button class="g-btn g-primary" data-act="mergeAll"' + (field.length >= 2 ? "" : " disabled") + ">" +
+            (groupIds.length >= 2 ? "Объединить выбранные (" + groupIds.length + ")" : "Объединить все армии в одну") + "</button>";
+        html += "</div>";
+        html += '<div class="g-group">В поле: ' + field.length + "</div>";
+        if (!field.length) {
+            html += '<p class="g-note">Войск в поле нет. Выведите их из города ниже.</p>';
+        }
+        field.forEach(function (a) {
+            const g = C.genOf(G, a);
+            const sup = a.sup === undefined ? 100 : a.sup;
+            const where = a.path.length ? "идёт в " + (S[a.path[a.path.length - 1]].name || G.provinces[S[a.path[a.path.length - 1]].region].name) + ", " + moveText(C.daysLeft(G, a)) :
+                "стоит: " + (S[a.at].name || G.provinces[S[a.at].region].name);
+            const picked = groupIds.indexOf(a.id) >= 0;
+            html += '<div class="g-army-row"><div class="g-army-title">' + (picked ? "✔ " : "") + troopIcon(C.mainTroop(a.mix)) + " " + fmt(a.units) + " отр." +
+                (g ? ' <span class="g-chip">★ ' + esc(g.name) + " ур. " + g.level + "</span>" : "") + " " + supBar(sup) + "</div>" +
+                '<div class="g-army-sub">' + esc(where) + "</div>" +
+                '<div class="g-actions">' +
+                '<button class="g-btn g-small" data-act="armyPick" data-arg="' + a.id + '">' + (picked ? "Убрать из выбора" : "Выбрать") + "</button>" +
+                '<button class="g-btn g-small" data-act="armyGo" data-arg="' + a.id + '">Показать</button>' +
+                '<button class="g-btn g-small" data-act="split" data-arg="' + a.id + '"' + (a.units >= 2 ? "" : " disabled") + ">50 / 50</button>" +
+                "</div></div>";
+        });
+        html += '<div class="g-group">В городах: ' + towns.length + "</div>";
+        towns.forEach(function (p) {
+            html += '<div class="g-army-row"><div class="g-army-title">🏰 ' + esc(p.name) + ": " + fmt(p.army) + " отр.</div>" +
+                '<div class="g-army-sub">Стража ' + (p.guard || 0) + " из " + C.guardCap(G, p) + " остаётся в городе</div>" +
+                '<div class="g-actions">' +
+                '<button class="g-btn g-small g-primary" data-act="muster" data-arg="' + p.id + '">Вывести всех в поле</button>' +
+                '<button class="g-btn g-small" data-act="musterHalf" data-arg="' + p.id + '"' + (p.army >= 2 ? "" : " disabled") + ">Вывести половину</button>" +
+                "</div></div>";
+        });
+        html += '<div class="g-group">Полководцы</div>';
+        const gens = C.generalsOf(G, G.player);
+        html += row("Всего", gens.length + ", свободных " + C.freeGenerals(G, G.player).length);
+        html += '<p class="g-note">Нанять нового можно в разделе «Страна», назначить — в панели войска.</p>';
+        return html;
+    }
+
+    // Раздел «Экономика»
+    function renderEconomy() {
+        const n = me();
+        const eco = C.economy(G, G.player);
+        let html = row("Казна", money(n.gold));
+        html += economyBlock(G.player);
+        const deals = C.tradePartners(G, G.player);
+        html += row("Торговые договоры", deals.length ? esc(deals.map(function (m) { return m.name; }).join(", ")) : "нет");
+        html += '<div class="g-group">Области</div>';
+        C.ownedBy(G, G.player).sort(function (a, b) { return b.dev - a.dev; }).forEach(function (p) {
+            const bits = ["город " + p.dev];
+            if (p.mine) {
+                bits.push("рудник");
+            }
+            if (p.tport) {
+                bits.push("порт, кораблей " + (p.tships || 0));
+            }
+            if (p.farm) {
+                bits.push("ферм " + p.farm);
+            }
+            html += '<button class="g-nation-row" data-act="goProv" data-arg="' + p.id + '"><span class="g-nr-name">' + esc(p.name) +
+                "<small>" + esc(bits.join(" · ")) + " · " + people(p.pop) + "</small></span></button>";
+        });
+        html += '<p class="g-note">Доход растёт от больших городов, рудников, торговых кораблей и договоров. Курс страны можно сменить в разделе «Страна».</p>';
+        return html;
+    }
+
+    // Раздел «Стройки»: мир темнеет, светятся свои постройки
+    function renderBuildPanel() {
+        const own = C.ownedBy(G, G.player);
+        const busy = own.filter(function (p) { return p.build; });
+        let html = '<p class="g-note">Мир погрузился во тьму: светятся только ваши города и постройки. Нажмите на свою область на карте или в списке, чтобы строить. Значки: 🏛 город, 🧱 стены, 🌾 фермы, ⛏ рудник, ⚓ торговый порт, ⚔ военный порт.</p>';
+        html += row("Идёт строек", busy.length + " из " + own.length + " областей");
+        if (busy.length) {
+            html += '<div class="g-group">Сейчас строится</div>';
+            busy.forEach(function (p) {
+                const pct = Math.round((1 - p.build.left / p.build.total) * 100);
+                html += '<button class="g-nation-row" data-act="goProv" data-arg="' + p.id + '"><span class="g-nr-name">' + esc(p.name) +
+                    "<small>" + esc(C.BUILDS[p.build.t].name) + " · " + pct + "% · ещё " + buildText(p.build.left) + "</small></span></button>";
+            });
+        }
+        html += '<div class="g-group">Можно строить</div>';
+        own.filter(function (p) { return !p.build; }).sort(function (a, b) { return b.dev - a.dev; }).forEach(function (p) {
+            const have = ["🏛" + p.dev];
+            if (p.fort) {
+                have.push("🧱" + p.fort);
+            }
+            if (p.farm) {
+                have.push("🌾" + p.farm);
+            }
+            if (p.mine) {
+                have.push("⛏");
+            }
+            if (p.tport) {
+                have.push("⚓");
+            }
+            if (p.wport) {
+                have.push("⚔");
+            }
+            html += '<button class="g-nation-row" data-act="goProv" data-arg="' + p.id + '"><span class="g-nr-name">' + esc(p.name) +
+                "<small>" + have.join(" ") + (p.res && !p.mine ? " · есть " + esc(C.RESOURCES[p.res].name.toLowerCase()) : "") + (p.coastal && !p.tport && !p.wport ? " · берег" : "") + "</small></span></button>";
+        });
+        return html;
+    }
+
     function renderChronicle() {
         const list = G.log.filter(function (l) {
             return !chronicleMine || (l.about || []).indexOf(G.player) >= 0;
@@ -3794,6 +4062,16 @@
             showArmy(sideArg);
         } else if (sidePanel === "fleet") {
             showFleet(sideArg);
+        } else if (sidePanel === "army-list") {
+            const sc = els.sideBody.scrollTop;
+            openSide("army-list", "Армия", renderArmyPanel());
+            els.sideBody.scrollTop = sc;
+        } else if (sidePanel === "economy") {
+            openSide("economy", "Экономика", renderEconomy());
+        } else if (sidePanel === "build") {
+            const sc = els.sideBody.scrollTop;
+            openSide("build", "Стройки", renderBuildPanel());
+            els.sideBody.scrollTop = sc;
         } else if (sidePanel === "group") {
             if (sel && sel.kind === "group") {
                 showGroup();
@@ -3809,9 +4087,9 @@
         } else if (sidePanel === "diplomacy") {
             openSide("diplomacy", "Дипломатия", renderDiplomacy());
         } else if (sidePanel === "realm") {
-            openSide("realm", "Держава", renderRealm());
+            openSide("realm", "Ваша страна", renderRealm());
         } else if (sidePanel === "chronicle") {
-            openSide("chronicle", "Летопись", renderChronicle());
+            openSide("chronicle", "Новости мира", renderChronicle());
         }
         if (answerText && $("dipAnswer")) {
             $("dipAnswer").textContent = answerText[0];
@@ -3867,6 +4145,102 @@
                 showProvince(rp);
                 return;
             }
+            case "muster":
+            case "musterHalf": {
+                const pm = G.provinces[id];
+                res = C.musterArmy(G, G.player, id, act === "musterHalf" ? Math.floor(pm.army / 2) : pm.army);
+                if (!res.ok) {
+                    toast(res.why);
+                    return;
+                }
+                toast("Войско вышло в поле: " + res.army.units + " отр. Нажмите на карту, куда идти.");
+                selectArmy(res.army.id);
+                updateHud();
+                draw();
+                save();
+                return;
+            }
+            case "split": {
+                res = C.splitArmy(G, G.player, id);
+                if (!res.ok) {
+                    toast(res.why);
+                    return;
+                }
+                toast("Войско разделено: " + armyById(id).units + " и " + res.army.units + " отр.");
+                if (sidePanel === "army-list") {
+                    openSide("army-list", "Армия", renderArmyPanel());
+                } else {
+                    setGroup([id, res.army.id], []);
+                }
+                draw();
+                save();
+                return;
+            }
+            case "disband": {
+                res = C.disbandArmy(G, G.player, id);
+                if (!res.ok) {
+                    toast(res.why);
+                    return;
+                }
+                clearSel();
+                toast("Войско осталось в городе.");
+                showProvince(res.pid);
+                draw();
+                save();
+                return;
+            }
+            case "armyPick": {
+                const ids = selArmyIds().slice();
+                const i = ids.indexOf(id);
+                if (i >= 0) {
+                    ids.splice(i, 1);
+                } else {
+                    ids.push(id);
+                }
+                if (ids.length === 1) {
+                    sel = { kind: "army", id: ids[0] };
+                    showMoveHint();
+                } else if (ids.length > 1) {
+                    sel = { kind: "group", armies: ids, pids: [] };
+                    showMoveHint();
+                } else {
+                    clearSel();
+                }
+                paintHighlight();
+                draw();
+                openSide("army-list", "Армия", renderArmyPanel());
+                return;
+            }
+            case "armyGo": {
+                const a = armyById(id);
+                if (a) {
+                    const pos = armyPos(a);
+                    const rect = els.mapWrap.getBoundingClientRect();
+                    view.s = Math.max(view.s, 2.4);
+                    view.tx = rect.width / 2 - pos[0] * view.s;
+                    view.ty = rect.height / 2 - pos[1] * view.s;
+                    clampView();
+                    draw();
+                }
+                return;
+            }
+            case "selAll":
+                selectAllArmies();
+                openSide("army-list", "Армия", renderArmyPanel());
+                return;
+            case "mergeAll": {
+                const ids = selArmyIds().length >= 2 ? selArmyIds().slice() : G.armies.filter(function (a) { return a.owner === G.player; }).map(function (a) { return a.id; });
+                sel = { kind: "group", armies: ids, pids: [] };
+                mergeSelected();
+                openSide("army-list", "Армия", renderArmyPanel());
+                return;
+            }
+            case "goProv":
+                selected = id;
+                paintHighlight();
+                centerOn(id, true);
+                showProvince(id);
+                return;
             case "ntab": {
                 const parts = String(arg).split(":");
                 nationTab[Number(parts[0])] = parts[1];
@@ -3905,7 +4279,7 @@
                 res = C.hireGeneral(G, G.player, id);
                 toast(res.ok ? "Нанят полководец " + res.general.name + ", уровень " + res.general.level + "." : res.why);
                 afterAction();
-                openSide("realm", "Держава", renderRealm());
+                openSide("realm", "Ваша страна", renderRealm());
                 return;
             case "assignGen": {
                 const parts = String(arg).split(":");
@@ -4060,7 +4434,7 @@
                 if (!res.ok) {
                     toast(res.why);
                 }
-                openSide("realm", "Держава", renderRealm());
+                openSide("realm", "Ваша страна", renderRealm());
                 afterAction();
                 return;
             default:
@@ -4083,27 +4457,37 @@
     document.querySelectorAll("[data-panel]").forEach(function (b) {
         b.addEventListener("click", function () {
             const kind = b.getAttribute("data-panel");
-            if (sidePanel === kind) {
+            if (sidePanel === kind || (kind === "army" && sidePanel === "army-list") || (kind === "build" && buildView)) {
                 closeSide();
                 return;
             }
             clearSel();
             selected = -1;
             paintHighlight();
-            if (kind === "diplomacy") {
-                openSide("diplomacy", "Дипломатия", renderDiplomacy());
-            } else if (kind === "realm") {
-                openSide("realm", "Держава", renderRealm());
-            } else {
-                openSide("chronicle", "Летопись", renderChronicle());
-            }
+            openPanel(kind);
         });
     });
+
+    function openPanel(kind) {
+        if (kind === "diplomacy") {
+            openSide("diplomacy", "Дипломатия", renderDiplomacy());
+        } else if (kind === "realm") {
+            openSide("realm", "Ваша страна", renderRealm());
+        } else if (kind === "army") {
+            openSide("army-list", "Армия", renderArmyPanel());
+        } else if (kind === "economy") {
+            openSide("economy", "Экономика", renderEconomy());
+        } else if (kind === "build") {
+            openSide("build", "Стройки", renderBuildPanel());
+        } else {
+            openSide("chronicle", "Новости мира", renderChronicle());
+        }
+    }
 
     els.sideBody.addEventListener("change", function (e) {
         if (e.target.id === "chronMine") {
             chronicleMine = e.target.checked;
-            openSide("chronicle", "Летопись", renderChronicle());
+            openSide("chronicle", "Новости мира", renderChronicle());
         }
     });
 
@@ -4120,6 +4504,9 @@
         const eco = C.economy(G, G.player);
         els.hud.hidden = false;
         els.hudFlag.style.background = n.color;
+        if ($("navFlag")) {
+            $("navFlag").style.background = n.color;
+        }
         els.hudName.textContent = n.name;
         els.hudYear.textContent = dateText();
         els.hudGold.innerHTML = moneyShort(n.gold) + ' <small class="' + (eco.net >= 0 ? "pos" : "neg") + '">' + signedMoney(eco.net) + "</small>";
@@ -4165,7 +4552,6 @@
         });
     });
 
-    $("allArmiesBtn").addEventListener("click", selectAllArmies);
 
     document.addEventListener("keydown", function (e) {
         const tag = e.target && e.target.tagName;
@@ -4402,12 +4788,26 @@
         let html = "<h3>Меню игры</h3>";
         html += '<div class="g-menu">';
         html += '<button class="g-btn" id="mHelp">Как играть</button>';
+        html += '<button class="g-btn" id="mTheme">Светлая / тёмная тема</button>';
         html += '<button class="g-btn" id="mNew">Новая игра</button>';
         html += '<a class="g-btn" href="https://yokire.vercel.app/games.html">Выйти к играм</a>';
+        html += '<a class="g-btn" href="https://yokire.vercel.app/">Главный сайт</a>';
         html += '<button class="g-btn" id="mClose">Вернуться в игру</button>';
         html += "</div><p class='g-note'>Игра сохраняется сама, только в этом браузере. Пока открыто меню, время стоит.</p>";
         openDialog(html);
         $("mHelp").addEventListener("click", showHelp);
+        $("mTheme").addEventListener("click", function () {
+            const root = document.documentElement;
+            const t = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+            root.setAttribute("data-theme", t);
+            const meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) {
+                meta.setAttribute("content", t === "light" ? "#f5f6fb" : "#0a0b10");
+            }
+            try {
+                localStorage.setItem("siteTheme", t);
+            } catch (e) {}
+        });
         $("mNew").addEventListener("click", function () {
             showStart(true);
         });
@@ -4417,9 +4817,10 @@
     function showHelp() {
         const html = "<h3>Как играть</h3>" +
             "<p><b>Время.</b> Оно идёт само. Кнопки наверху: пауза и скорость 1×, 2×, 3×, 5×. Пробел ставит паузу. Время идёт по часам и минутам: на 1× игровой час длится 10 минут, на 2× минуту, на 3× 10 секунд, на 5× секунду. Войска и стройки считаются в часах: переход к соседней деревне занимает несколько часов, стройка несколько дней. Пока открыто окно, время стоит.</p>" +
+            "<p><b>Разделы наверху.</b> В правом углу «Меню», левее «Страна», «Дипломатия», «Новости» (что творится в мире), «Армия», «Экономика» и «Стройки». В «Стройках» весь мир темнеет и светятся только ваши города и постройки.</p>" +
             "<p><b>Карта.</b> Каждая область делится на мелкие провинции: город, посёлки и деревни. Приблизьте карту, чтобы увидеть их фигурками.</p>" +
             "<p><b>Войска.</b> Нажмите на своё войско, а потом туда, куда идти (на ПК можно правой кнопкой мыши). Перед кликом видны путь, дни и шансы. Войско идёт по деревням, чужие деревни занимает сразу (они в штриховку), а город нужно штурмовать: кто взял город, тот получает всю область. Войска, стоящие в поле, бьются с подошедшим врагом.</p>" +
-            "<p><b>Много войск сразу.</b> На ПК зажмите левую кнопку мыши и протяните рамку: выберутся все ваши войска внутри. Shift+клик добавляет или убирает одно войско, кнопка «Все армии» (или Ctrl+A) выбирает все войска в поле. Карту двигайте правой кнопкой мыши или колёсиком. Выбранные войска можно отправить разом или «Объединить в одну армию».</p>" +
+            "<p><b>Много войск сразу.</b> На ПК зажмите левую кнопку мыши и протяните рамку: выберутся все ваши войска внутри. Shift+клик добавляет или убирает одно войско, раздел «Армия» наверху (или Ctrl+A) выбирает все войска в поле, делит их «50 / 50» и объединяет в одну армию. Карту двигайте правой кнопкой мыши или колёсиком. Выбранные войска можно отправить разом или «Объединить в одну армию».</p>" +
             "<p><b>Туман войны.</b> Видно только свои земли и соседние с ними провинции, земли союзников и места, где стоят ваши войска. Весь остальной мир закрыт туманом: там тоже воюют и строят, но этого не видно. Земли, где вы уже были, показаны по последним сведениям, а неизведанные пусты.</p>" +
             "<p><b>Шпионаж.</b> В «Дипломатии» можно заслать шпионов в любую страну. Если они не попадутся, целый год вы видите её земли, войска и казну. Если попадутся, отношения с этой страной испортятся.</p>" +
             "<p><b>Рода войск.</b> Мечники надёжны везде, копейщики держат конницу, лучники сильны в обороне, арбалетчики пробивают латы (нужен железный рудник), конница быстрая и мощная, но боится копий.</p>" +

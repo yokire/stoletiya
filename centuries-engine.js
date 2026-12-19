@@ -409,6 +409,52 @@
             });
     }
 
+    /* ---------- Армии игрока: вывести в поле, разделить, распустить ---------- */
+
+    // Вывести войско из города в поле. Такое войско (hold) не сливается с гарнизоном само
+    function musterArmy(G, owner, pid, count) {
+        const p = G.provinces[pid];
+        if (p.owner !== owner || p.army <= 0) {
+            return { ok: false, why: "В этом городе нет ваших отрядов." };
+        }
+        const units = Math.max(1, Math.min(p.army, Math.floor(count || p.army)));
+        p.army -= units;
+        const a = { id: G.nextArmy++, owner: owner, units: units, mix: cloneMix(p.mix), at: p.city, path: [], prog: 0, edge: 0, sea: false, dest: p.city, sup: 100, hold: true };
+        G.armies.push(a);
+        return { ok: true, army: a };
+    }
+
+    // Разделить войско пополам: вторая половина идёт тем же путём
+    function splitArmy(G, owner, armyId) {
+        const a = G.armies.filter(function (x) { return x.id === armyId; })[0];
+        if (!a || a.owner !== owner) {
+            return { ok: false, why: "Этого войска уже нет." };
+        }
+        if (a.units < 2) {
+            return { ok: false, why: "Один отряд не разделить." };
+        }
+        const half = Math.floor(a.units / 2);
+        a.units -= half;
+        const b = { id: G.nextArmy++, owner: owner, units: half, mix: cloneMix(a.mix), at: a.at, path: a.path.slice(), prog: a.prog, edge: a.edge, sea: a.sea, dest: a.dest, sup: a.sup === undefined ? 100 : a.sup, hold: true };
+        a.hold = true;
+        G.armies.push(b);
+        return { ok: true, army: b };
+    }
+
+    // Вернуть войско в гарнизон своего города
+    function disbandArmy(G, owner, armyId) {
+        const a = G.armies.filter(function (x) { return x.id === armyId; })[0];
+        if (!a || a.owner !== owner) {
+            return { ok: false, why: "Этого войска уже нет." };
+        }
+        const p = G.provinces[G.geo.subs[a.at].region];
+        if (a.path.length || p.owner !== owner || a.at !== p.city) {
+            return { ok: false, why: "Распустить можно только в своём городе, когда войско стоит." };
+        }
+        mergeInto(G, p, a);
+        return { ok: true, pid: p.id };
+    }
+
     /* ---------- Стража городов ---------- */
 
     // Стража (гарнизон) сидит в городе и не ходит в походы. Сама растёт до предела, стены поднимают предел
@@ -3810,7 +3856,7 @@
                 G.events.push({ type: "freed", sub: q, owner: a.owner });
             }
             if (!a.path.length) {
-                if (q === p.city) {
+                if (q === p.city && !a.hold) {
                     mergeInto(G, p, a);
                 }
             } else {
@@ -3834,7 +3880,12 @@
                     removeArmy(G, a);
                     return;
                 }
-                if (!a.path.length || a.units <= 1) {
+                if (a.hold && !a.path.length && a.units > 1) {
+                    // Армия игрока остаётся в поле, в городе оставляет один отряд
+                    p.mix = cloneMix(a.mix);
+                    p.army += 1;
+                    a.units -= 1;
+                } else if (!a.path.length || a.units <= 1) {
                     mergeInto(G, p, a);
                 } else {
                     p.mix = cloneMix(a.mix);
@@ -3945,7 +3996,7 @@
             }
             const p = G.provinces[S[a.at].region];
             if (p.owner === a.owner) {
-                if (a.at === p.city) {
+                if (a.at === p.city && !a.hold) {
                     mergeInto(G, p, a);
                 }
                 return;
@@ -4458,6 +4509,9 @@
         advanceDay: advanceDay,
         advanceHour: advanceHour,
         supplyInfo: supplyInfo,
+        musterArmy: musterArmy,
+        splitArmy: splitArmy,
+        disbandArmy: disbandArmy,
         GEN_COST: GEN_COST,
         GEN_MAX: GEN_MAX,
         GEN_PER_LEVEL: GEN_PER_LEVEL,

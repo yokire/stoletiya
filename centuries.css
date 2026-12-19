@@ -177,9 +177,104 @@ body.game-page main.game {
 
 .g-hud-buttons {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+    flex-wrap: nowrap;
+    gap: 4px;
     margin-left: auto;
+}
+
+/* Кнопки разделов: значок и подпись, справа в углу меню */
+.game .g-nav {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 64px;
+    min-height: 48px;
+    padding: 5px 8px;
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.1;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+
+.game .g-nav:hover {
+    border-color: var(--accent);
+}
+
+.game .g-nav:active {
+    transform: translateY(1px);
+}
+
+.game .g-nav.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.game .g-nav .g-ico {
+    font-size: 18px;
+    line-height: 1;
+}
+
+.game .g-nav .g-ico-flag {
+    width: 20px;
+    height: 15px;
+    border-radius: 3px;
+    border: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.game .g-nav-menu {
+    margin-left: 6px;
+}
+
+/* Список войск в разделе «Армия» */
+.g-army-row {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.g-army-row .g-army-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+}
+
+.g-army-row .g-army-sub {
+    color: var(--muted);
+    font-size: 12px;
+    margin: 2px 0 6px;
+}
+
+.game .g-army-row .g-actions {
+    margin-top: 4px;
+}
+
+.game .g-btn.g-small {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 13px;
+}
+
+.g-sup {
+    display: inline-block;
+    width: 44px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.25);
+    overflow: hidden;
+    vertical-align: middle;
+}
+
+.g-sup span {
+    display: block;
+    height: 100%;
 }
 
 /* Кнопки скорости времени */
@@ -940,6 +1035,18 @@ body.game-page main.game.side-open {
         flex-wrap: nowrap;
     }
 
+    .game .g-nav {
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 44px;
+        padding: 4px 2px;
+        font-size: 10px;
+    }
+
+    .game .g-nav-menu {
+        margin-left: 0;
+    }
+
     .game .g-hud-buttons .g-btn {
         flex: 1 1 auto;
         min-height: 38px;
@@ -1146,4 +1253,10 @@ body.game-page main.game.side-open {
     background: var(--card, #ffffff);
     color: var(--text);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.g-army-row .g-army-title svg {
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
 }
