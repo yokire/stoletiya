@@ -1114,3 +1114,36 @@ body.game-page main.game.side-open {
         grid-template-columns: repeat(3, 1fr);
     }
 }
+
+/* Разделы дипломатии: Отношения, Торговля, Союз, Война */
+.game .g-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    margin: 12px 0 8px;
+    padding: 4px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.game .g-tab {
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 4px;
+    border: none;
+    border-radius: 9px;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+}
+
+.game .g-tab:hover {
+    color: var(--text);
+}
+
+.game .g-tab.active {
+    background: var(--card, #ffffff);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}

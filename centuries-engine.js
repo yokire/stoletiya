@@ -281,6 +281,272 @@
         return sum;
     }
 
+    /* ---------- Полководцы ---------- */
+
+    // Полководец ведёт войско в поле. Каждый уровень даёт +3% к силе войска (до 5 уровня, +15%).
+    // При равных силах побеждает тот, у кого полководец сильнее; 6 против 7 решает число
+    const GEN_COST = [15, 35, 70];
+    const GEN_MAX = 5;
+    const GEN_PER_LEVEL = 0.03;
+
+    function genById(G, id) {
+        return (G.generals || []).filter(function (g) { return g.id === id; })[0] || null;
+    }
+
+    function genOf(G, a) {
+        return a && a.gen ? genById(G, a.gen) : null;
+    }
+
+    function genMult(G, a) {
+        const g = genOf(G, a);
+        return 1 + (g ? g.level * GEN_PER_LEVEL : 0);
+    }
+
+    function generalsOf(G, owner) {
+        return (G.generals || []).filter(function (g) { return g.owner === owner; });
+    }
+
+    function freeGenerals(G, owner) {
+        return generalsOf(G, owner).filter(function (g) { return !g.army; });
+    }
+
+    function newGeneral(G, owner, level) {
+        G.generals = G.generals || [];
+        const n = G.nations[owner];
+        const base = PERSON_A[Math.floor(Math.random() * PERSON_A.length)] + PERSON_B[Math.floor(Math.random() * PERSON_B.length)];
+        const g = { id: G.nextGen = (G.nextGen || 0) + 1, owner: owner, name: base, level: level, xp: 0, army: null, wins: 0 };
+        G.generals.push(g);
+        return g;
+    }
+
+    function hireGeneral(G, owner, level) {
+        const n = G.nations[owner];
+        level = Math.max(0, Math.min(GEN_COST.length - 1, level || 0));
+        const cost = GEN_COST[level];
+        if (n.gold < cost) {
+            return { ok: false, why: "Не хватает монет: нужно " + money(cost) + "." };
+        }
+        if (generalsOf(G, owner).length >= 8) {
+            return { ok: false, why: "Полководцев уже восемь, больше не прокормить." };
+        }
+        n.gold -= cost;
+        return { ok: true, general: newGeneral(G, owner, level) };
+    }
+
+    function assignGeneral(G, owner, genId, armyId) {
+        const g = genById(G, genId);
+        const a = G.armies.filter(function (x) { return x.id === armyId; })[0];
+        if (!g || g.owner !== owner || !a || a.owner !== owner) {
+            return { ok: false, why: "Нельзя." };
+        }
+        if (a.gen) {
+            const old = genById(G, a.gen);
+            if (old) {
+                old.army = null;
+            }
+        }
+        if (g.army) {
+            const prev = G.armies.filter(function (x) { return x.id === g.army; })[0];
+            if (prev) {
+                prev.gen = null;
+            }
+        }
+        g.army = a.id;
+        a.gen = g.id;
+        return { ok: true };
+    }
+
+    function unassignGeneral(G, a) {
+        const g = genOf(G, a);
+        if (g) {
+            g.army = null;
+        }
+        a.gen = null;
+    }
+
+    // Победа даёт опыт; уровень растёт за 2, 4, 6... побед
+    function genWin(G, a) {
+        const g = genOf(G, a);
+        if (!g) {
+            return;
+        }
+        g.wins = (g.wins || 0) + 1;
+        g.xp += 1;
+        if (g.level < GEN_MAX && g.xp >= 2 * (g.level + 1)) {
+            g.xp = 0;
+            g.level++;
+            G.events.push({ type: "genup", owner: g.owner, name: g.name, level: g.level });
+        }
+    }
+
+    // Войско разбито: полководец погибает или возвращается
+    function genLost(G, a) {
+        const g = genOf(G, a);
+        if (!g) {
+            return;
+        }
+        a.gen = null;
+        g.army = null;
+        if (Math.random() < 0.35) {
+            G.generals.splice(G.generals.indexOf(g), 1);
+            G.events.push({ type: "gendied", owner: g.owner, name: g.name });
+        }
+    }
+
+    // ИИ: свободного полководца к самому большому войску
+    function aiGenerals(G, id) {
+        const free = freeGenerals(G, id).sort(function (a, b) { return b.level - a.level; });
+        if (!free.length) {
+            return;
+        }
+        G.armies.filter(function (a) { return a.owner === id && !a.gen && a.units >= 4; })
+            .sort(function (a, b) { return b.units - a.units; }).forEach(function (a) {
+                const g = free.shift();
+                if (g) {
+                    g.army = a.id;
+                    a.gen = g.id;
+                }
+            });
+    }
+
+    /* ---------- Стража городов ---------- */
+
+    // Стража (гарнизон) сидит в городе и не ходит в походы. Сама растёт до предела, стены поднимают предел
+    function guardCap(G, p) {
+        const cap = p.owner >= 0 && G.nations[p.owner] && G.nations[p.owner].capital === p.id ? 2 : 0;
+        return 2 + p.fort * 2 + cap;
+    }
+
+    const GUARD_COST = 4;
+
+    function hireGuard(G, owner, pid) {
+        const p = G.provinces[pid];
+        const n = G.nations[owner];
+        if (p.owner !== owner) {
+            return { ok: false, why: "Это не ваша провинция." };
+        }
+        const cap = guardCap(G, p);
+        const k = Math.min(2, cap - (p.guard || 0));
+        if (k <= 0) {
+            return { ok: false, why: "Стража уже полная. Стены поднимут предел." };
+        }
+        if (n.gold < GUARD_COST * k) {
+            return { ok: false, why: "Не хватает монет." };
+        }
+        n.gold -= GUARD_COST * k;
+        p.guard = (p.guard || 0) + k;
+        return { ok: true, count: k };
+    }
+
+    function guardMonth(G) {
+        G.provinces.forEach(function (p) {
+            if (p.owner >= 0 && (p.guard || 0) < guardCap(G, p) && Math.random() < 0.5) {
+                p.guard = (p.guard || 0) + 1;
+            }
+        });
+    }
+
+    /* ---------- Торговые договоры ---------- */
+
+    // Договор: обе страны торгуют и получают монеты каждый год
+    function trading(G, a, b) {
+        return Boolean(G.trades && G.trades[key(a, b)]);
+    }
+
+    function tradePartners(G, id) {
+        return G.nations.filter(function (n) { return n.alive && n.id !== id && trading(G, id, n.id); });
+    }
+
+    function tradeDealValue(G, partner) {
+        return Math.min(8, 1.5 + sumDev(G, partner) * 0.08);
+    }
+
+    function tradeDealIncome(G, id) {
+        return tradePartners(G, id).reduce(function (s, m) { return s + tradeDealValue(G, m.id); }, 0);
+    }
+
+    function aiTradeAnswer(G, b, a) {
+        if (atWar(G, a, b)) {
+            return { yes: false, why: "Вы воюете." };
+        }
+        if (trading(G, a, b)) {
+            return { yes: false, why: "Договор уже есть." };
+        }
+        const r = getRel(G, a, b);
+        if (r < -10) {
+            return { yes: false, why: "Они не хотят с вами торговать: плохие отношения." };
+        }
+        if (r >= 20 || allied(G, a, b)) {
+            return { yes: true, why: "Они рады торговать." };
+        }
+        return r >= 0 && Math.random() < 0.55
+            ? { yes: true, why: "Они согласны: торговля выгодна обоим." }
+            : { yes: false, why: "Пока не доверяют вам. Подарок улучшит отношения." };
+    }
+
+    function makeTrade(G, a, b) {
+        G.trades = G.trades || {};
+        G.trades[key(a, b)] = G.turn;
+        addRel(G, a, b, 8);
+        addLog(G, "Торговый договор: " + G.nations[a].name + " и " + G.nations[b].name + ".", "peace", [a, b]);
+        return { ok: true };
+    }
+
+    function endTrade(G, a, b, quiet) {
+        if (!trading(G, a, b)) {
+            return { ok: false, why: "Договора нет." };
+        }
+        delete G.trades[key(a, b)];
+        if (!quiet) {
+            addRel(G, a, b, -10);
+            addLog(G, G.nations[a].name + " разрывает торговый договор с " + G.nations[b].name + ".", "info", [a, b]);
+        }
+        return { ok: true };
+    }
+
+    /* ---------- Мир с условиями ---------- */
+
+    // Сколько надо заплатить врагу, чтобы он согласился на мир
+    function peacePrice(G, a, b) {
+        const score = warScore(G, b, a);
+        return Math.max(10, Math.round(15 + score * 1.2));
+    }
+
+    // Сколько можно потребовать с проигрывающего врага
+    function tributeOf(G, a, b) {
+        const score = warScore(G, a, b);
+        const B = G.nations[b];
+        if (score < 15) {
+            return 0;
+        }
+        return Math.max(5, Math.min(Math.floor(B.gold * 0.6), Math.round(score * 0.8)));
+    }
+
+    function peaceWithPayment(G, a, b) {
+        const A = G.nations[a];
+        const price = peacePrice(G, a, b);
+        if (A.gold < price) {
+            return { ok: false, why: "Нужно " + money(price) + ", столько нет." };
+        }
+        A.gold -= price;
+        G.nations[b].gold += price;
+        makePeace(G, a, b);
+        return { ok: true, price: price };
+    }
+
+    function demandTribute(G, a, b) {
+        const t = tributeOf(G, a, b);
+        if (t <= 0) {
+            return { ok: false, why: "Они ещё не проиграли: требовать нечего." };
+        }
+        const B = G.nations[b];
+        B.gold -= t;
+        G.nations[a].gold += t;
+        makePeace(G, a, b);
+        addRel(G, a, b, -10);
+        return { ok: true, amount: t };
+    }
+
     /* ---------- Снабжение войск ---------- */
 
     // Сколько отрядов может прокормить область, если войско стоит в чужих землях
@@ -1481,6 +1747,9 @@
             fleets: [],
             nextFleet: 0,
             nextArmy: 1,
+            generals: [],
+            nextGen: 0,
+            trades: {},
             sandbox: false,
             events: []
         };
@@ -1615,6 +1884,13 @@
         });
 
         addLog(G, "Начинается " + romanCentury(G.year) + " век. На карте " + G.nations.length + " держав.", "info");
+        // У каждой страны есть один полководец 0 уровня, у городов стража
+        G.nations.forEach(function (n) {
+            newGeneral(G, n.id, 0);
+        });
+        P.forEach(function (p) {
+            p.guard = p.owner >= 0 ? guardCap(G, p) : 1;
+        });
         return G;
     }
 
@@ -1668,7 +1944,7 @@
                 const b = p.build;
                 return [p.owner, p.army, p.dev, p.fort, p.mine, b ? b.t : 0, b ? b.left : 0, b ? b.total : 0,
                     p.farm, Math.round(p.pop), TROOP_KEYS.map(function (k) { return Math.round((p.mix[k] || 0) * 1000) / 1000; }),
-                    p.tport || 0, p.wport || 0, p.tships || 0];
+                    p.tport || 0, p.wport || 0, p.tships || 0, p.guard || 0];
             }),
             occ: G.geo.subs.filter(function (sb) { return sb.occ >= 0; }).map(function (sb) { return [sb.id, sb.occ]; }),
             worldCrisis: G.worldCrisis,
@@ -1688,6 +1964,9 @@
             nextArmy: G.nextArmy,
             fleets: G.fleets || [],
             nextFleet: G.nextFleet || 0,
+            generals: G.generals || [],
+            nextGen: G.nextGen || 0,
+            trades: G.trades || {},
             sandbox: G.sandbox,
             player: G.player,
             log: G.log.slice(-80),
@@ -1729,6 +2008,9 @@
             nextArmy: s.nextArmy || 1,
             fleets: Array.isArray(s.fleets) ? s.fleets : [],
             nextFleet: s.nextFleet || 0,
+            generals: Array.isArray(s.generals) ? s.generals : [],
+            nextGen: s.nextGen || 0,
+            trades: s.trades && typeof s.trades === "object" ? s.trades : {},
             sandbox: Boolean(s.sandbox),
             player: s.player,
             log: s.log || [],
@@ -1761,6 +2043,7 @@
             p.tport = d[11] || 0;
             p.wport = d[12] || 0;
             p.tships = d[13] || 0;
+            p.guard = d[14] === undefined ? 2 : d[14];
             if (s.version === 3) {
                 p.farm = d[8] || 0;
                 p.pop = d[9] || 0;
@@ -1996,7 +2279,7 @@
         }
         mult *= 0.7 + n.stability * 0.006;
         const mines = minesOf(G, id);
-        const trade = tradeIncome(G, id);
+        const trade = tradeIncome(G, id) + tradeDealIncome(G, id);
         const income = (dev * 1.4 + pop / 1000 * 0.12 + mines.income + trade) * mult;
         const upkeep = army * 0.22;
         let mpGain = dev * 0.6;
@@ -2199,7 +2482,8 @@
 
     // Защитникам помогает родная земля, рельеф и крепость
     function defenseOf(G, p) {
-        return p.army * (1.1 + TERRAIN[p.terrain].def + p.fort * 0.25) * armyBonus(G, p.owner) * mixDef(p.mix || GOV_MIX.free);
+        const k = (1.1 + TERRAIN[p.terrain].def + p.fort * 0.25) * armyBonus(G, p.owner);
+        return p.army * k * mixDef(p.mix || GOV_MIX.free) + (p.guard || 0) * k * 1.2;
     }
 
     // Куда можно пойти из провинции: по суше или морем
@@ -2410,6 +2694,9 @@
         const check = canDeclareWar(G, a, b);
         if (!check.ok) {
             return check;
+        }
+        if (trading(G, a, b)) {
+            endTrade(G, a, b, true);
         }
         const A = G.nations[a];
         const B = G.nations[b];
@@ -2753,6 +3040,16 @@
         const n = G.nations[id];
         const own = Math.max(5, strength(G, id));
         const wars = enemiesOf(G, id);
+
+        // Торговые договоры с теми, кто нравится
+        if (Math.random() < 0.3 && tradePartners(G, id).length < 3) {
+            const tc = G.nations.filter(function (m) {
+                return m.alive && m.id !== id && m.id !== G.player && !atWar(G, id, m.id) && !trading(G, id, m.id) && getRel(G, id, m.id) >= 25;
+            })[0];
+            if (tc && aiTradeAnswer(G, tc.id, id).yes) {
+                makeTrade(G, id, tc.id);
+            }
+        }
 
         // Мир, если война идёт плохо или затянулась
         wars.forEach(function (e) {
@@ -3405,6 +3702,13 @@
     }
 
     function removeArmy(G, a) {
+        if (a.gen) {
+            if (a.units <= 0) {
+                genLost(G, a);
+            } else {
+                unassignGeneral(G, a);
+            }
+        }
         const i = G.armies.indexOf(a);
         if (i >= 0) {
             G.armies.splice(i, 1);
@@ -3418,6 +3722,15 @@
         into.sup = Math.round((si * into.units + sa * a.units) / Math.max(1, into.units + a.units));
         into.mix = blendMix(into.mix, into.units, a.mix, a.units);
         into.units += a.units;
+        // Остаётся лучший полководец, второй возвращается в запас
+        const ga = genOf(G, a);
+        const gi = genOf(G, into);
+        if (ga && (!gi || ga.level > gi.level)) {
+            unassignGeneral(G, into);
+            a.gen = null;
+            ga.army = into.id;
+            into.gen = ga.id;
+        }
         removeArmy(G, a);
     }
 
@@ -3550,8 +3863,8 @@
         const p = G.provinces[region];
         const defOwner = p.owner;
         const units = a.units;
-        const att = units * (bySea ? landingMult(G, a.owner, region) : 1) * supplyMult(a) * armyBonus(G, a.owner) * mixAtk(a.mix) * counter(a.mix, p.mix || GOV_MIX.free) * (0.85 + Math.random() * 0.3);
-        const def = Math.max(0.3, defenseOf(G, p)) * (0.85 + Math.random() * 0.3);
+        const att = units * (bySea ? landingMult(G, a.owner, region) : 1) * supplyMult(a) * genMult(G, a) * armyBonus(G, a.owner) * mixAtk(a.mix) * counter(a.mix, p.mix || GOV_MIX.free);
+        const def = Math.max(0.3, defenseOf(G, p));
         const res = { ok: true, kind: "battle", from: -1, to: region, attacker: a.owner, defender: defOwner, units: units, defenders: p.army };
         if (att > def) {
             const lost = Math.min(units - 1, Math.round(units * (def / att) * 0.6));
@@ -3560,6 +3873,8 @@
             res.defLoss = p.army;
             a.units = units - lost;
             p.army = 0;
+            p.guard = 0;
+            genWin(G, a);
             captureProvince(G, region, a.owner);
         } else {
             const defLoss = Math.min(p.army, Math.round(p.army * (att / def) * 0.5));
@@ -3567,7 +3882,9 @@
             res.attLoss = units;
             res.defLoss = defLoss;
             p.army -= defLoss;
+            p.guard = Math.max(0, (p.guard || 0) - Math.round((p.guard || 0) * (att / def) * 0.5));
             a.units = 0;
+            genLost(G, a);
         }
         if (defOwner >= 0) {
             const w = G.wars[key(a.owner, defOwner)];
@@ -3582,17 +3899,23 @@
     // Сражение двух войск в поле
     function fieldBattle(G, a, f, q) {
         const t = TERRAIN[G.provinces[G.geo.subs[q].region].terrain];
-        const att = a.units * mixAtk(a.mix) * counter(a.mix, f.mix) * armyBonus(G, a.owner) * supplyMult(a) * (0.85 + Math.random() * 0.3);
-        const def = f.units * mixDef(f.mix) * counter(f.mix, a.mix) * armyBonus(G, f.owner) * supplyMult(f) * (1 + t.def * 0.5) * (0.85 + Math.random() * 0.3);
+        // Без случайности: решают число, род войск, снабжение, местность и полководец
+        // Обе стороны считаются одинаково: средняя сила рода войск в атаке и обороне
+        const att = a.units * (mixAtk(a.mix) + mixDef(a.mix)) / 2 * counter(a.mix, f.mix) * armyBonus(G, a.owner) * supplyMult(a) * genMult(G, a);
+        const def = f.units * (mixAtk(f.mix) + mixDef(f.mix)) / 2 * counter(f.mix, a.mix) * armyBonus(G, f.owner) * supplyMult(f) * genMult(G, f) * (1 + t.def * 0.5);
         let won;
         if (att > def) {
             a.units = Math.max(1, a.units - Math.round(a.units * (def / att) * 0.5));
             f.units = 0;
+            genWin(G, a);
+            genLost(G, f);
             removeArmy(G, f);
             won = true;
         } else {
             f.units = Math.max(1, f.units - Math.round(f.units * (att / def) * 0.5));
             a.units = 0;
+            genWin(G, f);
+            genLost(G, a);
             won = false;
         }
         const sbName = G.geo.subs[q].name;
@@ -3720,6 +4043,16 @@
     }
 
     function monthTick(G) {
+        guardMonth(G);
+        G.nations.forEach(function (n) {
+            if (n.alive && n.id !== G.player) {
+                aiGenerals(G, n.id);
+                // Нанять полководца на войне, если свободных нет
+                if (enemiesOf(G, n.id).length && !freeGenerals(G, n.id).length && generalsOf(G, n.id).length < 3 && n.gold > 60 && Math.random() < 0.15) {
+                    hireGeneral(G, n.id, n.gold > 120 ? 1 : 0);
+                }
+            }
+        });
         G.nations.forEach(function (n) {
             if (!n.alive) {
                 return;
@@ -4125,6 +4458,30 @@
         advanceDay: advanceDay,
         advanceHour: advanceHour,
         supplyInfo: supplyInfo,
+        GEN_COST: GEN_COST,
+        GEN_MAX: GEN_MAX,
+        GEN_PER_LEVEL: GEN_PER_LEVEL,
+        GUARD_COST: GUARD_COST,
+        genById: genById,
+        genOf: genOf,
+        generalsOf: generalsOf,
+        freeGenerals: freeGenerals,
+        hireGeneral: hireGeneral,
+        assignGeneral: assignGeneral,
+        unassignGeneral: unassignGeneral,
+        newGeneral: newGeneral,
+        guardCap: guardCap,
+        hireGuard: hireGuard,
+        trading: trading,
+        tradePartners: tradePartners,
+        tradeDealValue: tradeDealValue,
+        aiTradeAnswer: aiTradeAnswer,
+        makeTrade: makeTrade,
+        endTrade: endTrade,
+        peacePrice: peacePrice,
+        tributeOf: tributeOf,
+        peaceWithPayment: peaceWithPayment,
+        demandTribute: demandTribute,
         supplyCap: supplyCap,
         supplyDist: supplyDist,
         PORT_COST: PORT_COST,
