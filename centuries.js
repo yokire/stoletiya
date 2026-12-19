@@ -82,6 +82,7 @@
     let fogEnabled = false;
     let visible = null;     // по областям: 1 видно, 0 в тумане; null, если тумана нет
     let fogCanvas = null;
+    let outlineCanvas = null;   // контуры стран и берегов поверх тени
 
     // Путь под курсором (ПК)
     let hoverPid = -1;
@@ -509,11 +510,11 @@
         const alpha = new Float32Array(n);
         for (let i = 0; i < n; i++) {
             if (st[i] === 1) {
-                alpha[i] = 0.72;
+                alpha[i] = 0.8;
             } else if (st[i] === 3) {
-                alpha[i] = 1.2;
+                alpha[i] = 0.88;
             } else if (st[i] === 2 && dist[i] > R) {
-                alpha[i] = Math.min(1, (dist[i] - R) / 3);
+                alpha[i] = Math.min(0.72, (dist[i] - R) / 3);
             }
         }
         // Два прохода размытия, чтобы край тумана был мягким
@@ -554,14 +555,70 @@
                     continue;
                 }
                 const cloud = fogNoise(fx, fy, 14) * 0.65 + fogNoise(fx, fy, 5) * 0.35;
-                const c = 196 + cloud * 40;
-                d[j] = c - 6;
-                d[j + 1] = c - 2;
-                d[j + 2] = c + 6;
-                d[j + 3] = Math.round(255 * Math.min(1, a * (0.78 + cloud * 0.22)));
+                // Тень: тёмно-синяя, с лёгкими разводами
+                const c = 14 + cloud * 16;
+                d[j] = c;
+                d[j + 1] = c + 4;
+                d[j + 2] = c + 14;
+                d[j + 3] = Math.round(255 * Math.min(1, a * (0.9 + cloud * 0.1)));
             }
         }
         fctx.putImageData(img, 0, 0);
+        paintOutlines();
+    }
+
+    // Контуры в тени: берега и границы стран видно, даже если земли скрыты
+    function paintOutlines() {
+        const geo = G.geo;
+        const W = geo.W;
+        const H = geo.H;
+        if (!outlineCanvas || outlineCanvas.width !== W || outlineCanvas.height !== H) {
+            outlineCanvas = document.createElement("canvas");
+            outlineCanvas.width = W;
+            outlineCanvas.height = H;
+        }
+        const octx = outlineCanvas.getContext("2d");
+        if (!visible) {
+            octx.clearRect(0, 0, W, H);
+            return;
+        }
+        const P = G.provinces;
+        const provOf = geo.provOf;
+        const img = octx.createImageData(W, H);
+        const d = img.data;
+        for (let y = 0; y < H; y++) {
+            for (let x = 0; x < W; x++) {
+                const i = y * W + x;
+                const p = provOf[i];
+                if (p < 0 || visible[p]) {
+                    continue;
+                }
+                const o = P[p].owner;
+                let edge = 0;
+                const nbs = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, y > 0 ? i - W : -1, y < H - 1 ? i + W : -1];
+                for (let k = 0; k < 4; k++) {
+                    const q = nbs[k];
+                    if (q < 0) {
+                        continue;
+                    }
+                    const pq = provOf[q];
+                    if (pq < 0) {
+                        edge = Math.max(edge, 1);
+                    } else if (pq !== p && P[pq].owner !== o) {
+                        edge = 2;
+                    }
+                }
+                if (edge) {
+                    const j = i * 4;
+                    // 2 граница страны, 1 берег
+                    d[j] = edge === 2 ? 236 : 170;
+                    d[j + 1] = edge === 2 ? 226 : 190;
+                    d[j + 2] = edge === 2 ? 200 : 215;
+                    d[j + 3] = edge === 2 ? 200 : 150;
+                }
+            }
+        }
+        octx.putImageData(img, 0, 0);
     }
 
     // Цвета стран, границы, берега, мелкие провинции и штриховка занятых земель
@@ -719,6 +776,9 @@
         G.dirtySubs = null;
         G.dirtyRegions = null;
         if (regions) {
+            if (visible) {
+                paintOutlines();
+            }
             computeNationLabels();
             if (spot.nation >= 0) {
                 paintSpot(spot.nation);
@@ -1361,7 +1421,7 @@
         const cw = els.canvas.width / dpr;
         const ch = els.canvas.height / dpr;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = visible ? "#b9c6d3" : "#5086ac";
+        ctx.fillStyle = visible ? "#141a26" : "#5086ac";
         ctx.fillRect(0, 0, cw, ch);
         tokens = [];
 
@@ -1373,6 +1433,9 @@
         ctx.drawImage(mapCanvas, 0, 0);
         if (visible && fogCanvas) {
             ctx.drawImage(fogCanvas, 0, 0, fogCanvas.width * FOG_K, fogCanvas.height * FOG_K);
+            if (outlineCanvas) {
+                ctx.drawImage(outlineCanvas, 0, 0);
+            }
         }
         ctx.drawImage(hlCanvas, 0, 0);
         if (spot.alpha > 0.01 && spot.painted >= 0) {
@@ -1401,13 +1464,11 @@
                 return s[0] > -40 && s[1] > -40 && s[0] < cw + 40 && s[1] < ch + 40;
             }).sort(function (a, b) { return a.y - b.y; });
             vis.forEach(function (sb) {
-                if (!explored(sb.region)) {
-                    return;
-                }
+                // Города видно и в тени, только приглушённо
                 const s = toScreen(sb.x, sb.y);
                 const seen = isVisible(sb.region);
                 ctx.save();
-                ctx.globalAlpha = dim(shownOwner(sb.region)) * (seen ? 1 : 0.35);
+                ctx.globalAlpha = dim(shownOwner(sb.region)) * (seen ? 1 : 0.6);
                 drawSettlement(sb, s[0], s[1], z, !seen);
                 ctx.restore();
             });
@@ -1415,10 +1476,10 @@
             // Издали: точки городов
             G.provinces.forEach(function (p) {
                 const s = toScreen(p.x, p.y);
-                if (!explored(p.id) || s[0] < -10 || s[1] < -10 || s[0] > cw + 10 || s[1] > ch + 10) {
+                if (s[0] < -10 || s[1] < -10 || s[0] > cw + 10 || s[1] > ch + 10) {
                     return;
                 }
-                ctx.fillStyle = "rgba(40,30,20,0.75)";
+                ctx.fillStyle = isVisible(p.id) ? "rgba(40,30,20,0.75)" : "rgba(225,215,190,0.7)";
                 ctx.fillRect(s[0] - 2, s[1] - 2, 4, 4);
             });
         }
