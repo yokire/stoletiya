@@ -23,9 +23,10 @@
     const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
         "сентября", "октября", "ноября", "декабря"];
     // Сколько миллисекунд длятся игровые сутки (24 часа) на каждой скорости.
-    // На 1× игровые сутки длятся одну минуту (час — 2,5 секунды).
-    // 2× — сутки 30 секунд, 3× — 20 секунд, 5× — 12 секунд
-    const DAY_MS = { 1: 60000, 2: 30000, 3: 20000, 5: 12000 };
+    // Сколько миллисекунд длятся игровые сутки на каждой скорости.
+    // 1× — игровой час идёт 10 минут (сутки 4 часа), 2× — час идёт минуту,
+    // 3× — час 10 секунд, 5× — час 1 секунду (сутки 24 секунды)
+    const DAY_MS = { 1: 14400000, 2: 1440000, 3: 240000, 5: 24000 };
 
     const $ = function (id) { return document.getElementById(id); };
     const els = {
@@ -169,18 +170,44 @@
         return d + " " + plural(d, "день", "дня", "дней");
     }
 
-    // Который час внутри суток: идёт плавно, пока время не на паузе
-    function dayFraction() {
-        return Math.max(0, Math.min(0.999, acc / DAY_MS[speed]));
+    function hourMs() {
+        return DAY_MS[speed] / 24;
     }
 
-    function hourNow() {
-        return Math.floor(dayFraction() * 24);
+    // Какая часть текущего часа прошла: идёт плавно, пока время не на паузе
+    function hourFraction() {
+        return Math.max(0, Math.min(0.999, acc / hourMs()));
+    }
+
+    function minuteNow() {
+        return Math.floor(hourFraction() * 60);
+    }
+
+    function two(n) {
+        return (n < 10 ? "0" : "") + n;
     }
 
     function dateText() {
-        const h = hourNow();
-        return (G.day + 1) + " " + MONTHS[G.month] + " " + G.year + ", " + (h < 10 ? "0" : "") + h + ":00";
+        return (G.day + 1) + " " + MONTHS[G.month] + " " + G.year + ", " + two(G.hour || 0) + ":" + two(minuteNow());
+    }
+
+    // Сколько идти или строить. Пути и стройки в движке считаются в старых «днях»,
+    // а по часам войско проходит C.ARMY_PER_HOUR таких дней в час, стройка C.BUILD_PER_HOUR
+    function hoursText(h) {
+        h = Math.max(1, Math.round(h));
+        if (h < 24) {
+            return h + " " + plural(h, "час", "часа", "часов");
+        }
+        const d = Math.round(h / 24);
+        return daysText(d);
+    }
+
+    function moveText(units) {
+        return hoursText(units / C.ARMY_PER_HOUR);
+    }
+
+    function buildText(units) {
+        return hoursText(units / C.BUILD_PER_HOUR);
     }
 
     let toastTimer = 0;
@@ -951,7 +978,7 @@
         const A = S[a.at];
         const B = a.path.length ? S[a.path[0]] : A;
         // Доля пути по текущему отрезку, с учётом часов внутри суток: войско идёт плавно
-        const t = a.edge && a.path.length ? Math.min(1, (a.prog + dayFraction()) / a.edge) : 0;
+        const t = a.edge && a.path.length ? Math.min(1, (a.prog + hourFraction() * C.ARMY_PER_HOUR) / a.edge) : 0;
         if (a.sea) {
             const mx = (A.x + B.x) / 2;
             const my = (A.y + B.y) / 2 - 14;
@@ -1542,7 +1569,7 @@
                 const isSel = isSelArmy(a.id);
                 drawRouteLine(routePoints(armyPos(a), a.path), isSel ? "#fff3c4" : "rgba(255,255,255,0.55)", isSel ? 3 : 1.6, isSel ? [8, 6] : [4, 5]);
                 if (isSel && a.path.length) {
-                    drawDestMarker(a.path[a.path.length - 1], daysText(C.daysLeft(G, a)), "#fff3c4");
+                    drawDestMarker(a.path[a.path.length - 1], moveText(C.daysLeft(G, a)), "#fff3c4");
                 }
             });
         }
@@ -1998,7 +2025,7 @@
             return { path: [], bad: true, label: t.owner >= 0 && t.owner !== G.player ? "Нет войны с ними" : "Не пройти" };
         }
         const gold = C.pathSeaCost(units, r);
-        let label = daysText(r.days + extra);
+        let label = moveText(r.days + extra);
         if (!isVisible(t.id)) {
             label += " · в тумане";
         } else if (t.owner !== G.player) {
@@ -2113,7 +2140,7 @@
         }
         const own = t.owner === G.player;
         const what = own ? "Войско идёт в " : sb.kind === "city" ? "Штурм города " : "Поход на ";
-        toast(what + sb.name + ": " + daysText(res.days) + (res.gold ? ", перевозка " + money(res.gold) : "") + ".");
+        toast(what + sb.name + ": " + moveText(res.days) + (res.gold ? ", перевозка " + money(res.gold) : "") + ".");
         // Приказ отдан: выбор снимается, мышка больше не ведёт войско
         clearSel();
         updateHud();
@@ -2169,7 +2196,7 @@
             toast(res.why || "Туда не пройти.");
             return;
         }
-        toast("Войск в походе: " + res.ok + " → " + sb.name + ", до " + daysText(res.days) + "." + (res.why ? " Не все смогли: " + res.why : ""));
+        toast("Войск в походе: " + res.ok + " → " + sb.name + ", до " + moveText(res.days) + "." + (res.why ? " Не все смогли: " + res.why : ""));
         clearSel();
         updateHud();
         paintHighlight();
@@ -2191,7 +2218,7 @@
             const main = pids.slice().sort(function (a, b) { return G.provinces[b].army - G.provinces[a].army; })[0];
             const dest = G.provinces[main].city;
             const res = sendGroup(dest, armies, pids.filter(function (p) { return p !== main; }));
-            toast(res.ok ? "Войска идут на соединение в " + G.provinces[main].name + ": " + daysText(res.days) + "." : (now ? "Войска объединены." : res.why || "Объединять нечего."));
+            toast(res.ok ? "Войска идут на соединение в " + G.provinces[main].name + ": " + moveText(res.days) + "." : (now ? "Войска объединены." : res.why || "Объединять нечего."));
             clearSel();
             paintHighlight();
             showProvince(main);
@@ -2200,7 +2227,7 @@
             const main = armies.map(armyById).sort(function (a, b) { return b.units - a.units; })[0];
             const dest = main.path.length ? main.path[main.path.length - 1] : main.at;
             const res = sendGroup(dest, armies.filter(function (id) { return id !== main.id; }), [], main.id);
-            toast(res.ok ? "Войска идут на соединение: " + daysText(res.days) + "." : res.why || "Объединить не вышло.");
+            toast(res.ok ? "Войска идут на соединение: " + moveText(res.days) + "." : res.why || "Объединить не вышло.");
             clearSel();
             paintHighlight();
             showArmy(main.id);
@@ -2544,7 +2571,7 @@
         }
         const B = C.BUILDS[p.build.t];
         const pct = Math.round((1 - p.build.left / p.build.total) * 100);
-        return '<div class="g-group">' + esc(B.name) + ": ещё " + daysText(p.build.left) + "</div>" +
+        return '<div class="g-group">' + esc(B.name) + ": ещё " + buildText(p.build.left) + "</div>" +
             '<div class="g-bar"><span style="width:' + pct + '%"></span></div>';
     }
 
@@ -2621,13 +2648,13 @@
             });
             html += "</div>";
             html += '<div class="g-group">Стройки</div><div class="g-actions">';
-            html += '<button class="g-btn" data-act="develop" data-arg="' + pid + '"' + (!busy && p.dev < 6 && n.gold >= dc ? "" : " disabled") + ">Расширить город · " + moneyShort(dc) + " · " + daysText(C.buildDays(G, G.player, "develop")) + "</button>";
-            html += '<button class="g-btn" data-act="fortify" data-arg="' + pid + '"' + (!busy && p.fort < 3 && n.gold >= fc ? "" : " disabled") + ">Строить стены · " + moneyShort(fc) + " · " + daysText(C.buildDays(G, G.player, "fort")) + "</button>";
+            html += '<button class="g-btn" data-act="develop" data-arg="' + pid + '"' + (!busy && p.dev < 6 && n.gold >= dc ? "" : " disabled") + ">Расширить город · " + moneyShort(dc) + " · " + buildText(C.buildDays(G, G.player, "develop")) + "</button>";
+            html += '<button class="g-btn" data-act="fortify" data-arg="' + pid + '"' + (!busy && p.fort < 3 && n.gold >= fc ? "" : " disabled") + ">Строить стены · " + moneyShort(fc) + " · " + buildText(C.buildDays(G, G.player, "fort")) + "</button>";
             const ffc = C.farmCost(p);
-            html += '<button class="g-btn" data-act="farm" data-arg="' + pid + '"' + (!busy && (p.farm || 0) < 3 && n.gold >= ffc ? "" : " disabled") + ">Ферма · " + moneyShort(ffc) + " · " + daysText(C.buildDays(G, G.player, "farm")) + "</button>";
+            html += '<button class="g-btn" data-act="farm" data-arg="' + pid + '"' + (!busy && (p.farm || 0) < 3 && n.gold >= ffc ? "" : " disabled") + ">Ферма · " + moneyShort(ffc) + " · " + buildText(C.buildDays(G, G.player, "farm")) + "</button>";
             if (p.res && !p.mine) {
                 const mc = C.mineCost(p);
-                html += '<button class="g-btn" data-act="mine" data-arg="' + pid + '"' + (!busy && n.gold >= mc ? "" : " disabled") + ">" + esc(C.RESOURCES[p.res].mine) + " · " + moneyShort(mc) + " · " + daysText(C.buildDays(G, G.player, "mine")) + "</button>";
+                html += '<button class="g-btn" data-act="mine" data-arg="' + pid + '"' + (!busy && n.gold >= mc ? "" : " disabled") + ">" + esc(C.RESOURCES[p.res].mine) + " · " + moneyShort(mc) + " · " + buildText(C.buildDays(G, G.player, "mine")) + "</button>";
             }
             html += "</div>";
             html += '<p class="g-note">Большой город даёт больше монет и людей. Стены помогают при обороне. Фермы дают урожай осенью, чтобы народ и войско не голодали. ' +
@@ -2709,7 +2736,7 @@
         html += '<p class="g-note">' + esc(troopsText(a.mix, a.units)) + "</p>";
         if (destSub) {
             html += row("Идёт в", esc(KIND[destSub.kind].toLowerCase() + " " + destSub.name) + (destOwner !== a.owner ? " (" + esc(nameOf(destOwner)) + ")" : ""));
-            html += row("Осталось", daysText(C.daysLeft(G, a)));
+            html += row("Осталось", moveText(C.daysLeft(G, a)));
         } else {
             html += row("Стоит в", esc(KIND[here.kind].toLowerCase() + " " + here.name));
         }
@@ -3040,7 +3067,7 @@
     /* ---------- Обработка кнопок в панели ---------- */
 
     function buildToast(res, what) {
-        toast(res.ok ? what + ": готово через " + daysText(res.days) + "." : res.why);
+        toast(res.ok ? what + ": готово через " + buildText(res.days) + "." : res.why);
     }
 
     function handleAction(act, arg) {
@@ -3276,9 +3303,9 @@
 
     document.querySelectorAll("[data-speed]").forEach(function (b) {
         b.addEventListener("click", function () {
-            const frac = dayFraction();
+            const frac = hourFraction();
             speed = Number(b.getAttribute("data-speed"));
-            acc = frac * DAY_MS[speed];
+            acc = frac * hourMs();
             setPaused(false);
         });
     });
@@ -3357,7 +3384,7 @@
     let pendingSeen = 0;
     let lastMonth = -1;
     let lastTime = 0;
-    let lastHour = -1;
+    let lastMinute = -1;
 
     function frame(t) {
         requestAnimationFrame(frame);
@@ -3380,15 +3407,15 @@
             if (G.armies.some(function (a) { return a.path.length; })) {
                 needDraw = true;
             }
-            if (hourNow() !== lastHour) {
-                lastHour = hourNow();
+            if (minuteNow() !== lastMinute) {
+                lastMinute = minuteNow();
                 els.hudYear.textContent = dateText();
             }
-            const step = DAY_MS[speed];
+            const step = hourMs();
             let n = 0;
             while (acc >= step && n < 10) {
                 acc -= step;
-                C.advanceDay(G);
+                C.advanceHour(G);
                 n++;
                 if (G.ended || G.pending.length > pendingSeen) {
                     break;
@@ -3515,7 +3542,7 @@
 
     function showHelp() {
         const html = "<h3>Как играть</h3>" +
-            "<p><b>Время.</b> Оно идёт само. Кнопки наверху: пауза и скорость 1×, 2×, 3×, 5×. Пробел ставит паузу. Время идёт по часам: на 1× сутки длятся одну минуту, на 5× — 12 секунд. Пока открыто окно, время стоит.</p>" +
+            "<p><b>Время.</b> Оно идёт само. Кнопки наверху: пауза и скорость 1×, 2×, 3×, 5×. Пробел ставит паузу. Время идёт по часам и минутам: на 1× игровой час длится 10 минут, на 2× минуту, на 3× 10 секунд, на 5× секунду. Войска и стройки считаются в часах: переход к соседней деревне занимает несколько часов, стройка несколько дней. Пока открыто окно, время стоит.</p>" +
             "<p><b>Карта.</b> Каждая область делится на мелкие провинции: город, посёлки и деревни. Приблизьте карту, чтобы увидеть их фигурками.</p>" +
             "<p><b>Войска.</b> Нажмите на своё войско, а потом туда, куда идти (на ПК можно правой кнопкой мыши). Перед кликом видны путь, дни и шансы. Войско идёт по деревням, чужие деревни занимает сразу (они в штриховку), а город нужно штурмовать: кто взял город, тот получает всю область. Войска, стоящие в поле, бьются с подошедшим врагом.</p>" +
             "<p><b>Много войск сразу.</b> На ПК зажмите левую кнопку мыши и протяните рамку: выберутся все ваши войска внутри. Shift+клик добавляет или убирает одно войско, кнопка «Все армии» (или Ctrl+A) выбирает все войска в поле. Карту двигайте правой кнопкой мыши или колёсиком. Выбранные войска можно отправить разом или «Объединить в одну армию».</p>" +

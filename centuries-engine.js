@@ -1289,6 +1289,7 @@
             year: G.year,
             month: G.month,
             day: G.day,
+            hour: G.hour || 0,
             armies: G.armies,
             nextArmy: G.nextArmy,
             sandbox: G.sandbox,
@@ -1326,6 +1327,7 @@
             year: s.year,
             month: s.month || 0,
             day: s.day || 0,
+            hour: s.hour || 0,
             armies: s.version === 3 ? (s.armies || []) : [],
             worldCrisis: s.worldCrisis || 0,
             nextArmy: s.nextArmy || 1,
@@ -3217,12 +3219,51 @@
        ВРЕМЯ: ДНИ, МЕСЯЦЫ, ГОДЫ
        ===================================================== */
 
-    function advanceDay(G) {
+    // Сколько единиц пути проходит войско за игровой час и сколько дней стройки уходит за час.
+    // Пути и стройки считаются в «днях» по старой мерке; при часах они идут быстрее
+    const ARMY_PER_HOUR = 2;
+    const BUILD_PER_HOUR = 1;
+
+    // Один игровой час: войска идут, стройки строятся; раз в 24 часа наступает новый день
+    function advanceHour(G) {
+        if (G.ended) {
+            return;
+        }
+        G.armies.slice().forEach(function (a) {
+            if (G.armies.indexOf(a) < 0 || !a.path.length) {
+                return;
+            }
+            a.prog += ARMY_PER_HOUR;
+            if (a.prog >= a.edge) {
+                arrive(G, a);
+            }
+        });
+        gatherArmies(G);
+        G.provinces.forEach(function (p) {
+            if (p.build) {
+                p.build.left -= BUILD_PER_HOUR;
+                if (p.build.left <= 0) {
+                    finishBuild(G, p);
+                }
+            }
+        });
+        G.hour = (G.hour || 0) + 1;
+        if (G.hour >= 24) {
+            G.hour = 0;
+            advanceDay(G, true);
+        }
+    }
+
+    // hourly: войска и стройки уже сдвинулись по часам, здесь только календарь, казна и прочее
+    function advanceDay(G, hourly) {
         if (G.ended) {
             return;
         }
         // Войска в пути
         G.armies.slice().forEach(function (a) {
+            if (hourly) {
+                return;
+            }
             if (G.armies.indexOf(a) < 0) {
                 return;
             }
@@ -3237,7 +3278,7 @@
         gatherArmies(G);
         // Стройки
         G.provinces.forEach(function (p) {
-            if (p.build) {
+            if (p.build && !hourly) {
                 p.build.left -= 1;
                 if (p.build.left <= 0) {
                     finishBuild(G, p);
@@ -3657,6 +3698,9 @@
         RULER_TITLE: RULER_TITLE,
         TRAITS: TRAITS,
         advanceDay: advanceDay,
+        advanceHour: advanceHour,
+        ARMY_PER_HOUR: ARMY_PER_HOUR,
+        BUILD_PER_HOUR: BUILD_PER_HOUR,
         simulateYear: simulateYear,
         findPath: findPath,
         orderMarch: orderMarch,
