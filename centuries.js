@@ -3069,7 +3069,7 @@
         html += '<div class="g-menu">';
         html += '<button class="g-btn" id="mHelp">Как играть</button>';
         html += '<button class="g-btn" id="mNew">Новая игра</button>';
-        html += '<a class="g-btn" href="strategy.html">Выйти к играм</a>';
+        html += '<a class="g-btn" href="https://yokire.vercel.app/games.html">Выйти к играм</a>';
         html += '<button class="g-btn" id="mClose">Вернуться в игру</button>';
         html += "</div><p class='g-note'>Игра сохраняется сама, только в этом браузере. Пока открыто меню, время стоит.</p>";
         openDialog(html);
