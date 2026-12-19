@@ -2993,6 +2993,55 @@
         }
     }
 
+    // Слить войско a с войском into (оба в поле, в одном месте)
+    function joinArmy(G, into, a) {
+        into.mix = blendMix(into.mix, into.units, a.mix, a.units);
+        into.units += a.units;
+        removeArmy(G, a);
+    }
+
+    // Объединить свои войска, которые стоят в одной точке. Возвращает, сколько слилось
+    function mergeArmies(G, owner, ids) {
+        const list = G.armies.filter(function (a) {
+            return a.owner === owner && ids.indexOf(a.id) >= 0 && !a.path.length;
+        });
+        let merged = 0;
+        const byPlace = {};
+        list.forEach(function (a) {
+            (byPlace[a.at] = byPlace[a.at] || []).push(a);
+        });
+        Object.keys(byPlace).forEach(function (k) {
+            const group = byPlace[k].sort(function (a, b) { return b.units - a.units; });
+            for (let i = 1; i < group.length; i++) {
+                joinArmy(G, group[0], group[i]);
+                merged++;
+            }
+        });
+        return merged;
+    }
+
+    // Войска, идущие на соединение: когда дошли до своей цели и та стоит там же, сливаются
+    function gatherArmies(G) {
+        G.armies.slice().forEach(function (a) {
+            if (a.mergeWith === undefined || a.mergeWith === null || a.path.length || G.armies.indexOf(a) < 0) {
+                return;
+            }
+            const t = G.armies.filter(function (x) { return x.id === a.mergeWith; })[0];
+            if (!t || t.owner !== a.owner) {
+                a.mergeWith = null;
+                return;
+            }
+            if (t.path.length) {
+                return;
+            }
+            if (t.at === a.at) {
+                joinArmy(G, t, a);
+            } else {
+                a.mergeWith = null;
+            }
+        });
+    }
+
     function mergeInto(G, p, a) {
         p.mix = blendMix(p.mix, p.army, a.mix, a.units);
         p.army += a.units;
@@ -3185,6 +3234,7 @@
                 arrive(G, a);
             }
         });
+        gatherArmies(G);
         // Стройки
         G.provinces.forEach(function (p) {
             if (p.build) {
@@ -3649,6 +3699,7 @@
         attackOdds: attackOdds,
         oddsLabel: oddsLabel,
         moveArmy: moveArmy,
+        mergeArmies: mergeArmies,
         logBattle: logBattle,
         canDeclareWar: canDeclareWar,
         declareWar: declareWar,

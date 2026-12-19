@@ -22,8 +22,9 @@
     const SAVE_KEY = "centuriesSave";
     const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
         "сентября", "октября", "ноября", "декабря"];
-    // Сколько миллисекунд длится игровой день на каждой скорости
-    const DAY_MS = { 1: 240, 2: 120, 3: 80, 5: 48 };
+    // Сколько миллисекунд длятся игровые сутки (24 часа) на каждой скорости.
+    // На 1× сутки длятся 3 секунды (час — восьмая доля секунды), на 5× как раньше было на 1×
+    const DAY_MS = { 1: 3000, 2: 1500, 3: 700, 5: 250 };
 
     const $ = function (id) { return document.getElementById(id); };
     const els = {
@@ -63,6 +64,7 @@
 
     let paused = true;
     let speed = 1;
+    let acc = 0;            // сколько миллисекунд прошло внутри текущих суток
 
     const view = { s: 1, tx: 0, ty: 0 };
     const ctx = els.canvas.getContext("2d");
@@ -166,8 +168,18 @@
         return d + " " + plural(d, "день", "дня", "дней");
     }
 
+    // Который час внутри суток: идёт плавно, пока время не на паузе
+    function dayFraction() {
+        return Math.max(0, Math.min(0.999, acc / DAY_MS[speed]));
+    }
+
+    function hourNow() {
+        return Math.floor(dayFraction() * 24);
+    }
+
     function dateText() {
-        return (G.day + 1) + " " + MONTHS[G.month] + " " + G.year;
+        const h = hourNow();
+        return (G.day + 1) + " " + MONTHS[G.month] + " " + G.year + ", " + (h < 10 ? "0" : "") + h + ":00";
     }
 
     let toastTimer = 0;
@@ -510,11 +522,11 @@
         const alpha = new Float32Array(n);
         for (let i = 0; i < n; i++) {
             if (st[i] === 1) {
-                alpha[i] = 0.8;
+                alpha[i] = 0.58;
             } else if (st[i] === 3) {
-                alpha[i] = 0.88;
+                alpha[i] = 0.7;
             } else if (st[i] === 2 && dist[i] > R) {
-                alpha[i] = Math.min(0.72, (dist[i] - R) / 3);
+                alpha[i] = Math.min(0.5, (dist[i] - R) / 3);
             }
         }
         // Два прохода размытия, чтобы край тумана был мягким
@@ -555,10 +567,10 @@
                     continue;
                 }
                 const cloud = fogNoise(fx, fy, 14) * 0.65 + fogNoise(fx, fy, 5) * 0.35;
-                // Тень: тёмно-синяя, с лёгкими разводами
-                const c = 14 + cloud * 16;
+                // Дымка как в Crusader Kings: серо-синяя, приглушает цвета, но рельеф и города видно
+                const c = 92 + cloud * 34;
                 d[j] = c;
-                d[j + 1] = c + 4;
+                d[j + 1] = c + 5;
                 d[j + 2] = c + 14;
                 d[j + 3] = Math.round(255 * Math.min(1, a * (0.9 + cloud * 0.1)));
             }
@@ -906,9 +918,9 @@
                 fillSub(selectedSub, [255, 255, 255], 95);
             }
         }
-        if (sel && sel.kind === "garrison") {
-            fill(sel.pid, [255, 255, 255], 110);
-        }
+        selPids().forEach(function (pid) {
+            fill(pid, [255, 255, 255], 110);
+        });
         hctx.putImageData(img, 0, 0);
         draw();
     }
@@ -937,7 +949,8 @@
         const S = G.geo.subs;
         const A = S[a.at];
         const B = a.path.length ? S[a.path[0]] : A;
-        const t = a.edge ? Math.min(1, a.prog / a.edge) : 0;
+        // Доля пути по текущему отрезку, с учётом часов внутри суток: войско идёт плавно
+        const t = a.edge && a.path.length ? Math.min(1, (a.prog + dayFraction()) / a.edge) : 0;
         if (a.sea) {
             const mx = (A.x + B.x) / 2;
             const my = (A.y + B.y) / 2 - 14;
@@ -1421,7 +1434,7 @@
         const cw = els.canvas.width / dpr;
         const ch = els.canvas.height / dpr;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = visible ? "#141a26" : "#5086ac";
+        ctx.fillStyle = visible ? "#4b5666" : "#5086ac";
         ctx.fillRect(0, 0, cw, ch);
         tokens = [];
 
@@ -1525,7 +1538,7 @@
                 if (a.owner !== G.player) {
                     return;
                 }
-                const isSel = sel && sel.kind === "army" && sel.id === a.id;
+                const isSel = isSelArmy(a.id);
                 drawRouteLine(routePoints(armyPos(a), a.path), isSel ? "#fff3c4" : "rgba(255,255,255,0.55)", isSel ? 3 : 1.6, isSel ? [8, 6] : [4, 5]);
                 if (isSel && a.path.length) {
                     drawDestMarker(a.path[a.path.length - 1], daysText(C.daysLeft(G, a)), "#fff3c4");
@@ -1534,9 +1547,10 @@
         }
 
         // Путь под курсором
-        if (sel && hoverRoute && hoverPid >= 0) {
-            const army = sel.kind === "army" ? armyById(sel.id) : null;
-            const start = sel.kind === "garrison" ? [G.provinces[sel.pid].x, G.provinces[sel.pid].y] : (army ? armyPos(army) : null);
+        const lead = leadSel();
+        if (lead && hoverRoute && hoverPid >= 0) {
+            const army = lead.kind === "army" ? armyById(lead.id) : null;
+            const start = lead.kind === "garrison" ? [G.provinces[lead.pid].x, G.provinces[lead.pid].y] : (army ? armyPos(army) : null);
             if (start) {
                 const path = army ? [army.path[0]].concat(hoverRoute.path) : hoverRoute.path;
                 drawRouteLine(routePoints(start, path), hoverRoute.bad ? "rgba(255,120,120,0.9)" : "rgba(170,255,190,0.95)", 2.5, [6, 5]);
@@ -1556,7 +1570,7 @@
                 return;
             }
             const s = toScreen(p.x, p.y);
-            const isSel = sel && sel.kind === "garrison" && sel.pid === p.id;
+            const isSel = isSelGarrison(p.id);
             const ownerColor = p.owner >= 0 ? nation(p.owner).color : "#8b7d5a";
             if (view.s >= 1.6) {
                 // Вблизи: фигурка гарнизона рядом с городом
@@ -1591,11 +1605,28 @@
             if (s[0] < -30 || s[1] < -40 || s[0] > cw + 30 || s[1] > ch + 30) {
                 return;
             }
-            const isSel = sel && sel.kind === "army" && sel.id === a.id;
+            const isSel = isSelArmy(a.id);
             const k = Math.min(2, Math.max(0.85, view.s / 2.4));
             const box = drawFigure(s[0], s[1], a.mix, nation(a.owner).color, a.units, k, isSel, dim(a.owner));
             tokens.push({ kind: "army", id: a.id, x: box.x, y: box.y, w: box.w, h: box.h });
         });
+
+        // Рамка выделения мышкой
+        if (box && box.active) {
+            const r = els.canvas.getBoundingClientRect();
+            const bx = Math.min(box.x0, box.x1) - r.left;
+            const by = Math.min(box.y0, box.y1) - r.top;
+            const bw = Math.abs(box.x1 - box.x0);
+            const bh = Math.abs(box.y1 - box.y0);
+            ctx.save();
+            ctx.fillStyle = "rgba(255,243,196,0.12)";
+            ctx.fillRect(bx, by, bw, bh);
+            ctx.strokeStyle = "rgba(255,243,196,0.95)";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([6, 4]);
+            ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
+            ctx.restore();
+        }
 
         // Вспышки сражений
         const now = performance.now();
@@ -1752,6 +1783,8 @@
 
     const pointers = new Map();
     let dragMoved = false;
+    let box = null;         // рамка выделения: {x0, y0, x1, y1, active}
+    let shiftClick = false;
     let pinchDist = 0;
     let downAt = null;
 
@@ -1765,7 +1798,11 @@
         if (pointers.size === 1) {
             dragMoved = false;
             downAt = { x: e.clientX, y: e.clientY, button: e.button };
+            // На ПК левая кнопка тянет рамку выделения, карту двигает правая или средняя
+            box = e.pointerType === "mouse" && e.button === 0 && mode === "play" ?
+                { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, active: false } : null;
         } else if (pointers.size === 2) {
+            box = null;
             const pts = Array.from(pointers.values());
             pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
             dragMoved = true;
@@ -1789,7 +1826,14 @@
             if (downAt && Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > 6) {
                 dragMoved = true;
             }
-            if (dragMoved) {
+            if (box) {
+                box.x1 = cur.x;
+                box.y1 = cur.y;
+                if (dragMoved) {
+                    box.active = true;
+                    draw();
+                }
+            } else if (dragMoved) {
                 view.tx += cur.x - prev.x;
                 view.ty += cur.y - prev.y;
                 clampView();
@@ -1814,8 +1858,15 @@
         }
         pointers.delete(e.pointerId);
         if (pointers.size === 0) {
-            if (!dragMoved && G && e.type === "pointerup") {
+            shiftClick = Boolean(e.shiftKey);
+            if (box && box.active && G && e.type === "pointerup") {
+                finishBox(e.shiftKey);
+            } else if (!dragMoved && G && e.type === "pointerup") {
                 onMapClick(e.clientX, e.clientY, Boolean(downAt && downAt.button === 2));
+            }
+            if (box) {
+                box = null;
+                draw();
             }
             pinchDist = 0;
             downAt = null;
@@ -1859,8 +1910,61 @@
        ВЫБОР ВОЙСКА И ПОХОД
        ===================================================== */
 
+    // Выбранные войска: одно (army / garrison) или группа рамкой (group)
+    function selArmyIds() {
+        if (!sel) {
+            return [];
+        }
+        return sel.kind === "army" ? [sel.id] : sel.kind === "group" ? sel.armies : [];
+    }
+
+    function selPids() {
+        if (!sel) {
+            return [];
+        }
+        return sel.kind === "garrison" ? [sel.pid] : sel.kind === "group" ? sel.pids : [];
+    }
+
+    function isSelArmy(id) {
+        return selArmyIds().indexOf(id) >= 0;
+    }
+
+    function isSelGarrison(pid) {
+        return selPids().indexOf(pid) >= 0;
+    }
+
+    function garrisonSend(pid) {
+        const p = G.provinces[pid];
+        return p.army > 1 ? p.army - 1 : 1;
+    }
+
+    // Самое крупное войско группы: по нему считаем путь и дни под курсором
+    function leadSel() {
+        if (!sel || sel.kind !== "group") {
+            return sel;
+        }
+        let best = null;
+        let size = -1;
+        sel.armies.forEach(function (id) {
+            const a = armyById(id);
+            if (a && a.units > size) {
+                size = a.units;
+                best = { kind: "army", id: id };
+            }
+        });
+        sel.pids.forEach(function (pid) {
+            const n = garrisonSend(pid);
+            if (n > size) {
+                size = n;
+                best = { kind: "garrison", pid: pid, count: n };
+            }
+        });
+        return best;
+    }
+
     // Путь, дни и шансы до мелкой провинции dest (для подсказки под курсором)
     function routeFor(dest) {
+        const sel = leadSel();
         if (!sel || dest < 0) {
             return null;
         }
@@ -1982,18 +2086,24 @@
     }
 
     function orderTo(dest) {
+        if (sel.kind === "group") {
+            orderGroup(dest);
+            return;
+        }
         const sb = G.geo.subs[dest];
         const t = G.provinces[sb.region];
         let res;
+        let armyId;
         if (sel.kind === "garrison") {
             if (dest === t.city && sb.region === sel.pid) {
                 return;
             }
             res = C.orderMarch(G, G.player, sel.pid, sel.count, dest);
             if (res.ok) {
-                sel = { kind: "army", id: res.army.id };
+                armyId = res.army.id;
             }
         } else {
+            armyId = sel.id;
             res = C.redirectArmy(G, sel.id, dest);
         }
         if (!res.ok) {
@@ -2003,13 +2113,234 @@
         const own = t.owner === G.player;
         const what = own ? "Войско идёт в " : sb.kind === "city" ? "Штурм города " : "Поход на ";
         toast(what + sb.name + ": " + daysText(res.days) + (res.gold ? ", перевозка " + money(res.gold) : "") + ".");
-        hoverRoute = null;
-        hoverPid = -1;
+        // Приказ отдан: выбор снимается, мышка больше не ведёт войско
+        clearSel();
         updateHud();
         paintHighlight();
-        showArmy(sel.id);
-        showMoveHint();
+        showArmy(armyId);
         save();
+    }
+
+    // Отправить всю группу в одну точку. mergeWith: id войска, с которым надо слиться на месте
+    function sendGroup(dest, armies, pids, mergeWith) {
+        let ok = 0;
+        let why = "";
+        let days = 0;
+        armies.forEach(function (id) {
+            const a = armyById(id);
+            if (!a) {
+                return;
+            }
+            const r = !a.path.length && a.at === dest ? { ok: true, days: 0 } : C.redirectArmy(G, id, dest);
+            if (r.ok) {
+                ok++;
+                days = Math.max(days, r.days);
+                if (mergeWith !== undefined && id !== mergeWith) {
+                    a.mergeWith = mergeWith;
+                }
+            } else {
+                why = r.why;
+            }
+        });
+        pids.forEach(function (pid) {
+            const p = G.provinces[pid];
+            if (p.owner !== G.player || p.army <= 0 || p.city === dest) {
+                return;
+            }
+            const r = C.orderMarch(G, G.player, pid, garrisonSend(pid), dest);
+            if (r.ok) {
+                ok++;
+                days = Math.max(days, r.days);
+                if (mergeWith !== undefined) {
+                    r.army.mergeWith = mergeWith;
+                }
+            } else {
+                why = r.why;
+            }
+        });
+        return { ok: ok, why: why, days: days };
+    }
+
+    function orderGroup(dest) {
+        const sb = G.geo.subs[dest];
+        const res = sendGroup(dest, sel.armies.slice(), sel.pids.slice());
+        if (!res.ok) {
+            toast(res.why || "Туда не пройти.");
+            return;
+        }
+        toast("Войск в походе: " + res.ok + " → " + sb.name + ", до " + daysText(res.days) + "." + (res.why ? " Не все смогли: " + res.why : ""));
+        clearSel();
+        updateHud();
+        paintHighlight();
+        closeSide();
+        save();
+    }
+
+    // Объединить выбранные войска в одну армию
+    function mergeSelected() {
+        if (!sel || sel.kind !== "group") {
+            return;
+        }
+        let armies = sel.armies.slice();
+        const pids = sel.pids.slice();
+        const now = C.mergeArmies(G, G.player, armies);
+        armies = armies.filter(function (id) { return armyById(id); });
+        if (pids.length) {
+            // Есть гарнизон: собираемся в городе самого большого, там войска сольются сами
+            const main = pids.slice().sort(function (a, b) { return G.provinces[b].army - G.provinces[a].army; })[0];
+            const dest = G.provinces[main].city;
+            const res = sendGroup(dest, armies, pids.filter(function (p) { return p !== main; }));
+            toast(res.ok ? "Войска идут на соединение в " + G.provinces[main].name + ": " + daysText(res.days) + "." : (now ? "Войска объединены." : res.why || "Объединять нечего."));
+            clearSel();
+            paintHighlight();
+            showProvince(main);
+        } else if (armies.length > 1) {
+            // Все в поле: собираемся у самого большого войска
+            const main = armies.map(armyById).sort(function (a, b) { return b.units - a.units; })[0];
+            const dest = main.path.length ? main.path[main.path.length - 1] : main.at;
+            const res = sendGroup(dest, armies.filter(function (id) { return id !== main.id; }), [], main.id);
+            toast(res.ok ? "Войска идут на соединение: " + daysText(res.days) + "." : res.why || "Объединить не вышло.");
+            clearSel();
+            paintHighlight();
+            showArmy(main.id);
+        } else {
+            toast(now ? "Войска объединены в одну армию." : "Выберите хотя бы два войска.");
+            clearSel();
+            paintHighlight();
+            if (armies.length) {
+                showArmy(armies[0]);
+            }
+        }
+        updateHud();
+        draw();
+        save();
+    }
+
+    // Сделать группу из войск и гарнизонов (рамкой, Shift+клик, «Все армии»)
+    function setGroup(armies, pids) {
+        armies = armies.filter(function (id, i) { return armies.indexOf(id) === i; });
+        pids = pids.filter(function (id, i) { return pids.indexOf(id) === i; });
+        hoverRoute = null;
+        hoverPid = -1;
+        selected = -1;
+        if (armies.length + pids.length === 0) {
+            clearSel();
+            paintHighlight();
+            return;
+        }
+        if (armies.length === 1 && !pids.length) {
+            selectArmy(armies[0]);
+            return;
+        }
+        if (pids.length === 1 && !armies.length) {
+            selectGarrison(pids[0]);
+            return;
+        }
+        sel = { kind: "group", armies: armies, pids: pids };
+        paintHighlight();
+        showGroup();
+        showMoveHint();
+        draw();
+    }
+
+    // Убрать из группы погибшие и слившиеся войска
+    function pruneGroup() {
+        const armies = sel.armies.filter(function (id) { return armyById(id); });
+        const pids = sel.pids.filter(function (pid) { return G.provinces[pid].owner === G.player && G.provinces[pid].army > 0; });
+        if (armies.length !== sel.armies.length || pids.length !== sel.pids.length) {
+            setGroup(armies, pids);
+        }
+    }
+
+    function finishBox(add) {
+        const r = els.canvas.getBoundingClientRect();
+        const x0 = Math.min(box.x0, box.x1) - r.left;
+        const y0 = Math.min(box.y0, box.y1) - r.top;
+        const x1 = Math.max(box.x0, box.x1) - r.left;
+        const y1 = Math.max(box.y0, box.y1) - r.top;
+        const armies = add ? selArmyIds().slice() : [];
+        const pids = add ? selPids().slice() : [];
+        tokens.forEach(function (t) {
+            if (t.x + t.w < x0 || t.x > x1 || t.y + t.h < y0 || t.y > y1) {
+                return;
+            }
+            if (t.kind === "army") {
+                const a = armyById(t.id);
+                if (a && a.owner === G.player) {
+                    armies.push(t.id);
+                }
+            } else if (t.kind === "garrison" && G.provinces[t.pid].owner === G.player) {
+                pids.push(t.pid);
+            }
+        });
+        if (!armies.length && !pids.length) {
+            if (!add) {
+                clearSel();
+                paintHighlight();
+            }
+            return;
+        }
+        setGroup(armies, pids);
+    }
+
+    // Shift+клик: добавить войско к выбору или убрать из него
+    function toggleInGroup(tok) {
+        const armies = selArmyIds().slice();
+        const pids = selPids().slice();
+        if (tok.kind === "army") {
+            const i = armies.indexOf(tok.id);
+            if (i >= 0) {
+                armies.splice(i, 1);
+            } else {
+                armies.push(tok.id);
+            }
+        } else {
+            const i = pids.indexOf(tok.pid);
+            if (i >= 0) {
+                pids.splice(i, 1);
+            } else {
+                pids.push(tok.pid);
+            }
+        }
+        setGroup(armies, pids);
+    }
+
+    function selectAllArmies() {
+        if (mode !== "play") {
+            return;
+        }
+        const armies = G.armies.filter(function (a) { return a.owner === G.player; }).map(function (a) { return a.id; });
+        if (!armies.length) {
+            toast("Войск в поле нет. Гарнизоны в городах можно выделить рамкой: зажмите левую кнопку мыши и протяните.");
+            return;
+        }
+        setGroup(armies, []);
+    }
+
+    function showGroup() {
+        if (!sel || sel.kind !== "group") {
+            return;
+        }
+        let units = 0;
+        sel.armies.forEach(function (id) {
+            const a = armyById(id);
+            if (a) {
+                units += a.units;
+            }
+        });
+        sel.pids.forEach(function (pid) {
+            units += garrisonSend(pid);
+        });
+        let html = row("Войск в поле", sel.armies.length);
+        if (sel.pids.length) {
+            html += row("Гарнизонов", sel.pids.length + " (в городе остаётся по 1 отряду)");
+        }
+        html += row("Отрядов всего", fmt(units) + " (" + fmt(units * C.SOLDIERS) + " воинов)");
+        html += '<p class="g-note">Нажмите на карту, куда идти: пойдут все выбранные войска. «Объединить» соберёт их в одну армию у самого большого войска.</p>';
+        html += '<div class="g-actions">' +
+            '<button class="g-btn g-primary" data-act="merge">Объединить в одну армию</button>' +
+            '<button class="g-btn" data-act="unselect">Снять выбор</button></div>';
+        openSide("group", "Выбрано войск: " + (sel.armies.length + sel.pids.length), html);
     }
 
     /* =====================================================
@@ -2027,6 +2358,12 @@
             return;
         }
         if (mode !== "play") {
+            return;
+        }
+        // Shift+клик по своему войску: добавить к выбору или убрать
+        if (shiftClick && tok && !right && ((tok.kind === "army" && armyById(tok.id) && armyById(tok.id).owner === G.player) ||
+            (tok.kind === "garrison" && G.provinces[tok.pid].owner === G.player))) {
+            toggleInGroup(tok);
             return;
         }
         // Войско в пути: выбрать (своё) или посмотреть (чужое)
@@ -2664,6 +3001,12 @@
             els.sideBody.scrollTop = scroll;
         } else if (sidePanel === "army") {
             showArmy(sideArg);
+        } else if (sidePanel === "group") {
+            if (sel && sel.kind === "group") {
+                showGroup();
+            } else {
+                closeSide();
+            }
         } else if (sidePanel === "nation") {
             if (!nation(sideArg).alive) {
                 openSide("diplomacy", "Дипломатия", renderDiplomacy());
@@ -2705,6 +3048,14 @@
         switch (act) {
             case "select":
                 selectGarrison(id);
+                return;
+            case "merge":
+                mergeSelected();
+                return;
+            case "unselect":
+                clearSel();
+                paintHighlight();
+                closeSide();
                 return;
             case "home": {
                 const cap = me().capital;
@@ -2924,13 +3275,22 @@
 
     document.querySelectorAll("[data-speed]").forEach(function (b) {
         b.addEventListener("click", function () {
+            const frac = dayFraction();
             speed = Number(b.getAttribute("data-speed"));
+            acc = frac * DAY_MS[speed];
             setPaused(false);
         });
     });
 
+    $("allArmiesBtn").addEventListener("click", selectAllArmies);
+
     document.addEventListener("keydown", function (e) {
         const tag = e.target && e.target.tagName;
+        // Ctrl+A: выбрать все свои войска в поле
+        if (mode === "play" && (e.ctrlKey || e.metaKey) && e.code === "KeyA" && tag !== "INPUT" && tag !== "TEXTAREA") {
+            e.preventDefault();
+            selectAllArmies();
+        }
         if (mode === "play" && e.code === "Space" && els.overlay.hidden && tag !== "INPUT" && tag !== "BUTTON" && tag !== "TEXTAREA" && tag !== "A") {
             e.preventDefault();
             setPaused(!paused);
@@ -2996,7 +3356,7 @@
     let pendingSeen = 0;
     let lastMonth = -1;
     let lastTime = 0;
-    let acc = 0;
+    let lastHour = -1;
 
     function frame(t) {
         requestAnimationFrame(frame);
@@ -3015,6 +3375,14 @@
         }
         if (mode === "play" && !paused && !G.ended && els.overlay.hidden) {
             acc += dt;
+            // Войска в пути и часы двигаются каждый кадр
+            if (G.armies.some(function (a) { return a.path.length; })) {
+                needDraw = true;
+            }
+            if (hourNow() !== lastHour) {
+                lastHour = hourNow();
+                els.hudYear.textContent = dateText();
+            }
             const step = DAY_MS[speed];
             let n = 0;
             while (acc >= step && n < 10) {
@@ -3042,6 +3410,9 @@
                 }
                 if (sel && sel.kind === "army" && !armyById(sel.id)) {
                     clearSel();
+                }
+                if (sel && sel.kind === "group") {
+                    pruneGroup();
                 }
                 if (performance.now() - lastSave > 5000) {
                     save();
@@ -3143,9 +3514,10 @@
 
     function showHelp() {
         const html = "<h3>Как играть</h3>" +
-            "<p><b>Время.</b> Оно идёт само. Кнопки наверху: пауза и скорость 1×, 2×, 3×, 5×. Пробел ставит паузу. Пока открыто окно, время стоит.</p>" +
+            "<p><b>Время.</b> Оно идёт само. Кнопки наверху: пауза и скорость 1×, 2×, 3×, 5×. Пробел ставит паузу. Время идёт по часам: на 1× сутки длятся 3 секунды, на 5× быстрее. Пока открыто окно, время стоит.</p>" +
             "<p><b>Карта.</b> Каждая область делится на мелкие провинции: город, посёлки и деревни. Приблизьте карту, чтобы увидеть их фигурками.</p>" +
             "<p><b>Войска.</b> Нажмите на своё войско, а потом туда, куда идти (на ПК можно правой кнопкой мыши). Перед кликом видны путь, дни и шансы. Войско идёт по деревням, чужие деревни занимает сразу (они в штриховку), а город нужно штурмовать: кто взял город, тот получает всю область. Войска, стоящие в поле, бьются с подошедшим врагом.</p>" +
+            "<p><b>Много войск сразу.</b> На ПК зажмите левую кнопку мыши и протяните рамку: выберутся все ваши войска внутри. Shift+клик добавляет или убирает одно войско, кнопка «Все армии» (или Ctrl+A) выбирает все войска в поле. Карту двигайте правой кнопкой мыши или колёсиком. Выбранные войска можно отправить разом или «Объединить в одну армию».</p>" +
             "<p><b>Туман войны.</b> Видно только свои земли и соседние с ними провинции, земли союзников и места, где стоят ваши войска. Весь остальной мир закрыт туманом: там тоже воюют и строят, но этого не видно. Земли, где вы уже были, показаны по последним сведениям, а неизведанные пусты.</p>" +
             "<p><b>Шпионаж.</b> В «Дипломатии» можно заслать шпионов в любую страну. Если они не попадутся, целый год вы видите её земли, войска и казну. Если попадутся, отношения с этой страной испортятся.</p>" +
             "<p><b>Рода войск.</b> Мечники надёжны везде, копейщики держат конницу, лучники сильны в обороне, арбалетчики пробивают латы (нужен железный рудник), конница быстрая и мощная, но боится копий.</p>" +
