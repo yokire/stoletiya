@@ -341,8 +341,10 @@
         return G.armies.filter(function (a) { return a.id === id; })[0] || null;
     }
 
+    // Телефон стоя: панель снизу. Телефон лёжа (низкий экран): панель справа, как на компьютере
     function isPhone() {
-        return els.mapWrap.getBoundingClientRect().width < 760;
+        const r = els.mapWrap.getBoundingClientRect();
+        return r.width < 760 && !(window.innerWidth > window.innerHeight && window.innerHeight < 520);
     }
 
     /* =====================================================
@@ -350,7 +352,7 @@
        ===================================================== */
 
     const SETTINGS_KEY = "centuriesSettings";
-    const settings = { sound: true, volume: 0.5, quality: "high" };
+    const settings = { sound: true, volume: 0.5, quality: "high", contours: false };
     try {
         Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     } catch (e) {}
@@ -563,7 +565,7 @@
             // Линии высот, как на контурной карте
             const x = i % W;
             const lv = level(i);
-            const contour = (x + 1 < W && level(i + 1) !== lv) || (i + W < N && level(i + W) !== lv);
+            const contour = settings.contours && ((x + 1 < W && level(i + 1) !== lv) || (i + W < N && level(i + W) !== lv));
             if (geo.land[i]) {
                 const t = TERRAIN_RGB[G.provinces[geo.provOf[i]].terrain];
                 const shade = Math.max(-0.12, Math.min(0.12, (0.25 - e) * 0.25));
@@ -931,9 +933,10 @@
                     const o = ownerAt(p);
                     if (o >= 0) {
                         const c = colors[o];
-                        r = r * 0.42 + c[0] * 0.58;
-                        g = g * 0.42 + c[1] * 0.58;
-                        b = b * 0.42 + c[2] * 0.58;
+                        // Цвет страны плотный, чтобы области чётко читались
+                        r = r * 0.3 + c[0] * 0.7;
+                        g = g * 0.3 + c[1] * 0.7;
+                        b = b * 0.3 + c[2] * 0.7;
                     }
                     const sb = subOf[i];
                     const occ = sb >= 0 && (!vis || vis[p]) ? S[sb].occ : -1;
@@ -965,7 +968,7 @@
                         r *= 0.92;
                         g *= 0.92;
                         b *= 0.92;
-                    } else if (edge === 1) {
+                    } else if (edge === 1 && settings.contours) {
                         r *= 0.95;
                         g *= 0.95;
                         b *= 0.95;
@@ -5332,6 +5335,9 @@
             html += '<button class="g-size-btn' + (settings.quality === q[0] ? " active" : "") + '" data-q="' + q[0] + '"><b>' + q[1] + "</b><small>" + q[2] + "</small></button>";
         });
         html += "</div>";
+        html += '<div class="g-group">Карта</div>';
+        html += '<label class="g-check"><input type="checkbox" id="stContours"' + (settings.contours ? " checked" : "") + "> Линии высот (как на контурной карте)</label>";
+        html += '<p class="g-note">Без линий области чище и лучше видны.</p>';
         html += '<div class="g-group">Экран</div><div class="g-actions">';
         html += '<button class="g-btn" id="stFull">' + (document.fullscreenElement ? "Выйти из полного экрана" : "Полный экран") + "</button>";
         html += '<button class="g-btn" id="stTheme">Светлая / тёмная тема</button>';
@@ -5348,6 +5354,15 @@
             settings.volume = Number(e.target.value) / 100;
             $("stVolTxt").textContent = e.target.value + "%";
             saveSettings();
+        });
+        $("stContours").addEventListener("change", function (e) {
+            settings.contours = e.target.checked;
+            saveSettings();
+            if (G && mapCanvas) {
+                prepareBase();
+                paintMap();
+                draw();
+            }
         });
         $("stVol").addEventListener("change", function () {
             sfx("build");

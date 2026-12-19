@@ -1347,3 +1347,113 @@ body.game-page main.game.side-open {
 .game.in-menu .g-zoom {
     display: none;
 }
+
+/* ---------- Телефон лёжа: низкий экран ---------- */
+/* Панель наверху в одну строку, разделы значками, боковая панель справа поверх карты */
+
+@media (orientation: landscape) and (max-height: 520px) {
+    .g-hud {
+        flex-wrap: nowrap;
+        gap: 6px 8px;
+        padding: 4px 8px;
+    }
+
+    .g-nation {
+        flex: 0 0 auto;
+    }
+
+    .g-nation-name {
+        display: none;
+    }
+
+    /* Цифры страны листаются пальцем, кнопки всегда на месте */
+    .g-stats {
+        flex: 1 1 auto;
+        min-width: 0;
+        flex-wrap: nowrap;
+        gap: 2px 8px;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    .g-stats::-webkit-scrollbar {
+        display: none;
+    }
+
+    .g-speed {
+        flex: 0 0 auto;
+    }
+
+    .game .g-speed .g-btn {
+        min-height: 32px;
+        min-width: 34px;
+        padding: 4px 6px;
+        font-size: 12px;
+    }
+
+    .g-hud-buttons {
+        width: auto;
+        margin-left: auto;
+        flex: 0 0 auto;
+    }
+
+    .game .g-nav {
+        flex: 0 0 auto;
+        min-width: 38px;
+        min-height: 34px;
+        padding: 3px 6px;
+    }
+
+    .game .g-nav .g-lbl {
+        display: none;
+    }
+
+    .game .g-nav .g-ico {
+        font-size: 17px;
+    }
+
+    body.game-page main.game.side-open {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .g-side {
+        grid-column: 1;
+        grid-row: 2;
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: auto;
+        z-index: 10;
+        width: min(340px, 46vw);
+        max-height: none;
+        border-top: none;
+        border-left: 1px solid var(--line-strong);
+        border-radius: 0;
+        box-shadow: -10px 0 30px rgba(0, 0, 0, 0.25);
+    }
+
+    .game.side-open .g-zoom {
+        display: none;
+    }
+
+    .g-dialog {
+        max-height: calc(100dvh - 24px);
+        padding: 14px 16px;
+    }
+
+    .g-title {
+        font-size: 28px;
+    }
+
+    .game .g-main-menu {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .game .g-main-menu .g-btn {
+        min-height: 40px;
+    }
+}
