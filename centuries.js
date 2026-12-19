@@ -1908,38 +1908,25 @@
         return { x: sx - 13 * s, y: sy - 26 * s, w: 26 * s, h: 26 * s + 18 * Math.max(1, s * 0.9) };
     }
 
+    // Значок ресурса: кружок с картинкой. Добываемый — в золотой оправе
     function drawResource(p, x, y, z) {
-        const r = 3.2 * z;
+        const R = C.RESOURCES[p.res];
+        if (!R) {
+            return;
+        }
+        const r = Math.max(7, 8 * z);
         ctx.save();
-        if (p.mine) {
-            ctx.fillStyle = "rgba(45,38,30,0.9)";
-            ctx.beginPath();
-            ctx.arc(x, y + r * 0.6, r * 1.5, Math.PI, 0);
-            ctx.fill();
-        }
-        ctx.strokeStyle = "rgba(20,16,10,0.8)";
-        ctx.lineWidth = Math.max(0.8, 0.5 * z);
+        ctx.fillStyle = R.kind === "strategic" ? "rgba(235,240,248,0.92)" : R.kind === "food" ? "rgba(225,245,255,0.92)" : "rgba(255,244,214,0.95)";
+        ctx.strokeStyle = p.mine ? "#d9a520" : "rgba(40,30,20,0.6)";
+        ctx.lineWidth = p.mine ? 2 : 1;
         ctx.beginPath();
-        if (p.res === "iron") {
-            for (let k = 0; k < 6; k++) {
-                const a = Math.PI / 3 * k;
-                ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
-            }
-            ctx.closePath();
-            ctx.fillStyle = "#8c95a3";
-        } else if (p.res === "gold") {
-            ctx.arc(x, y, r, 0, Math.PI * 2);
-            ctx.fillStyle = "#f2c230";
-        } else {
-            ctx.moveTo(x, y - r * 1.2);
-            ctx.lineTo(x + r, y);
-            ctx.lineTo(x, y + r * 1.2);
-            ctx.lineTo(x - r, y);
-            ctx.closePath();
-            ctx.fillStyle = "#7fe3f0";
-        }
+        ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+        ctx.font = Math.round(r * 1.25) + "px system-ui, 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(R.icon, x, y + 0.5);
         ctx.restore();
     }
 
@@ -2071,6 +2058,84 @@
             ctx.fillText(text, s[0], s[1]);
             ctx.restore();
         });
+
+        // Торговые пути: у каждой страны свой цвет, свои — золотые. Перерезанные — красный пунктир
+        if (G.trades && G.player >= 0) {
+            const tnow2 = performance.now() / 1000;
+            Object.keys(G.trades).forEach(function (k) {
+                const pr = k.split("|").map(Number);
+                const a = pr[0];
+                const b = pr[1];
+                if (!nation(a) || !nation(b) || !nation(a).alive || !nation(b).alive) {
+                    return;
+                }
+                const mineRoute = a === G.player || b === G.player;
+                if (!mineRoute && !(nationKnown(a) && nationKnown(b))) {
+                    return;
+                }
+                const path = C.tradeRoute(G, a, b);
+                if (!path || path.length < 2) {
+                    return;
+                }
+                const cut = C.routeCut(G, a, b);
+                const pts = path.map(function (pid) { return toScreen(G.provinces[pid].x, G.provinces[pid].y); });
+                ctx.save();
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+                ctx.beginPath();
+                pts.forEach(function (q, i) {
+                    if (i) {
+                        ctx.lineTo(q[0], q[1]);
+                    } else {
+                        ctx.moveTo(q[0], q[1]);
+                    }
+                });
+                if (cut) {
+                    ctx.strokeStyle = "rgba(230,60,50,0.85)";
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([4, 6]);
+                    ctx.stroke();
+                } else {
+                    const col = mineRoute ? "#ffd24a" : nation(a).color;
+                    ctx.shadowColor = col;
+                    ctx.shadowBlur = mineRoute ? 10 : 6;
+                    ctx.strokeStyle = col;
+                    ctx.globalAlpha = mineRoute ? 0.9 : 0.55;
+                    ctx.lineWidth = mineRoute ? 3 : 2;
+                    ctx.stroke();
+                    // Караван бежит по пути
+                    let total = 0;
+                    const seg = [];
+                    for (let i = 1; i < pts.length; i++) {
+                        const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+                        seg.push(d);
+                        total += d;
+                    }
+                    if (total > 0) {
+                        const speed = paused ? 0 : 40;
+                        let pos = ((tnow2 * speed + a * 31 + b * 17) % total + total) % total;
+                        let i = 0;
+                        while (i < seg.length - 1 && pos > seg[i]) {
+                            pos -= seg[i];
+                            i++;
+                        }
+                        const f = seg[i] ? pos / seg[i] : 0;
+                        const cx = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f;
+                        const cy = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f;
+                        ctx.globalAlpha = 1;
+                        ctx.shadowBlur = 8;
+                        ctx.fillStyle = mineRoute ? "#fff2b0" : "#ffffff";
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, mineRoute ? 3.5 : 2.5, 0, Math.PI * 2);
+                        ctx.fill();
+                        if (!paused) {
+                            needDraw = true;
+                        }
+                    }
+                }
+                ctx.restore();
+            });
+        }
 
         // Пути своих войск
         if (G.player >= 0) {
@@ -3332,7 +3397,7 @@
             return "нет";
         }
         const R = C.RESOURCES[p.res];
-        return esc(R.name) + (p.mine ? " · " + esc(R.mine.toLowerCase()) + " работает" : "");
+        return R.icon + " " + esc(R.name) + (p.mine ? " · " + esc(R.mine.toLowerCase()) + " работает" : " · не добывается");
     }
 
     function buildBar(p) {
@@ -3409,8 +3474,8 @@
         if (mine) {
             const n = me();
             const busy = Boolean(p.build);
-            const dc = C.developCost(G, G.player, p);
-            const fc = C.fortCost(p);
+            const dc = C.buildCost(G, G.player, pid, "develop");
+            const fc = C.buildCost(G, G.player, pid, "fort");
             const chosen = sel && sel.kind === "garrison" && sel.pid === pid;
             if (chosen) {
                 html += '<div class="g-send"><label class="g-range-label" for="sendRange">Отправить в поход: <b id="sendCount">' + sel.count + "</b> из " + p.army + " отр.</label>" +
@@ -3426,7 +3491,7 @@
             html += '<div class="g-actions"><button class="g-btn" data-act="guard" data-arg="' + pid + '"' + ((p.guard || 0) < gc && n.gold >= C.GUARD_COST ? "" : " disabled") +
                 ">Набрать стражу · " + moneyShort(C.GUARD_COST * Math.max(1, Math.min(2, gc - (p.guard || 0)))) + " · сейчас " + (p.guard || 0) + " из " + gc + "</button></div>";
             html += '<div class="g-group">Нанять 5 отрядов</div><div class="g-troops">';
-            const iron = C.minesOf(G, G.player).iron > 0;
+            const iron = C.hasRes(G, G.player, "iron");
             C.TROOP_KEYS.forEach(function (k) {
                 const T2 = C.TROOPS[k];
                 const cost = C.recruitCost(G, G.player, k) * 5;
@@ -3438,17 +3503,17 @@
             html += '<div class="g-group">Стройки</div><div class="g-actions">';
             html += '<button class="g-btn" data-act="develop" data-arg="' + pid + '"' + (!busy && p.dev < 6 && n.gold >= dc ? "" : " disabled") + ">Расширить город · " + moneyShort(dc) + " · " + buildText(C.buildDays(G, G.player, "develop")) + "</button>";
             html += '<button class="g-btn" data-act="fortify" data-arg="' + pid + '"' + (!busy && p.fort < 3 && n.gold >= fc ? "" : " disabled") + ">Строить стены · " + moneyShort(fc) + " · " + buildText(C.buildDays(G, G.player, "fort")) + "</button>";
-            const ffc = C.farmCost(p);
+            const ffc = C.buildCost(G, G.player, pid, "farm");
 
             html += '<button class="g-btn" data-act="farm" data-arg="' + pid + '"' + (!busy && (p.farm || 0) < 3 && n.gold >= ffc ? "" : " disabled") + ">Ферма · " + moneyShort(ffc) + " · " + buildText(C.buildDays(G, G.player, "farm")) + "</button>";
             if (p.res && !p.mine) {
-                const mc = C.mineCost(p);
+                const mc = C.buildCost(G, G.player, pid, "mine");
                 html += '<button class="g-btn" data-act="mine" data-arg="' + pid + '"' + (!busy && n.gold >= mc ? "" : " disabled") + ">" + esc(C.RESOURCES[p.res].mine) + " · " + moneyShort(mc) + " · " + buildText(C.buildDays(G, G.player, "mine")) + "</button>";
             }
             html += "</div>";
             if (p.coastal) {
-                const tc = C.PORT_COST.tport;
-                const wc = C.PORT_COST.wport;
+                const tc = C.buildCost(G, G.player, pid, "tport");
+                const wc = C.buildCost(G, G.player, pid, "wport");
                 html += '<div class="g-group">Порт и флот</div><div class="g-actions">';
                 if (!p.tport) {
                     html += '<button class="g-btn" data-act="tport" data-arg="' + pid + '"' + (!busy && n.gold >= tc ? "" : " disabled") + ">Торговый порт · " + moneyShort(tc) + " · " + buildText(C.buildDays(G, G.player, "tport")) + "</button>";
@@ -3458,7 +3523,7 @@
                 if (!p.wport) {
                     html += '<button class="g-btn" data-act="wport" data-arg="' + pid + '"' + (!busy && n.gold >= wc ? "" : " disabled") + ">Военный порт · " + moneyShort(wc) + " · " + buildText(C.buildDays(G, G.player, "wport")) + "</button>";
                 } else {
-                    html += '<button class="g-btn" data-act="wship" data-arg="' + pid + '"' + (n.gold >= C.WSHIP_COST ? "" : " disabled") + ">Военный корабль · " + moneyShort(C.WSHIP_COST) + "</button>";
+                    html += '<button class="g-btn" data-act="wship" data-arg="' + pid + '"' + (n.gold >= C.wshipCost(G, G.player) ? "" : " disabled") + ">Военный корабль · " + moneyShort(C.wshipCost(G, G.player)) + "</button>";
                 }
                 html += "</div>";
             }
@@ -3645,16 +3710,12 @@
         html += row("Итого за год", signedMoney(eco.net));
         html += row("Провизия", fmt(nation(id).food) + " (урожай " + fmt(eco.harvest) + ", едят " + fmt(eco.eat) + " в год)");
         const parts = [];
-        if (m.iron) {
-            parts.push("железо " + m.iron);
-        }
-        if (m.gold) {
-            parts.push("золото " + m.gold);
-        }
-        if (m.diamond) {
-            parts.push("алмазы " + m.diamond);
-        }
-        html += row("Рудники", parts.length ? parts.join(", ") + " (+" + fmt(eco.mineIncome) + ")" : "нет");
+        C.RES_KEYS.forEach(function (k) {
+            if (m[k]) {
+                parts.push(C.RESOURCES[k].icon + " " + C.RESOURCES[k].name.toLowerCase() + (m[k] > 1 ? " " + m[k] : ""));
+            }
+        });
+        html += row("Добыча", parts.length ? parts.join(", ") + " (+" + fmt(eco.mineIncome) + ")" : "нет");
         const ports = C.ownedBy(G, G.player).filter(function (p) { return p.tport; });
         if (ports.length) {
             html += row("Торговля", ports.length + " " + plural(ports.length, "порт", "порта", "портов") + " (+" + fmt(eco.tradeIncome) + ")");
@@ -3732,11 +3793,20 @@
             } else if (tab === "trade") {
                 const val = C.tradeDealValue(G, id);
                 if (C.trading(G, meId, id)) {
-                    html += '<p class="g-note">Торговый договор действует: вы получаете около ' + moneyShort(val) + ' в год, они тоже получают выгоду. Война его разрывает.</p>';
+                    html += '<p class="g-note">Торговый договор действует: вы получаете около ' + moneyShort(C.tradeDealValue(G, id, meId)) + ' в год, они тоже получают выгоду. Война его разрывает.</p>';
                     html += '<button class="g-btn g-danger" data-act="endTrade" data-arg="' + id + '">Разорвать договор (отношения хуже)</button>';
                 } else {
-                    html += '<p class="g-note">Торговый договор: купцы ходят между странами, обе получают монеты каждый год. Вам он даст около ' + moneyShort(val) + ' в год. Чем больше их города, тем выгоднее.</p>';
+                    html += '<p class="g-note">Торговый договор: купцы ходят между странами, обе получают монеты каждый год. Вам он даст около ' + moneyShort(C.tradeDealValue(G, id, meId)) + ' в год. Чем больше их города, тем выгоднее.</p>';
                     html += '<button class="g-btn g-primary" data-act="trade" data-arg="' + id + '">Предложить торговый договор</button>';
+                }
+                const mineM = C.minesOf(G, meId);
+                const theirM = C.minesOf(G, id);
+                const gain = C.RES_KEYS.filter(function (k) { return theirM[k] > 0 && !mineM[k]; });
+                const give = C.RES_KEYS.filter(function (k) { return mineM[k] > 0 && !theirM[k]; });
+                html += row("Получите от них", gain.length ? gain.map(function (k) { return C.RESOURCES[k].icon + " " + C.RESOURCES[k].name.toLowerCase(); }).join(", ") : "ничего нового");
+                html += row("Им нужно от вас", give.length ? give.map(function (k) { return C.RESOURCES[k].icon + " " + C.RESOURCES[k].name.toLowerCase(); }).join(", ") : "ничего");
+                if (C.trading(G, meId, id) && C.routeCut(G, meId, id)) {
+                    html += '<p class="g-warn">Торговый путь перерезан войной: пока враг стоит на пути, договор ничего не даёт.</p>';
                 }
                 const partners = C.tradePartners(G, meId).map(function (m) { return m.name; });
                 html += row("Ваши договоры", partners.length ? esc(partners.join(", ")) : "нет");
@@ -3895,6 +3965,7 @@
         } else {
             html += '<p class="g-note">Песочница: без конца игры и без победы. Стройте и воюйте сколько хотите.</p>';
         }
+        html += moodHtml();
         html += generalsHtml();
         return html;
     }
@@ -3956,11 +4027,55 @@
     }
 
     // Раздел «Экономика»
+    function resourcesHtml() {
+        const acc = C.resAccess(G, G.player);
+        let html = '<div class="g-group">Ресурсы</div>';
+        const line = function (k, how) {
+            const R = C.RESOURCES[k];
+            return '<div class="g-row"><span>' + R.icon + " " + esc(R.name) + "</span><b>" + how + "</b></div>";
+        };
+        let any = false;
+        C.RES_KEYS.forEach(function (k) {
+            if (acc.own[k]) {
+                html += line(k, "добываем" + (acc.own[k] > 1 ? " ×" + acc.own[k] : ""));
+                any = true;
+            } else if (acc.imported[k] !== undefined) {
+                html += line(k, "по торговле: " + esc(nation(acc.imported[k]).name));
+                any = true;
+            }
+        });
+        if (!any) {
+            html += '<p class="g-note">Ресурсов пока нет.</p>';
+        }
+        const miss = C.RES_KEYS.filter(function (k) { return C.RESOURCES[k].kind === "strategic" && !acc.has[k]; });
+        if (miss.length) {
+            html += '<p class="g-warn">Не хватает: ' + miss.map(function (k) { return C.RESOURCES[k].icon + " " + C.RESOURCES[k].name.toLowerCase() + " (" + C.RESOURCES[k].note + ")"; }).join("; ") +
+                ". Добудьте сами, захватите область с ним или заключите торговый договор со страной, где его добывают.</p>";
+        }
+        return html;
+    }
+
+    function moodHtml() {
+        const n = me();
+        const mood = Math.round(n.mood === undefined ? 20 : n.mood);
+        const mt = C.moodTarget(G, G.player);
+        const tone = mood >= 30 ? "good" : mood >= -20 ? "ok" : mood > -60 ? "warn" : "bad";
+        let html = '<div class="g-group">Довольство народа</div>';
+        html += row("Сейчас", '<span class="g-rel ' + tone + '">' + (mood > 0 ? "+" : "") + mood + "</span> → стремится к " + Math.round(mt.target));
+        mt.parts.forEach(function (pt) {
+            html += row(pt[0], (pt[1] > 0 ? "+" : "") + pt[1]);
+        });
+        html += '<p class="g-note">Довольный народ (выше +50) приносит больше монет. Ниже −50 доход падает и порядок слабеет. Если настроение дойдёт до −100, начнётся гражданская война: около 40% страны и войска перейдут к мятежникам.</p>';
+        return html;
+    }
+
     function renderEconomy() {
         const n = me();
         const eco = C.economy(G, G.player);
         let html = row("Казна", money(n.gold));
         html += economyBlock(G.player);
+        html += resourcesHtml();
+        html += moodHtml();
         const deals = C.tradePartners(G, G.player);
         html += row("Торговые договоры", deals.length ? esc(deals.map(function (m) { return m.name; }).join(", ")) : "нет");
         html += '<div class="g-group">Области</div>';
@@ -4504,6 +4619,11 @@
         const eco = C.economy(G, G.player);
         els.hud.hidden = false;
         els.hudFlag.style.background = n.color;
+        if ($("hudMood")) {
+            const md = Math.round(n.mood === undefined ? 20 : n.mood);
+            $("hudMood").textContent = (md > 0 ? "+" : "") + md;
+            $("hudMood").className = md >= 30 ? "pos" : md <= -50 ? "neg" : "";
+        }
         if ($("navFlag")) {
             $("navFlag").style.background = n.color;
         }
@@ -4607,6 +4727,13 @@
                 const p = G.provinces[e.pid];
                 const what = { develop: "город вырос", fort: "стены построены", mine: "рудник построен", farm: "ферма построена", tport: "торговый порт построен, первый корабль вышел в море", wport: "военный порт построен, можно строить корабли" }[e.what];
                 toast(p.name + ": " + what + ".");
+            } else if (e.type === "civilwar") {
+                if (e.nation === meId) {
+                    toast("Гражданская война! Народ восстал: часть страны и войска ушла к мятежникам.");
+                } else if (nationKnown(e.nation)) {
+                    toast("Гражданская война в " + nation(e.nation).name + ".");
+                }
+                G.mapDirty = true;
             } else if (e.type === "genup" && e.owner === meId) {
                 toast("Полководец " + e.name + " получил уровень " + e.level + ".");
             } else if (e.type === "gendied" && e.owner === meId) {
@@ -4832,7 +4959,9 @@
             "<p><b>Порты и флот.</b> В городе на берегу можно построить торговый порт (⚓) и военный порт (⚔). Торговые корабли ходят в море и приносят монеты каждый год. Военный порт строит военные корабли: флот стоит в море, его можно водить кликом по морю. Флоты воюющих стран бьются, а если враг держит море сильнее вас, ваши порты на его берегу не торгуют. Свой флот у берега убирает слабость высадки.</p>" +
             "<p><b>Море не дорога.</b> Войско можно перевезти с берега на берег, но это стоит монет, а высадка слабее обычной атаки.</p>" +
             "<p><b>Города и стройки.</b> Нажмите на свою провинцию: можно нанять воинов, расширить город, построить стены или рудник. Стройка идёт несколько месяцев. Приблизьте карту, чтобы видеть дома, стены и леса строек.</p>" +
-            "<p><b>Казна и ресурсы.</b> В некоторых областях есть железо (серый знак), золото (жёлтый) или алмазы (голубой). Рудник приносит монеты, железо ещё и усиливает войско. Богатая казна сама делает войско сильнее и стройки быстрее.</p>" +
+            "<p><b>Ресурсы.</b> Почти в каждой области есть ресурс (значок на карте). Стратегические: железо ⛓ (сила войска, арбалетчики), лошади 🐎 (без них конница вдвое дороже), лес 🪵 (стройки быстрее, порты и корабли дешевле), камень 🪨 (стены и города дешевле). Ценные: золото, серебро, алмазы, соль, пряности, шёлк, вино, меха — монеты и довольство народа. Рыба 🐟 даёт еду. Чтобы добывать, нужна постройка в области. Чего нет, можно получить по торговому договору со страной, которая это добывает.</p>" +
+            "<p><b>Торговля.</b> Мир живёт торговлей: без договоров и портов доход ниже. Торговые пути видны на карте: свои золотые с караваном, чужие цветом страны. Война не рвёт торговлю с другими странами, но если враг займёт область на пути или встанет там войском, путь перерезан (красный пунктир) и договор ничего не даёт.</p>" +
+            "<p><b>Довольство народа.</b> Настроение от −100 до +100 (в панели наверху). Его поднимают торговля, ценные товары, еда и порядок, опускают войны, голод, кризис и слишком большая страна. При −100 начинается гражданская война: около 40% страны и войска уходит к мятежникам.</p>" +
             "<p><b>Дипломатия по разделам.</b> У каждой страны есть разделы: «Отношения» (подарки, шпионы), «Торговля» (торговый договор приносит монеты обеим странам), «Союз» (союз и пакт) и «Война». Во время войны остаются только мирные переговоры: простой мир, мир за выкуп или, если побеждаете, мир с данью.</p>" +
             "<p><b>Дипломатия.</b> Выберите страну: она засветится, остальные потемнеют. Там видно правителя, строй и экономику. Подарки улучшают отношения, союзники защищают друг друга, пакт запрещает нападать.</p>" +
             "<p><b>Держава.</b> Порядок падает в войнах и в слишком большой стране. Если он ниже 25, провинции могут восстать. Правители стареют и сменяются, в республиках бывают выборы.</p>" +

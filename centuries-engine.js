@@ -153,11 +153,25 @@
     };
 
     // Ресурсы в провинциях: приносят доход, когда построен рудник
+    // Ресурсы: стратегические (нужны войску и стройкам), ценные (монеты и довольство народа) и еда.
+    // Чтобы добывать ресурс, в области нужна постройка (рудник, пастбище, лесопилка...).
+    // Ресурс можно получить и по торговому договору от страны, которая его добывает
     const RESOURCES = {
-        iron: { name: "Железная руда", mine: "Железный рудник", income: 3, cost: 40, note: "доход и сила войска +6% за каждый рудник (до +30%)" },
-        gold: { name: "Золото", mine: "Золотой прииск", income: 7, cost: 70, note: "хороший доход" },
-        diamond: { name: "Алмазы", mine: "Алмазные копи", income: 13, cost: 110, note: "большой доход" }
+        iron: { name: "Железная руда", mine: "Железный рудник", kind: "strategic", icon: "⛓", income: 3, cost: 40, note: "сила войска +6% за каждый рудник (до +30%), нужен для арбалетчиков" },
+        horses: { name: "Лошади", mine: "Конные пастбища", kind: "strategic", icon: "🐎", income: 2, cost: 35, note: "без лошадей конница стоит вдвое дороже" },
+        wood: { name: "Лес", mine: "Лесопилка", kind: "strategic", icon: "🪵", income: 2, cost: 25, note: "стройки быстрее на 20%, порты и корабли дешевле" },
+        stone: { name: "Камень", mine: "Каменоломня", kind: "strategic", icon: "🪨", income: 2, cost: 30, note: "стены и рост городов дешевле на четверть" },
+        gold: { name: "Золото", mine: "Золотой прииск", kind: "luxury", icon: "🥇", income: 7, cost: 70, note: "хороший доход" },
+        silver: { name: "Серебро", mine: "Серебряный рудник", kind: "luxury", icon: "🥈", income: 5, cost: 55, note: "доход" },
+        diamond: { name: "Алмазы", mine: "Алмазные копи", kind: "luxury", icon: "💎", income: 13, cost: 110, note: "большой доход" },
+        salt: { name: "Соль", mine: "Солеварня", kind: "luxury", icon: "🧂", income: 4, cost: 35, note: "доход, народ доволен, провизия хранится дольше" },
+        spices: { name: "Пряности", mine: "Плантации пряностей", kind: "luxury", icon: "🌶", income: 8, cost: 70, note: "большой доход, народ доволен" },
+        silk: { name: "Шёлк", mine: "Шелковичные сады", kind: "luxury", icon: "🧵", income: 9, cost: 80, note: "большой доход, народ доволен" },
+        wine: { name: "Вино", mine: "Виноградники", kind: "luxury", icon: "🍷", income: 4, cost: 40, note: "доход, народ доволен" },
+        furs: { name: "Меха", mine: "Охотничьи угодья", kind: "luxury", icon: "🦊", income: 4, cost: 35, note: "доход, народ доволен" },
+        fish: { name: "Рыба", mine: "Рыбацкая деревня", kind: "food", icon: "🐟", income: 2, cost: 20, note: "больше провизии" }
     };
+    const RES_KEYS = Object.keys(RESOURCES);
 
     // Стройки идут во времени (в днях)
     const BUILDS = {
@@ -503,12 +517,87 @@
         return G.nations.filter(function (n) { return n.alive && n.id !== id && trading(G, id, n.id); });
     }
 
-    function tradeDealValue(G, partner) {
-        return Math.min(8, 1.5 + sumDev(G, partner) * 0.08);
+    // Торговый путь между столицами: по суше и морем через области
+    function tradeRoute(G, a, b) {
+        const ca = G.nations[a].capital;
+        const cb = G.nations[b].capital;
+        if (ca < 0 || cb < 0) {
+            return null;
+        }
+        G._routes = G._routes || {};
+        const k = key(a, b) + ":" + ca + ":" + cb;
+        if (G._routes[k] !== undefined) {
+            return G._routes[k];
+        }
+        const P = G.provinces;
+        const prev = new Int32Array(P.length).fill(-1);
+        prev[ca] = ca;
+        const q = [ca];
+        for (let h = 0; h < q.length && prev[cb] < 0; h++) {
+            const u = q[h];
+            const nexts = P[u].nb.concat(P[u].links.map(function (l) { return l.to; }));
+            nexts.forEach(function (v) {
+                if (prev[v] < 0) {
+                    prev[v] = u;
+                    q.push(v);
+                }
+            });
+        }
+        let path = null;
+        if (prev[cb] >= 0) {
+            path = [cb];
+            let c = cb;
+            while (c !== ca) {
+                c = prev[c];
+                path.unshift(c);
+            }
+        }
+        G._routes[k] = path;
+        return path;
+    }
+
+    // Путь перерезан: на нём область врага одной из сторон или там стоит вражеское войско
+    function routeCut(G, a, b) {
+        const path = tradeRoute(G, a, b);
+        if (!path) {
+            return true;
+        }
+        const S = G.geo.subs;
+        const P = G.provinces;
+        for (let i = 0; i < path.length; i++) {
+            const o = P[path[i]].owner;
+            if (o >= 0 && (atWar(G, a, o) || atWar(G, b, o))) {
+                return true;
+            }
+        }
+        const onPath = {};
+        path.forEach(function (pid) { onPath[pid] = true; });
+        return G.armies.some(function (x) {
+            return onPath[S[x.at].region] && (atWar(G, a, x.owner) || atWar(G, b, x.owner));
+        });
+    }
+
+    // Чем больше у партнёра ресурсов, которых нет у нас, тем выгоднее договор
+    function tradeDealValue(G, partner, me) {
+        let v = Math.min(8, 1.5 + sumDev(G, partner) * 0.08);
+        if (me !== undefined && me >= 0) {
+            const mine = minesOf(G, me);
+            const theirs = minesOf(G, partner);
+            let extra = 0;
+            RES_KEYS.forEach(function (r) {
+                if (theirs[r] > 0 && !mine[r]) {
+                    extra += RESOURCES[r].kind === "luxury" ? 1.2 : 0.8;
+                }
+            });
+            v += Math.min(6, extra);
+        }
+        return v;
     }
 
     function tradeDealIncome(G, id) {
-        return tradePartners(G, id).reduce(function (s, m) { return s + tradeDealValue(G, m.id); }, 0);
+        return tradePartners(G, id).reduce(function (s, m) {
+            return s + (routeCut(G, id, m.id) ? 0 : tradeDealValue(G, m.id, id));
+        }, 0);
     }
 
     function aiTradeAnswer(G, b, a) {
@@ -522,10 +611,10 @@
         if (r < -10) {
             return { yes: false, why: "Они не хотят с вами торговать: плохие отношения." };
         }
-        if (r >= 20 || allied(G, a, b)) {
+        if (r >= 10 || allied(G, a, b)) {
             return { yes: true, why: "Они рады торговать." };
         }
-        return r >= 0 && Math.random() < 0.55
+        return r >= -10 && Math.random() < 0.6
             ? { yes: true, why: "Они согласны: торговля выгодна обоим." }
             : { yes: false, why: "Пока не доверяют вам. Подарок улучшит отношения." };
     }
@@ -591,6 +680,147 @@
         makePeace(G, a, b);
         addRel(G, a, b, -10);
         return { ok: true, amount: t };
+    }
+
+    /* ---------- Довольство народа и гражданская война ---------- */
+
+    // Куда тянется настроение народа (−100…+100) и почему
+    function moodTarget(G, id) {
+        const n = G.nations[id];
+        const parts = [];
+        let t = 20;
+        parts.push(["Обычная жизнь", 20]);
+        const wars = enemiesOf(G, id).length;
+        if (wars) {
+            parts.push(["Войны", -12 * wars]);
+            t -= 12 * wars;
+        }
+        const eco = economy(G, id);
+        if (n.food <= 0 && eco.food < 0) {
+            parts.push(["Голод", -40]);
+            t -= 40;
+        } else if (eco.food > 0) {
+            parts.push(["Еды хватает", 5]);
+            t += 5;
+        }
+        const lux = RES_KEYS.filter(function (r) { return RESOURCES[r].kind === "luxury" && hasRes(G, id, r); }).length;
+        if (lux) {
+            const v = Math.min(25, lux * 5);
+            parts.push(["Ценные товары (" + lux + ")", v]);
+            t += v;
+        }
+        const tr = tradePartners(G, id).length;
+        if (tr) {
+            const v = Math.min(15, tr * 5);
+            parts.push(["Торговля", v]);
+            t += v;
+        } else {
+            parts.push(["Нет торговли", -10]);
+            t -= 10;
+        }
+        const st = Math.round((n.stability - 50) / 2);
+        if (st) {
+            parts.push(["Порядок", st]);
+            t += st;
+        }
+        if (n.crisis > 0) {
+            parts.push(["Кризис", -20]);
+            t -= 20;
+        }
+        const count = ownedBy(G, id).length;
+        if (count > 12) {
+            const v = -Math.round((count - 12) * 1.5);
+            parts.push(["Большая страна", v]);
+            t += v;
+        }
+        if (n.focus === "order") {
+            parts.push(["Курс на порядок", 10]);
+            t += 10;
+        }
+        if (n.ruler && n.ruler.trait === "peacemaker") {
+            parts.push(["Мирный правитель", 5]);
+            t += 5;
+        }
+        return { target: Math.max(-130, Math.min(100, t)), parts: parts };
+    }
+
+    function moodMonth(G) {
+        G.nations.forEach(function (n) {
+            if (!n.alive) {
+                return;
+            }
+            if (n.mood === undefined) {
+                n.mood = 20;
+            }
+            const tg = moodTarget(G, n.id).target;
+            n.mood = Math.max(-100, Math.min(100, n.mood + (tg - n.mood) * 0.12));
+            if (n.mood < -50) {
+                n.stability = Math.max(0, n.stability - 1);
+            }
+            if (n.mood <= -99 && ownedBy(G, n.id).length >= 3) {
+                civilWar(G, n.id);
+            }
+        });
+    }
+
+    // Гражданская война: часть страны отделяется, к мятежникам уходит около 40% войска
+    function civilWar(G, id) {
+        const n = G.nations[id];
+        const own = ownedBy(G, id).filter(function (p) { return p.id !== n.capital; });
+        if (!own.length) {
+            return;
+        }
+        const cap = G.provinces[n.capital] || own[0];
+        own.sort(function (a, b) { return Math.hypot(b.x - cap.x, b.y - cap.y) - Math.hypot(a.x - cap.x, a.y - cap.y); });
+        const take = own.slice(0, Math.max(1, Math.ceil(ownedBy(G, id).length * 0.4)));
+        const main = take.slice().sort(function (a, b) { return b.dev - a.dev; })[0];
+        const rid = G.nations.length;
+        const gov = n.gov === "monarchy" ? "republic" : "monarchy";
+        const rebel = makeNation(G, rid, main.name, gov, Math.random);
+        rebel.ruler = makeRuler(G, rebel, Math.random, 25, 50);
+        rebel.capital = main.id;
+        rebel.gold = Math.round(n.gold * 0.4);
+        n.gold -= rebel.gold;
+        rebel.stability = 50;
+        rebel.mood = 30;
+        rebel.aggr = 0.7;
+        G.nations.push(rebel);
+        // Области уходят вместе с гарнизонами и стражей
+        take.forEach(function (p) {
+            p.owner = rid;
+            p.build = null;
+            p.subs.forEach(function (sid) {
+                G.geo.subs[sid].occ = -1;
+            });
+            dirtyRegion(G, p.id);
+        });
+        // 40% войск в поле переходят к мятежникам
+        G.armies.slice().forEach(function (a) {
+            if (a.owner !== id) {
+                return;
+            }
+            const k = Math.round(a.units * 0.4);
+            if (k <= 0) {
+                return;
+            }
+            a.units -= k;
+            G.armies.push({ id: G.nextArmy++, owner: rid, units: k, mix: cloneMix(a.mix), at: a.at, path: [], prog: 0, edge: 0, sea: false, dest: a.at, sup: a.sup === undefined ? 100 : a.sup });
+            if (a.units <= 0) {
+                removeArmy(G, a);
+            }
+        });
+        newGeneral(G, rid, 1);
+        G.nations.forEach(function (m) {
+            if (m.id !== rid) {
+                setRel(G, rid, m.id, m.id === id ? -100 : 0);
+            }
+        });
+        startWar(G, rid, id, true);
+        n.mood = -30;
+        n.stability = Math.max(20, n.stability);
+        G._routes = {};
+        addLog(G, "Гражданская война! В " + n.name + " народ восстал: " + rebel.name + " забирает " + take.length + " обл. и часть войска.", "bad", [id, rid]);
+        G.events.push({ type: "civilwar", nation: id, rebel: rid });
     }
 
     /* ---------- Снабжение войск ---------- */
@@ -729,11 +959,12 @@
         if (p.owner !== id || !p.wport) {
             return { ok: false, why: "Здесь нет вашего военного порта." };
         }
-        const k = Math.min(count, Math.floor(n.gold / WSHIP_COST));
+        const wc = wshipCost(G, id);
+        const k = Math.min(count, Math.floor(n.gold / wc));
         if (k <= 0) {
-            return { ok: false, why: "Не хватает монет: корабль стоит " + money(WSHIP_COST) + "." };
+            return { ok: false, why: "Не хватает монет: корабль стоит " + money(wc) + "." };
         }
-        n.gold -= k * WSHIP_COST;
+        n.gold -= k * wc;
         const sea = p.sea[0];
         G.fleets = G.fleets || [];
         let f = G.fleets.filter(function (x) { return x.owner === id && x.sea === sea && !x.path.length; })[0];
@@ -1756,7 +1987,8 @@
             isPlayer: false,
             ruler: null,
             food: 80,
-            crisis: 0
+            crisis: 0,
+            mood: 20
         };
     }
 
@@ -1962,15 +2194,37 @@
     function assignResources(G) {
         const r = makeRng((G.seed ^ 0x5bd1e995) >>> 0);
         G.provinces.forEach(function (p) {
-            const x = r();
-            const hilly = p.terrain === "hills" || p.terrain === "mountains";
+            // Ресурс зависит от местности: в горах руда и камень, в лесах лес и меха,
+            // на равнинах лошади, вино, соль и редкие шёлк с пряностями, у моря рыба
             p.res = null;
-            if (x < (hilly ? 0.07 : 0.025)) {
-                p.res = "diamond";
-            } else if (x < (hilly ? 0.2 : 0.09)) {
-                p.res = "gold";
-            } else if (x < (hilly ? 0.45 : 0.24)) {
-                p.res = "iron";
+            const x = r();
+            const roll = function (table) {
+                let sum = 0;
+                table.forEach(function (t) { sum += t[1]; });
+                let v = r() * sum;
+                for (let i = 0; i < table.length; i++) {
+                    v -= table[i][1];
+                    if (v <= 0) {
+                        return table[i][0];
+                    }
+                }
+                return table[table.length - 1][0];
+            };
+            if (x < 0.68) {
+                let table;
+                if (p.terrain === "mountains") {
+                    table = [["iron", 5], ["stone", 4], ["silver", 3], ["gold", 2], ["diamond", 1.2]];
+                } else if (p.terrain === "hills") {
+                    table = [["iron", 5], ["stone", 4], ["silver", 2], ["gold", 1.5], ["wine", 2], ["horses", 1.5], ["diamond", 0.5]];
+                } else if (p.terrain === "forest") {
+                    table = [["wood", 6], ["furs", 4], ["iron", 1.5], ["horses", 1]];
+                } else {
+                    table = [["horses", 5], ["wine", 3], ["salt", 2.5], ["wood", 1.5], ["stone", 1], ["spices", 1], ["silk", 0.8]];
+                }
+                if (p.coastal) {
+                    table = table.concat([["fish", 4], ["salt", 1.5]]);
+                }
+                p.res = roll(table);
             }
             if (p.mine === undefined) {
                 p.mine = 0;
@@ -2202,7 +2456,10 @@
     }
 
     function minesOf(G, id) {
-        const m = { iron: 0, gold: 0, diamond: 0, income: 0 };
+        const m = { income: 0 };
+        RES_KEYS.forEach(function (k) {
+            m[k] = 0;
+        });
         G.provinces.forEach(function (p) {
             if (p.owner === id && p.mine && p.res) {
                 m[p.res]++;
@@ -2210,6 +2467,70 @@
             }
         });
         return m;
+    }
+
+    // Какими ресурсами страна пользуется: свои добытые и полученные по торговле (если путь не перерезан)
+    function resAccess(G, id) {
+        const k = G.year * 400 + G.month * 31 + G.day;
+        G._res = G._res || {};
+        const c = G._res[id];
+        if (c && c.key === k) {
+            return c.v;
+        }
+        const own = minesOf(G, id);
+        const v = { own: {}, imported: {}, has: {} };
+        RES_KEYS.forEach(function (r) {
+            if (own[r] > 0) {
+                v.own[r] = own[r];
+                v.has[r] = true;
+            }
+        });
+        tradePartners(G, id).forEach(function (m) {
+            if (routeCut(G, id, m.id)) {
+                return;
+            }
+            const theirs = minesOf(G, m.id);
+            RES_KEYS.forEach(function (r) {
+                if (theirs[r] > 0 && !v.own[r]) {
+                    v.imported[r] = m.id;
+                    v.has[r] = true;
+                }
+            });
+        });
+        G._res[id] = { key: k, v: v };
+        return v;
+    }
+
+    function hasRes(G, id, r) {
+        return id >= 0 && Boolean(resAccess(G, id).has[r]);
+    }
+
+    // Итоговая цена стройки с учётом камня и леса
+    function buildCost(G, id, pid, type) {
+        const p = G.provinces[pid];
+        let c;
+        if (type === "develop") {
+            c = developCost(G, id, p);
+        } else if (type === "fort") {
+            c = fortCost(p);
+        } else if (type === "mine") {
+            c = mineCost(p);
+        } else if (type === "farm") {
+            c = farmCost(p);
+        } else {
+            c = PORT_COST[type] || 0;
+        }
+        if ((type === "develop" || type === "fort") && hasRes(G, id, "stone")) {
+            c *= 0.75;
+        }
+        if (type === "tport" || type === "wport") {
+            c *= hasRes(G, id, "wood") ? 0.75 : 1.25;
+        }
+        return Math.round(c);
+    }
+
+    function wshipCost(G, id) {
+        return hasRes(G, id, "wood") ? WSHIP_COST : Math.round(WSHIP_COST * 1.4);
     }
 
     // Железо и полководец делают войско сильнее
@@ -2305,6 +2626,9 @@
             pop += p.pop;
             harvest += p.pop / 1000 * 12 * 1.2 * TERRAIN[p.terrain].food * (1 + 0.3 * (p.farm || 0)) * free;
             eat += p.pop / 1000 * 12;
+            if (p.mine && p.res === "fish") {
+                harvest += 60 * free;
+            }
         });
         eat += army * 2;
         let mult = 1;
@@ -2322,6 +2646,19 @@
         }
         if (n.food <= 0 && eat > harvest) {
             mult *= 0.85;
+        }
+        // Мир живёт торговлей: без договоров и портов доход ниже
+        const traders = tradePartners(G, id).length;
+        const hasPorts = G.provinces.some(function (p) { return p.owner === id && p.tport; });
+        if (!traders && !hasPorts) {
+            mult *= 0.8;
+        }
+        // Довольство народа
+        const mood = n.mood === undefined ? 20 : n.mood;
+        if (mood < -50) {
+            mult *= 0.8;
+        } else if (mood > 50) {
+            mult *= 1.1;
         }
         mult *= 0.7 + n.stability * 0.006;
         const mines = minesOf(G, id);
@@ -2355,6 +2692,9 @@
     function recruitCost(G, id, type) {
         const n = G.nations[id];
         let c = TROOPS[type || "sword"].cost;
+        if (type === "horse" && !hasRes(G, id, "horses")) {
+            c *= 2;
+        }
         if (n.gov === "tribes") {
             c *= 0.75;
         }
@@ -2384,8 +2724,8 @@
         if (p.owner !== id) {
             return { ok: false, why: "Это не ваша провинция." };
         }
-        if (TROOPS[t].iron && minesOf(G, id).iron < 1) {
-            return { ok: false, why: "Для арбалетчиков нужен хотя бы один железный рудник." };
+        if (TROOPS[t].iron && !hasRes(G, id, "iron")) {
+            return { ok: false, why: "Для арбалетчиков нужно железо: свой рудник или торговый договор со страной, где его добывают." };
         }
         const cost = recruitCost(G, id, t);
         const k = Math.min(count, Math.floor(n.gold / cost), Math.floor(n.manpower));
@@ -2414,6 +2754,12 @@
             d = Math.round(d * 0.75);
         }
         d = Math.round(d * (1 - 0.12 * wealthOf(G, id)));
+        if (hasRes(G, id, "wood")) {
+            d = Math.round(d * 0.8);
+        }
+        if ((type === "develop" || type === "fort") && hasRes(G, id, "stone")) {
+            d = Math.round(d * 0.85);
+        }
         return d;
     }
 
@@ -2462,6 +2808,7 @@
         } else {
             return { ok: false, why: "Нельзя." };
         }
+        cost = buildCost(G, id, pid, type);
         if (n.gold < cost) {
             return { ok: false, why: "Не хватает монет: нужно " + money(cost) + "." };
         }
@@ -2654,6 +3001,7 @@
     }
 
     function captureProvince(G, pid, newOwner) {
+        G._routes = {};
         const p = G.provinces[pid];
         const old = p.owner;
         p.owner = newOwner;
@@ -3088,10 +3436,10 @@
         const wars = enemiesOf(G, id);
 
         // Торговые договоры с теми, кто нравится
-        if (Math.random() < 0.3 && tradePartners(G, id).length < 3) {
+        if (Math.random() < 0.6 && tradePartners(G, id).length < 4) {
             const tc = G.nations.filter(function (m) {
-                return m.alive && m.id !== id && m.id !== G.player && !atWar(G, id, m.id) && !trading(G, id, m.id) && getRel(G, id, m.id) >= 25;
-            })[0];
+                return m.alive && m.id !== id && m.id !== G.player && !atWar(G, id, m.id) && !trading(G, id, m.id) && getRel(G, id, m.id) >= 5;
+            }).sort(function (a, b) { return tradeDealValue(G, b.id, id) - tradeDealValue(G, a.id, id); })[0];
             if (tc && aiTradeAnswer(G, tc.id, id).yes) {
                 makeTrade(G, id, tc.id);
             }
@@ -4095,6 +4443,7 @@
 
     function monthTick(G) {
         guardMonth(G);
+        moodMonth(G);
         G.nations.forEach(function (n) {
             if (n.alive && n.id !== G.player) {
                 aiGenerals(G, n.id);
@@ -4509,6 +4858,15 @@
         advanceDay: advanceDay,
         advanceHour: advanceHour,
         supplyInfo: supplyInfo,
+        RES_KEYS: RES_KEYS,
+        resAccess: resAccess,
+        hasRes: hasRes,
+        buildCost: buildCost,
+        wshipCost: wshipCost,
+        tradeRoute: tradeRoute,
+        routeCut: routeCut,
+        moodTarget: moodTarget,
+        civilWar: civilWar,
         musterArmy: musterArmy,
         splitArmy: splitArmy,
         disbandArmy: disbandArmy,
