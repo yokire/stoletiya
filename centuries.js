@@ -218,6 +218,9 @@
 
     let toastTimer = 0;
     function toast(text) {
+        if (mode === "demo" && els.overlay.classList.contains("g-menu-bg") && !/Сохран|Игра|повреж/.test(text)) {
+            return;
+        }
         els.toast.textContent = text;
         els.toast.hidden = false;
         clearTimeout(toastTimer);
@@ -343,6 +346,107 @@
     }
 
     /* =====================================================
+       ПАРАМЕТРЫ И ЗВУК
+       ===================================================== */
+
+    const SETTINGS_KEY = "centuriesSettings";
+    const settings = { sound: true, volume: 0.5, quality: "high" };
+    try {
+        Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
+    } catch (e) {}
+
+    function saveSettings() {
+        try {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+        } catch (e) {}
+    }
+
+    // Разрешение карты: высокое — как у экрана, среднее и низкое — быстрее на слабых устройствах
+    function dprNow() {
+        const d = window.devicePixelRatio || 1;
+        if (settings.quality === "low") {
+            return 1;
+        }
+        if (settings.quality === "medium") {
+            return Math.min(1.5, d);
+        }
+        return d;
+    }
+
+    // Звуки рисуются прямо в браузере (Web Audio), файлы не нужны
+    let audio = null;
+    function sfx(kind) {
+        if (!settings.sound || settings.volume <= 0) {
+            return;
+        }
+        try {
+            audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+            if (audio.state === "suspended") {
+                audio.resume();
+            }
+            const t0 = audio.currentTime;
+            const out = audio.createGain();
+            out.gain.value = settings.volume * 0.5;
+            out.connect(audio.destination);
+            const tone = function (freq, start, dur, type, vol) {
+                const o = audio.createOscillator();
+                const g = audio.createGain();
+                o.type = type || "sine";
+                o.frequency.setValueAtTime(freq, t0 + start);
+                g.gain.setValueAtTime(0.0001, t0 + start);
+                g.gain.exponentialRampToValueAtTime(vol || 0.4, t0 + start + 0.01);
+                g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + dur);
+                o.connect(g);
+                g.connect(out);
+                o.start(t0 + start);
+                o.stop(t0 + start + dur + 0.05);
+            };
+            const noise = function (start, dur, vol, freq) {
+                const len = Math.floor(audio.sampleRate * dur);
+                const buf = audio.createBuffer(1, len, audio.sampleRate);
+                const d = buf.getChannelData(0);
+                for (let i = 0; i < len; i++) {
+                    d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+                }
+                const src = audio.createBufferSource();
+                src.buffer = buf;
+                const f = audio.createBiquadFilter();
+                f.type = "bandpass";
+                f.frequency.value = freq || 1200;
+                const g = audio.createGain();
+                g.gain.value = vol;
+                src.connect(f);
+                f.connect(g);
+                g.connect(out);
+                src.start(t0 + start);
+            };
+            if (kind === "click") {
+                tone(880, 0, 0.06, "triangle", 0.15);
+            } else if (kind === "battle") {
+                noise(0, 0.25, 0.8, 900);
+                noise(0.12, 0.2, 0.6, 2400);
+                tone(120, 0, 0.3, "sawtooth", 0.2);
+            } else if (kind === "build") {
+                tone(523, 0, 0.18, "sine", 0.3);
+                tone(784, 0.12, 0.3, "sine", 0.3);
+            } else if (kind === "alert") {
+                tone(330, 0, 0.25, "square", 0.15);
+                tone(247, 0.22, 0.35, "square", 0.15);
+            } else if (kind === "coin") {
+                tone(1175, 0, 0.08, "triangle", 0.2);
+                tone(1568, 0.06, 0.15, "triangle", 0.2);
+            }
+        } catch (e) {}
+    }
+
+    // Щелчок на кнопках
+    document.addEventListener("click", function (e) {
+        if (e.target.closest && e.target.closest(".g-btn, .g-nav, .g-tab, .g-size-btn, .g-nation-row")) {
+            sfx("click");
+        }
+    }, true);
+
+    /* =====================================================
        СОХРАНЕНИЕ
        ===================================================== */
 
@@ -381,6 +485,40 @@
             save();
         }
     });
+
+    // Сохранения в ячейки: пять мест, в каждом страна, дата и сама игра
+    const SLOTS = 5;
+    function slotKey(i) {
+        return "centuriesSlot" + i;
+    }
+
+    function slotInfo(i) {
+        try {
+            const raw = localStorage.getItem(slotKey(i));
+            return raw ? JSON.parse(raw) : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveToSlot(i) {
+        if (!G || mode !== "play") {
+            return false;
+        }
+        try {
+            localStorage.setItem(slotKey(i), JSON.stringify({
+                nation: me().name,
+                color: me().color,
+                date: (G.day + 1) + " " + MONTHS[G.month] + " " + G.year,
+                saved: new Date().toLocaleString("ru-RU"),
+                data: C.serialize(G)
+            }));
+            save();
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
 
     /* =====================================================
        КАРТА: РИСОВАНИЕ
@@ -1954,7 +2092,7 @@
         if (!G || !mapCanvas) {
             return;
         }
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = dprNow();
         const cw = els.canvas.width / dpr;
         const ch = els.canvas.height / dpr;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2411,7 +2549,7 @@
 
     function resizeCanvas() {
         const rect = els.mapWrap.getBoundingClientRect();
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = dprNow();
         els.canvas.width = Math.max(1, Math.round(rect.width * dpr));
         els.canvas.height = Math.max(1, Math.round(rect.height * dpr));
         els.canvas.style.width = rect.width + "px";
@@ -4702,11 +4840,14 @@
         ev.forEach(function (e) {
             if (e.type === "battle" || e.type === "field") {
                 const sb = S[e.sub];
-                const mineFight = e.attacker === meId || e.defender === meId;
+                const mineFight = meId >= 0 && (e.attacker === meId || e.defender === meId);
                 if (!mineFight && !isVisible(sb.region)) {
                     return;
                 }
                 fx.push({ x: sb.x, y: sb.y, t: performance.now(), mine: e.attacker === meId || e.defender === meId });
+                if (mineFight) {
+                    sfx("battle");
+                }
                 if (fx.length > 40) {
                     fx.shift();
                 }
@@ -4724,11 +4865,13 @@
             } else if (e.type === "occupied" && e.victim === meId && e.victim >= 0) {
                 toast("Враг занял " + KIND[S[e.sub].kind].toLowerCase() + " " + S[e.sub].name + ".");
             } else if (e.type === "built" && e.owner === meId) {
+                sfx("build");
                 const p = G.provinces[e.pid];
                 const what = { develop: "город вырос", fort: "стены построены", mine: "рудник построен", farm: "ферма построена", tport: "торговый порт построен, первый корабль вышел в море", wport: "военный порт построен, можно строить корабли" }[e.what];
                 toast(p.name + ": " + what + ".");
             } else if (e.type === "civilwar") {
                 if (e.nation === meId) {
+                    sfx("alert");
                     toast("Гражданская война! Народ восстал: часть страны и войска ушла к мятежникам.");
                 } else if (nationKnown(e.nation)) {
                     toast("Гражданская война в " + nation(e.nation).name + ".");
@@ -4787,6 +4930,9 @@
         } else if (spot.alpha !== spot.target) {
             spot.alpha = spot.target;
             needDraw = true;
+        }
+        if (mode === "demo") {
+            demoFrame(dt);
         }
         if (mode === "play" && !paused && !G.ended && els.overlay.hidden) {
             acc += dt;
@@ -4865,6 +5011,8 @@
     }
 
     function closeDialog() {
+        els.overlay.classList.remove("g-menu-bg");
+        els.game.classList.remove("in-menu");
         els.overlay.hidden = true;
         els.dialog.innerHTML = "";
     }
@@ -4914,30 +5062,26 @@
     els.menuButton.addEventListener("click", function () {
         let html = "<h3>Меню игры</h3>";
         html += '<div class="g-menu">';
+        html += '<button class="g-btn g-primary" id="mSave">Сохранить игру</button>';
+        html += '<button class="g-btn" id="mLoad">Загрузить</button>';
+        html += '<button class="g-btn" id="mSettings">Параметры</button>';
         html += '<button class="g-btn" id="mHelp">Как играть</button>';
-        html += '<button class="g-btn" id="mTheme">Светлая / тёмная тема</button>';
         html += '<button class="g-btn" id="mNew">Новая игра</button>';
-        html += '<a class="g-btn" href="https://yokire.vercel.app/games.html">Выйти к играм</a>';
-        html += '<a class="g-btn" href="https://yokire.vercel.app/">Главный сайт</a>';
+        html += '<button class="g-btn" id="mMain">Выйти в главное меню</button>';
         html += '<button class="g-btn" id="mClose">Вернуться в игру</button>';
         html += "</div><p class='g-note'>Игра сохраняется сама, только в этом браузере. Пока открыто меню, время стоит.</p>";
         openDialog(html);
         $("mHelp").addEventListener("click", showHelp);
-        $("mTheme").addEventListener("click", function () {
-            const root = document.documentElement;
-            const t = root.getAttribute("data-theme") === "light" ? "dark" : "light";
-            root.setAttribute("data-theme", t);
-            const meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) {
-                meta.setAttribute("content", t === "light" ? "#f5f6fb" : "#0a0b10");
-            }
-            try {
-                localStorage.setItem("siteTheme", t);
-            } catch (e) {}
+        $("mSave").addEventListener("click", showSaveSlots);
+        $("mLoad").addEventListener("click", showLoad);
+        $("mSettings").addEventListener("click", showSettings);
+        $("mMain").addEventListener("click", function () {
+            save();
+            closeDialog();
+            startDemo();
+            showMainMenu();
         });
-        $("mNew").addEventListener("click", function () {
-            showStart(true);
-        });
+        $("mNew").addEventListener("click", showNewGame);
         $("mClose").addEventListener("click", closeDialog);
     });
 
@@ -4971,16 +5115,342 @@
     }
 
     // Начальный экран
-    function showStart(fromMenu) {
-        setPaused(true);
-        const saved = !fromMenu && hasSave();
-        let html = '<div class="g-title">Столетия</div>' +
-            '<p class="g-sub">Геополитическая стратегия в придуманном мире. Материки и моря, державы и правители, ' +
-            "города, рудники, войны и союзы. Время идёт само.</p>";
-        if (saved) {
-            html += '<button class="g-btn g-primary g-wide" id="sContinue">Продолжить игру</button>';
+    /* ---------- Главное меню: на фоне сами играют боты ---------- */
+
+    let demoAcc = 0;
+    let demoT = 0;
+
+    function startDemo() {
+        fogEnabled = false;
+        visible = null;
+        const seed = Math.floor(Math.random() * 2147483647);
+        G = C.createGame(seed, "medium", 1100 + Math.floor(Math.random() * 5) * 100);
+        G.player = -1;
+        G.sandbox = true;
+        // Пара лет заранее, чтобы на фоне уже шли войны
+        C.simulateYear(G);
+        C.simulateYear(G);
+        G.events.length = 0;
+        prepareBase();
+        paintMap();
+        mode = "demo";
+        sel = null;
+        selected = -1;
+        els.hud.hidden = true;
+        els.hint.hidden = true;
+        closeSide();
+        resizeCanvas();
+        fitView();
+        const rect = els.mapWrap.getBoundingClientRect();
+        view.s = Math.max(view.s * 1.6, rect.height / G.geo.H * 1.2);
+        clampView();
+        demoAcc = 0;
+        demoT = 0;
+        draw();
+    }
+
+    // Фон меню: время летит, камера медленно плывёт над картой
+    function demoFrame(dt) {
+        demoAcc += dt;
+        demoT += dt;
+        let n = 0;
+        while (demoAcc >= 30 && n < 30) {
+            demoAcc -= 30;
+            C.advanceHour(G);
+            n++;
         }
-        html += '<div class="g-group">Новый мир</div><div class="g-sizes">';
+        if (n) {
+            processEvents();
+            G.pending.length = 0;
+            if (G.mapDirty || (G.dirtySubs && G.dirtySubs.size) || (G.dirtyRegions && G.dirtyRegions.size)) {
+                paintDirty();
+            }
+        }
+        if (G.ended) {
+            startDemo();
+            return;
+        }
+        const rect = els.mapWrap.getBoundingClientRect();
+        const w = G.geo.W * view.s;
+        const h = G.geo.H * view.s;
+        const k = demoT / 60000;
+        view.tx = (rect.width - w) / 2 + Math.sin(k * 2.1) * Math.max(0, (w - rect.width) / 2);
+        view.ty = (rect.height - h) / 2 + Math.cos(k * 1.4) * Math.max(0, (h - rect.height) / 2);
+        needDraw = true;
+    }
+
+    function backToMenu() {
+        if (mode === "demo" || mode === "none") {
+            showMainMenu();
+        } else {
+            closeDialog();
+        }
+    }
+
+    function showMainMenu() {
+        setPaused(true);
+        if (mode !== "demo") {
+            startDemo();
+        }
+        const saved = hasSave();
+        let html = '<div class="g-title">Столетия</div>' +
+            '<p class="g-sub">Геополитическая стратегия: державы, торговля, войны и союзы. Пока вы в меню, мир на фоне живёт сам.</p>';
+        html += '<div class="g-menu g-main-menu">';
+        if (saved) {
+            html += '<button class="g-btn g-primary g-wide" id="mmContinue">▶ Продолжить игру</button>';
+        }
+        html += '<button class="g-btn g-wide' + (saved ? "" : " g-primary") + '" id="mmNew">Новая игра</button>';
+        html += '<button class="g-btn g-wide" id="mmLoad">Загрузить</button>';
+        html += '<button class="g-btn g-wide" id="mmSettings">Параметры</button>';
+        html += '<button class="g-btn g-wide" id="mmHelp">Как играть</button>';
+        html += '<button class="g-btn g-wide" id="mmSupport">Поддержка</button>';
+        html += '<a class="g-btn g-wide g-link" href="https://yokire.vercel.app/">Главный сайт</a>';
+        html += "</div>";
+        openDialog(html);
+        els.overlay.classList.add("g-menu-bg");
+        els.game.classList.add("in-menu");
+        if (saved) {
+            $("mmContinue").addEventListener("click", function () {
+                const g = loadSave();
+                if (!g) {
+                    toast("Сохранение повреждено. Начните новую игру.");
+                    return;
+                }
+                closeDialog();
+                beginPlay(g);
+            });
+        }
+        $("mmNew").addEventListener("click", showNewGame);
+        $("mmLoad").addEventListener("click", showLoad);
+        $("mmSettings").addEventListener("click", showSettings);
+        $("mmHelp").addEventListener("click", function () {
+            showHelp();
+            const b = $("hClose");
+            if (b && mode === "demo") {
+                b.addEventListener("click", showMainMenu);
+            }
+        });
+        $("mmSupport").addEventListener("click", showSupport);
+    }
+
+    // Загрузить: автосохранение и ячейки
+    function showLoad() {
+        let html = "<h3>Загрузить игру</h3>";
+        html += '<div class="g-slots">';
+        if (hasSave()) {
+            html += '<div class="g-slot"><div><b>Автосохранение</b><small>последняя игра</small></div>' +
+                '<button class="g-btn g-primary" data-load="auto">Загрузить</button></div>';
+        }
+        let any = hasSave();
+        for (let i = 1; i <= SLOTS; i++) {
+            const info = slotInfo(i);
+            if (!info) {
+                html += '<div class="g-slot empty"><div><b>Ячейка ' + i + "</b><small>пусто</small></div></div>";
+                continue;
+            }
+            any = true;
+            html += '<div class="g-slot"><div><b><span class="g-flag" style="background:' + esc(info.color) + '"></span> ' + esc(info.nation) + "</b><small>" +
+                esc(info.date) + " · сохранено " + esc(info.saved) + "</small></div>" +
+                '<div class="g-slot-btns"><button class="g-btn g-primary" data-load="' + i + '">Загрузить</button>' +
+                '<button class="g-btn g-danger" data-del="' + i + '">✕</button></div></div>';
+        }
+        html += "</div>";
+        if (!any) {
+            html += '<p class="g-note">Сохранений пока нет. В игре откройте «Меню» → «Сохранить игру».</p>';
+        }
+        html += '<button class="g-btn g-link" id="lBack">← Назад</button>';
+        openDialog(html, true);
+        $("lBack").addEventListener("click", backToMenu);
+        els.dialog.querySelectorAll("[data-load]").forEach(function (b) {
+            b.addEventListener("click", function () {
+                const k = b.getAttribute("data-load");
+                let g = null;
+                if (k === "auto") {
+                    g = loadSave();
+                } else {
+                    const info = slotInfo(Number(k));
+                    try {
+                        g = info ? C.deserialize(info.data) : null;
+                    } catch (e) {
+                        g = null;
+                    }
+                }
+                if (!g) {
+                    toast("Сохранение повреждено.");
+                    return;
+                }
+                closeDialog();
+                beginPlay(g);
+                toast("Игра загружена.");
+            });
+        });
+        els.dialog.querySelectorAll("[data-del]").forEach(function (b) {
+            b.addEventListener("click", function () {
+                try {
+                    localStorage.removeItem(slotKey(Number(b.getAttribute("data-del"))));
+                } catch (e) {}
+                showLoad();
+            });
+        });
+    }
+
+    // Сохранить в ячейку (из меню игры)
+    function showSaveSlots() {
+        let html = "<h3>Сохранить игру</h3>";
+        html += '<div class="g-slots">';
+        for (let i = 1; i <= SLOTS; i++) {
+            const info = slotInfo(i);
+            html += '<div class="g-slot' + (info ? "" : " empty") + '"><div><b>Ячейка ' + i + (info ? ": " + esc(info.nation) : "") + "</b><small>" +
+                (info ? esc(info.date) + " · " + esc(info.saved) : "пусто") + "</small></div>" +
+                '<button class="g-btn g-primary" data-save="' + i + '">' + (info ? "Перезаписать" : "Сохранить") + "</button></div>";
+        }
+        html += "</div>";
+        html += '<button class="g-btn g-link" id="ssBack">← Вернуться в игру</button>';
+        openDialog(html, true);
+        $("ssBack").addEventListener("click", closeDialog);
+        els.dialog.querySelectorAll("[data-save]").forEach(function (b) {
+            b.addEventListener("click", function () {
+                const ok = saveToSlot(Number(b.getAttribute("data-save")));
+                toast(ok ? "Игра сохранена в ячейку " + b.getAttribute("data-save") + "." : "Не получилось сохранить.");
+                if (ok) {
+                    sfx("coin");
+                    closeDialog();
+                }
+            });
+        });
+    }
+
+    // Параметры: звук и разрешение
+    function showSettings() {
+        let html = "<h3>Параметры</h3>";
+        html += '<div class="g-group">Звук</div>';
+        html += '<label class="g-check"><input type="checkbox" id="stSound"' + (settings.sound ? " checked" : "") + "> Звуки игры</label>";
+        html += '<label class="g-range-label" for="stVol">Громкость: <b id="stVolTxt">' + Math.round(settings.volume * 100) + "%</b></label>" +
+            '<input class="g-range" type="range" id="stVol" min="0" max="100" value="' + Math.round(settings.volume * 100) + '">';
+        html += '<div class="g-group">Разрешение карты</div><div class="g-sizes">';
+        [["high", "Высокое", "чётко, как экран"], ["medium", "Среднее", "баланс"], ["low", "Низкое", "быстрее на слабых"]].forEach(function (q) {
+            html += '<button class="g-size-btn' + (settings.quality === q[0] ? " active" : "") + '" data-q="' + q[0] + '"><b>' + q[1] + "</b><small>" + q[2] + "</small></button>";
+        });
+        html += "</div>";
+        html += '<div class="g-group">Экран</div><div class="g-actions">';
+        html += '<button class="g-btn" id="stFull">' + (document.fullscreenElement ? "Выйти из полного экрана" : "Полный экран") + "</button>";
+        html += '<button class="g-btn" id="stTheme">Светлая / тёмная тема</button>';
+        html += "</div>";
+        html += '<button class="g-btn g-link" id="stBack">← Назад</button>';
+        openDialog(html);
+        $("stBack").addEventListener("click", backToMenu);
+        $("stSound").addEventListener("change", function (e) {
+            settings.sound = e.target.checked;
+            saveSettings();
+            sfx("click");
+        });
+        $("stVol").addEventListener("input", function (e) {
+            settings.volume = Number(e.target.value) / 100;
+            $("stVolTxt").textContent = e.target.value + "%";
+            saveSettings();
+        });
+        $("stVol").addEventListener("change", function () {
+            sfx("build");
+        });
+        els.dialog.querySelectorAll("[data-q]").forEach(function (b) {
+            b.addEventListener("click", function () {
+                settings.quality = b.getAttribute("data-q");
+                saveSettings();
+                els.dialog.querySelectorAll("[data-q]").forEach(function (x) {
+                    x.classList.toggle("active", x === b);
+                });
+                resizeCanvas();
+            });
+        });
+        $("stFull").addEventListener("click", function () {
+            try {
+                if (document.fullscreenElement) {
+                    document.exitFullscreen();
+                } else {
+                    document.documentElement.requestFullscreen();
+                }
+            } catch (e) {}
+            setTimeout(showSettings, 300);
+        });
+        $("stTheme").addEventListener("click", toggleTheme);
+    }
+
+    function toggleTheme() {
+        const root = document.documentElement;
+        const t = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+        root.setAttribute("data-theme", t);
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            meta.setAttribute("content", t === "light" ? "#f5f6fb" : "#0a0b10");
+        }
+        try {
+            localStorage.setItem("siteTheme", t);
+        } catch (e) {}
+    }
+
+    // Поддержка: сообщение уходит разработчику в базу (Supabase, таблица game_feedback)
+    const FEEDBACK_URL = "https://ynfbaomylyabvsxlskjm.supabase.co/rest/v1/game_feedback";
+    const FEEDBACK_KEY = "sb_publishable_dckvAtttmtNnGTgh7bWv2Q_ZD8mHGDj";
+
+    function showSupport() {
+        let html = "<h3>Поддержка</h3>";
+        html += '<p class="g-note">Нашли ошибку, есть идея или просто хотите что-то сказать? Напишите — сообщение придёт разработчику игры.</p>';
+        html += '<label class="g-range-label" for="spName">Имя (можно не писать)</label>';
+        html += '<input class="g-input" id="spName" maxlength="40" placeholder="Аноним">';
+        html += '<label class="g-range-label" for="spText">Сообщение</label>';
+        html += '<textarea class="g-input g-textarea" id="spText" maxlength="1000" rows="5" placeholder="Например: в дипломатии не хватает…"></textarea>';
+        html += '<div class="g-answer" id="spAnswer" hidden></div>';
+        html += '<div class="g-dialog-buttons"><button class="g-btn" id="spBack">← Назад</button><button class="g-btn g-primary" id="spSend">Отправить</button></div>';
+        openDialog(html);
+        $("spBack").addEventListener("click", backToMenu);
+        $("spSend").addEventListener("click", function () {
+            const text = $("spText").value.trim();
+            const name = $("spName").value.trim().slice(0, 40);
+            const ans = $("spAnswer");
+            if (text.length < 3) {
+                ans.textContent = "Напишите хотя бы пару слов.";
+                ans.className = "g-answer bad";
+                ans.hidden = false;
+                return;
+            }
+            $("spSend").disabled = true;
+            $("spSend").textContent = "Отправляем…";
+            fetch(FEEDBACK_URL, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    apikey: FEEDBACK_KEY,
+                    Authorization: "Bearer " + FEEDBACK_KEY,
+                    Prefer: "return=minimal"
+                },
+                body: JSON.stringify({ name: name || null, message: text.slice(0, 1000), game: "stoletiya" })
+            }).then(function (r) {
+                if (!r.ok) {
+                    throw new Error(String(r.status));
+                }
+                ans.textContent = "Спасибо! Сообщение отправлено разработчику.";
+                ans.className = "g-answer good";
+                ans.hidden = false;
+                $("spText").value = "";
+                sfx("coin");
+            }).catch(function () {
+                ans.textContent = "Не получилось отправить. Проверьте интернет и попробуйте позже.";
+                ans.className = "g-answer bad";
+                ans.hidden = false;
+            }).finally(function () {
+                if ($("spSend")) {
+                    $("spSend").disabled = false;
+                    $("spSend").textContent = "Отправить";
+                }
+            });
+        });
+    }
+
+    function showNewGame() {
+        setPaused(true);
+        const saved = false;
+        let html = '<h3>Новая игра</h3>';
+        html += '<div class="g-group">Размер мира</div><div class="g-sizes">';
         Object.keys(C.SIZES).forEach(function (k) {
             const S = C.SIZES[k];
             html += '<button class="g-size-btn' + (k === "medium" ? " active" : "") + '" data-size="' + k + '"><b>' + esc(S.name) +
@@ -4991,12 +5461,13 @@
         html += '<button class="g-size-btn active" data-mode="century"><b>Столетие</b><small>сто лет, потом итоги</small></button>';
         html += '<button class="g-size-btn" data-mode="sandbox"><b>Песочница</b><small>без конца, стройте и воюйте</small></button>';
         html += "</div>";
-        html += '<button class="g-btn ' + (saved ? "" : "g-primary ") + 'g-wide" id="sNew">Создать новый мир</button>';
-        if (saved) {
-            html += '<p class="g-note">Новый мир заменит сохранённую игру.</p>';
+        html += '<button class="g-btn g-primary g-wide" id="sNew">Создать новый мир</button>';
+        if (hasSave()) {
+            html += '<p class="g-note">Автосохранение заменится новой игрой. Чтобы не потерять партию, сохраните её в ячейку через меню игры.</p>';
         }
-        html += '<button class="g-btn g-link" id="sHelp">Как играть</button>';
+        html += '<button class="g-btn g-link" id="sBack">← Назад</button>';
         openDialog(html);
+        $("sBack").addEventListener("click", backToMenu);
         let size = "medium";
         let sandbox = false;
         els.dialog.querySelectorAll("[data-size]").forEach(function (b) {
@@ -5033,7 +5504,6 @@
                 newWorld(size, sandbox);
             }, 30);
         });
-        $("sHelp").addEventListener("click", showHelp);
     }
 
     function newWorld(size, sandbox) {
@@ -5091,9 +5561,7 @@
             centerOn(nation(pickNation).capital, true);
             showPickPanel();
         });
-        $("pickNewWorld").addEventListener("click", function () {
-            showStart(true);
-        });
+        $("pickNewWorld").addEventListener("click", showNewGame);
     }
 
     function startAs(id) {
@@ -5198,12 +5666,12 @@
             try {
                 localStorage.removeItem(SAVE_KEY);
             } catch (e) {}
-            showStart(true);
+            showNewGame();
         });
     }
 
     /* ---------- Запуск ---------- */
 
     resizeCanvas();
-    showStart(false);
+    showMainMenu();
 })();
