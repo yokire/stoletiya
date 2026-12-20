@@ -1011,7 +1011,7 @@
             return { ok: false, why: "Нельзя." };
         }
         if (boardable(G, a).indexOf(f) < 0) {
-            return { ok: false, why: "Флот должен стоять в море у этого берега, а на кораблях хватать места (" + CARGO_PER_SHIP + " отр. на корабль)." };
+            return { ok: false, why: "Флот должен стоять в море у этого берега, а на кораблях хватать места (" + String(CARGO_PER_SHIP * SOLDIERS).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " воинов на корабль)." };
         }
         G.armies.splice(G.armies.indexOf(a), 1);
         a.path = [];
@@ -1223,7 +1223,9 @@
 
     // Деньги и войска показываются крупнее: 1 единица казны = 100 монет, 1 отряд = 100 воинов
     const COIN = 100;
-    const SOLDIERS = 100;
+    // В одном отряде тысяча воинов. Всего у страны не больше 1000 отрядов (миллион воинов)
+    const SOLDIERS = 1000;
+    const MAX_UNITS = 1000;
 
     function money(x) {
         return String(Math.round(x * COIN)).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " монет";
@@ -2787,7 +2789,7 @@
         const trade = tradeIncome(G, id) + tradeDealIncome(G, id);
         const income = (dev * 1.4 + pop / 1000 * 0.12 + mines.income + trade) * mult;
         const upkeep = army * 0.22;
-        let mpGain = dev * 0.6;
+        let mpGain = dev * 1.2;
         if (n.gov === "tribes") {
             mpGain *= 1.3;
         }
@@ -2804,7 +2806,7 @@
             upkeep: Math.round(upkeep * 10) / 10,
             net: Math.round((income - upkeep) * 10) / 10,
             mpGain: Math.round(mpGain * 10) / 10,
-            mpCap: Math.round(dev * 4),
+            mpCap: Math.round(dev * 8),
             harvest: Math.round(harvest),
             eat: Math.round(eat),
             food: Math.round(harvest - eat)
@@ -2850,9 +2852,14 @@
             return { ok: false, why: "Для арбалетчиков нужно железо: свой рудник или торговый договор со страной, где его добывают." };
         }
         const cost = recruitCost(G, id, t);
-        const k = Math.min(count, Math.floor(n.gold / cost), Math.floor(n.manpower));
+        const total = strength(G, id);
+        const room = MAX_UNITS - total;
+        if (room <= 0) {
+            return { ok: false, why: "Войско уже миллион воинов — больше не собрать." };
+        }
+        const k = Math.min(count, room, Math.floor(n.gold / cost), Math.floor(n.manpower));
         if (k <= 0) {
-            return { ok: false, why: n.gold < cost ? "Не хватает монет." : "Не хватает людей для войска." };
+            return { ok: false, why: n.gold < cost ? "Не хватает монет." : "Не хватает людей для войска: подождите, пока подрастут новобранцы." };
         }
         n.gold -= k * cost;
         n.manpower -= k;
@@ -5058,6 +5065,7 @@
         spyChance: spyChance,
         COIN: COIN,
         SOLDIERS: SOLDIERS,
+        MAX_UNITS: MAX_UNITS,
         TROOPS: TROOPS,
         TROOP_KEYS: TROOP_KEYS,
         money: money,

@@ -62,6 +62,7 @@
     let sel = null;         // выбранное войско: {kind: "garrison", pid, count} или {kind: "army", id}
     let sidePanel = null;
     const nationTab = {};   // открытый раздел дипломатии у каждой страны
+    let recruitSize = 5;    // сколько тысяч воинов нанимать за раз
     let buildView = false;  // раздел «Стройки»: мир тёмный, светятся свои постройки
     let sideArg = -1;
     let pickNation = -1;
@@ -134,7 +135,26 @@
         return fmt(v);
     }
 
+    // Воины: в одном отряде тысяча человек
+    function men(units) {
+        return fmt(Math.round(units * C.SOLDIERS)) + " воинов";
+    }
+
+    // Коротко для значков на карте: 4к, 120к, 1,2м
+    function menShort(units) {
+        const v = units * C.SOLDIERS;
+        if (v >= 1000000) {
+            return (Math.round(v / 100000) / 10).toString().replace(".", ",") + "м";
+        }
+        if (v >= 1000) {
+            return Math.round(v / 1000) + "к";
+        }
+        return String(v);
+    }
+
+    // Население показываем в живых людях: одна единица в расчётах — сто человек
     function people(x) {
+        x *= 100;
         if (x >= 1000000) {
             return (Math.round(x / 100000) / 10).toString().replace(".", ",") + " млн";
         }
@@ -2030,8 +2050,8 @@
             ctx.textBaseline = "middle";
             ctx.fillText(String(gen), gx, gy + R * 1.9);
         }
-        // табличка с числом отрядов
-        const label = String(units);
+        // табличка с числом воинов
+        const label = menShort(units);
         ctx.font = "800 " + Math.round(10 * Math.max(1, s * 0.9)) + "px Inter, Arial, sans-serif";
         const w = ctx.measureText(label).width + 8;
         const py = sy + 4 * s;
@@ -2365,7 +2385,7 @@
                 return;
             }
             const isCap = p.owner >= 0 && nation(p.owner).capital === p.id;
-            const label = (isCap ? "★ " : "") + p.army;
+            const label = (isCap ? "★ " : "") + menShort(p.army);
             const color = isSel ? "#fff3c4" : ownerColor;
             const w = drawBadge(s[0], sy, label, color, mine, dim(p.owner));
             tokens.push({ kind: "garrison", pid: p.id, x: s[0] - Math.max(w, 30) / 2, y: sy - 15, w: Math.max(w, 30), h: 30 });
@@ -2509,7 +2529,7 @@
             }
             drawShip(s0[0] - 5 * kz, s0[1], kz, nation(f.owner).color, true);
             drawShip(s0[0] + 6 * kz, s0[1] + 3 * kz, kz * 0.8, nation(f.owner).color, true);
-            drawBadge(s0[0], s0[1] + 13 * kz, "⚔ " + f.ships + ((f.cargo || []).length && (own || seaVisible(f.sea)) ? " · ♟" + C.cargoUnits(f) : ""), isSelF ? "#fff3c4" : nation(f.owner).color, own, 1);
+            drawBadge(s0[0], s0[1] + 13 * kz, "⚔ " + f.ships + ((f.cargo || []).length && (own || seaVisible(f.sea)) ? " · ♟" + menShort(C.cargoUnits(f)) : ""), isSelF ? "#fff3c4" : nation(f.owner).color, own, 1);
             tokens.push({ kind: "fleet", id: f.id, x: s0[0] - 16 * kz, y: s0[1] - 16 * kz, w: 32 * kz, h: 36 * kz });
             if (f.path.length && !paused) {
                 needDraw = true;
@@ -3271,7 +3291,7 @@
         if (sel.pids.length) {
             html += row("Гарнизонов", sel.pids.length + " (в городе остаётся по 1 отряду)");
         }
-        html += row("Отрядов всего", fmt(units) + " (" + fmt(units * C.SOLDIERS) + " воинов)");
+        html += row("Всего", men(units));
         html += '<p class="g-note">Нажмите на карту, куда идти: пойдут все выбранные войска. «Объединить» соберёт их в одну армию у самого большого войска.</p>';
         html += '<div class="g-actions">' +
             '<button class="g-btn g-primary" data-act="merge">Объединить в одну армию</button>' +
@@ -3335,7 +3355,7 @@
                 const r = C.disembark(G, G.player, fid, hit.prov);
                 if (r.ok) {
                     sfx("battle");
-                    toast(r.landed ? "Десант высадился в " + G.provinces[hit.prov].name + ": " + r.landed + " отр." : "Десант разбит при высадке.");
+                    toast(r.landed ? "Десант высадился в " + G.provinces[hit.prov].name + ": " + men(r.landed) : "Десант разбит при высадке.");
                     refreshFog();
                     paintDirty();
                     updateHud();
@@ -3544,10 +3564,10 @@
         html += row("Военных кораблей", fmt(f.ships));
         html += row(f.path.length ? "Плывёт в" : "Стоит в", esc(G.seas[f.path.length ? f.path[f.path.length - 1] : f.sea].name));
         const cargo = f.cargo || [];
-        html += row("Войско на борту", cargo.length ? fmt(C.cargoUnits(f)) + " отр. (мест ещё " + C.cargoSpace(f) + ")" : "нет (мест " + C.cargoSpace(f) + ")");
+        html += row("Войско на борту", cargo.length ? men(C.cargoUnits(f)) + " (мест ещё на " + men(C.cargoSpace(f)) + ")" : "нет (мест на " + men(C.cargoSpace(f)) + ")");
         if (own) {
-            html += '<p class="g-note">Нажмите на флот, потом на море, куда плыть. Флот бьётся с вражескими кораблями и перекрывает их торговлю. На корабль садится ' + C.CARGO_PER_SHIP +
-                " отр.: подведите флот к своему берегу, где стоит войско, и в панели войска нажмите «Погрузить на флот».</p>";
+            html += '<p class="g-note">Нажмите на флот, потом на море, куда плыть. Флот бьётся с вражескими кораблями и перекрывает их торговлю. На корабль садится ' + men(C.CARGO_PER_SHIP) +
+                ": подведите флот к своему берегу, где стоит войско, и в панели войска нажмите «Погрузить на флот».</p>";
             if (cargo.length) {
                 html += '<p class="g-note"><b>Десант:</b> выберите флот и нажмите на берег, где высадиться. На чужом берегу будет бой (с флотом рядом — в полную силу).</p>';
             }
@@ -3608,7 +3628,7 @@
         C.TROOP_KEYS.forEach(function (k) {
             const n = Math.round((mix[k] || 0) * units);
             if (n > 0) {
-                parts.push(C.TROOPS[k].name.toLowerCase() + " " + n);
+                parts.push(C.TROOPS[k].name.toLowerCase() + " " + fmt(n * C.SOLDIERS));
             }
         });
         return parts.length ? parts.join(", ") : "нет";
@@ -3655,8 +3675,8 @@
             }
         }
         html += row("Стража города", (p.guard || 0) + " из " + C.guardCap(G, p) + " (не уходит в походы)");
-        html += row("Прокормит войско", "до " + C.supplyCap(p) + " отр.");
-        html += row("Гарнизон", fmt(p.army) + " отр. (" + fmt(p.army * C.SOLDIERS) + " воинов)");
+        html += row("Прокормит войско", "до " + men(C.supplyCap(p)));
+        html += row("Гарнизон", men(p.army));
         if (p.army > 0) {
             html += '<p class="g-note">' + esc(troopsText(p.mix, p.army)) + "</p>";
         }
@@ -3669,7 +3689,7 @@
             const fc = C.buildCost(G, G.player, pid, "fort");
             const chosen = sel && sel.kind === "garrison" && sel.pid === pid;
             if (chosen) {
-                html += '<div class="g-send"><label class="g-range-label" for="sendRange">Отправить в поход: <b id="sendCount">' + sel.count + "</b> из " + p.army + " отр.</label>" +
+                html += '<div class="g-send"><label class="g-range-label" for="sendRange">Отправить в поход: <b id="sendCount">' + sel.count + "</b> тыс. из " + p.army + " тыс. воинов</label>" +
                     '<input class="g-range" type="range" id="sendRange" min="1" max="' + p.army + '" value="' + sel.count + '">' +
                     '<p class="g-note">Нажмите на карту, куда идти. Деревни по пути занимаются сразу, город нужно штурмовать.</p></div>';
             }
@@ -3681,11 +3701,16 @@
             const gc = C.guardCap(G, p);
             html += '<div class="g-actions"><button class="g-btn" data-act="guard" data-arg="' + pid + '"' + ((p.guard || 0) < gc && n.gold >= C.GUARD_COST ? "" : " disabled") +
                 ">Набрать стражу · " + moneyShort(C.GUARD_COST * Math.max(1, Math.min(2, gc - (p.guard || 0)))) + " · сейчас " + (p.guard || 0) + " из " + gc + "</button></div>";
-            html += '<div class="g-group">Нанять 5 отрядов</div><div class="g-troops">';
+            html += '<div class="g-group">Нанять войско</div><div class="g-chips">';
+            [1, 5, 10, 50, 100].forEach(function (k) {
+                html += '<button class="g-chip-btn' + (recruitSize === k ? " active" : "") + '" data-act="rsize" data-arg="' + pid + ":" + k + '">' + men(k).replace(" воинов", "") + "</button>";
+            });
+            html += '</div><p class="g-note">Новобранцев сейчас: ' + men(Math.floor(n.manpower)) + ". Всего войско может быть до " + men(C.MAX_UNITS) + ".</p>";
+            html += '<div class="g-troops">';
             const iron = C.hasRes(G, G.player, "iron");
             C.TROOP_KEYS.forEach(function (k) {
                 const T2 = C.TROOPS[k];
-                const cost = C.recruitCost(G, G.player, k) * 5;
+                const cost = C.recruitCost(G, G.player, k) * recruitSize;
                 const can = n.gold >= C.recruitCost(G, G.player, k) && n.manpower >= 1 && (!T2.iron || iron);
                 html += '<button class="g-troop" data-act="recruit" data-arg="' + pid + ":" + k + '"' + (can ? "" : " disabled") + ' title="' + esc(T2.note) + '">' +
                     troopIcon(k) + "<b>" + esc(T2.name) + "</b><small>" + moneyShort(cost) + "</small></button>";
@@ -3800,7 +3825,7 @@
             const tone = si.sup >= 60 ? "good" : si.sup >= 30 ? "warn" : "bad";
             html += row("Снабжение", '<span class="g-rel ' + tone + '">' + Math.round(si.sup) + "%</span> " +
                 (si.rate >= 0 ? "+" : "") + si.rate + " в день");
-            html += '<p class="g-note">' + esc(si.why[0].toUpperCase() + si.why.slice(1)) + ". Край прокормит до " + si.cap + " отр." +
+            html += '<p class="g-note">' + esc(si.why[0].toUpperCase() + si.why.slice(1)) + ". Край прокормит до " + men(si.cap) + "." +
                 (si.sup < 30 ? " Войско голодает: теряет людей и бьётся слабее." : si.rate < 0 ? " Запасы тают: без своих земель рядом войско начнёт голодать." : "") + "</p>";
         }
         if (destSub) {
@@ -3951,7 +3976,7 @@
         html += row("Строй", esc(C.GOVS[n.gov].name));
         if (knownNow) {
             html += row("Провинции", C.ownedBy(G, id).length);
-            html += row("Войско", fmt(C.strength(G, id)) + " (у вас " + fmt(C.strength(G, meId)) + ")");
+            html += row("Войско", men(C.strength(G, id)) + " (у вас " + men(C.strength(G, meId)) + ")");
             html += row("Казна", money(n.gold));
             html += economyBlock(id);
         } else {
@@ -4037,8 +4062,8 @@
                     }
                 }
             } else {
-                html += row("Их войско", knownNow ? fmt(C.strength(G, id)) : "неизвестно");
-                html += row("Ваше войско", fmt(C.strength(G, meId)));
+                html += row("Их войско", knownNow ? men(C.strength(G, id)) : "неизвестно");
+                html += row("Ваше войско", men(C.strength(G, meId)));
                 if (ally) {
                     html += '<p class="g-note">С союзником воевать нельзя: сначала разорвите союз.</p>';
                 } else {
@@ -4138,7 +4163,7 @@
         }
         list.forEach(function (g) {
             const a = g.army ? armyById(g.army) : null;
-            html += row(esc(g.name) + " · ур. " + g.level, a ? "ведёт войско (" + a.units + " отр.)" : "в запасе" + (g.wins ? ", побед " + g.wins : ""));
+            html += row(esc(g.name) + " · ур. " + g.level, a ? "ведёт войско (" + men(a.units) + ")" : "в запасе" + (g.wins ? ", побед " + g.wins : ""));
         });
         html += '<p class="g-note">Полководец даёт войску +' + Math.round(C.GEN_PER_LEVEL * 100) + '% силы за уровень (до ' + C.GEN_MAX +
             ' уровня). Бои без случайностей: при равных силах побеждает тот, у кого полководец выше. Уровень растёт за победы. Назначить полководца можно в панели войска в поле.</p>';
@@ -4232,7 +4257,7 @@
             const where = a.path.length ? "идёт в " + (S[a.path[a.path.length - 1]].name || G.provinces[S[a.path[a.path.length - 1]].region].name) + ", " + moveText(C.daysLeft(G, a)) :
                 "стоит: " + (S[a.at].name || G.provinces[S[a.at].region].name);
             const picked = groupIds.indexOf(a.id) >= 0;
-            html += '<div class="g-army-row"><div class="g-army-title">' + (picked ? "✔ " : "") + troopIcon(C.mainTroop(a.mix)) + " " + fmt(a.units) + " отр." +
+            html += '<div class="g-army-row"><div class="g-army-title">' + (picked ? "✔ " : "") + troopIcon(C.mainTroop(a.mix)) + " " + men(a.units) +
                 (g ? ' <span class="g-chip">★ ' + esc(g.name) + " ур. " + g.level + "</span>" : "") + " " + supBar(sup) + "</div>" +
                 '<div class="g-army-sub">' + esc(where) + "</div>" +
                 '<div class="g-actions">' +
@@ -4243,7 +4268,7 @@
         });
         html += '<div class="g-group">В городах: ' + towns.length + "</div>";
         towns.forEach(function (p) {
-            html += '<div class="g-army-row"><div class="g-army-title">🏰 ' + esc(p.name) + ": " + fmt(p.army) + " отр.</div>" +
+            html += '<div class="g-army-row"><div class="g-army-title">🏰 ' + esc(p.name) + ": " + men(p.army) + "</div>" +
                 '<div class="g-army-sub">Стража ' + (p.guard || 0) + " из " + C.guardCap(G, p) + " остаётся в городе</div>" +
                 '<div class="g-actions">' +
                 '<button class="g-btn g-small g-primary" data-act="muster" data-arg="' + p.id + '">Вывести всех в поле</button>' +
@@ -4485,10 +4510,16 @@
             case "recruit": {
                 const parts = String(arg).split(":");
                 const rp = Number(parts[0]);
-                res = C.recruit(G, G.player, rp, 5, parts[1]);
-                toast(res.ok ? "Нанято: " + C.TROOPS[res.type].name.toLowerCase() + ", " + res.count + " отр." : res.why);
+                res = C.recruit(G, G.player, rp, recruitSize, parts[1]);
+                toast(res.ok ? "Нанято: " + C.TROOPS[res.type].name.toLowerCase() + ", " + men(res.count) + "." : res.why);
                 afterAction();
                 showProvince(rp);
+                return;
+            }
+            case "rsize": {
+                const parts = String(arg).split(":");
+                recruitSize = Number(parts[1]);
+                showProvince(Number(parts[0]));
                 return;
             }
             case "muster":
@@ -4499,7 +4530,7 @@
                     toast(res.why);
                     return;
                 }
-                toast("Войско вышло в поле: " + res.army.units + " отр. Нажмите на карту, куда идти.");
+                toast("Войско вышло в поле: " + men(res.army.units) + ". Нажмите на карту, куда идти.");
                 selectArmy(res.army.id);
                 updateHud();
                 draw();
@@ -4512,7 +4543,7 @@
                     toast(res.why);
                     return;
                 }
-                toast("Войско разделено: " + armyById(id).units + " и " + res.army.units + " отр.");
+                toast("Войско разделено: " + men(armyById(id).units) + " и " + men(res.army.units) + ".");
                 if (sidePanel === "army-list") {
                     openSide("army-list", "Армия", renderArmyPanel());
                 } else {
@@ -4897,7 +4928,7 @@
         els.hudName.textContent = n.name;
         els.hudYear.textContent = dateText();
         els.hudGold.innerHTML = moneyShort(n.gold) + ' <small class="' + (eco.net >= 0 ? "pos" : "neg") + '">' + signedMoney(eco.net) + "</small>";
-        els.hudArmy.textContent = fmt(C.strength(G, G.player));
+        els.hudArmy.textContent = people(C.strength(G, G.player) * C.SOLDIERS / 100);
         els.hudMan.textContent = people(eco.pop);
         els.hudFood.innerHTML = fmt(n.food) + (n.food <= 0 ? ' <small class="neg">голод</small>' : "");
         els.hudCrisis.hidden = !(n.crisis > 0);
@@ -5684,7 +5715,7 @@
             html += rulerBlock(pickNation);
             html += row("Строй", esc(C.GOVS[n.gov].name) + " · " + esc(C.GOVS[n.gov].note));
             html += row("Провинции", C.ownedBy(G, pickNation).length);
-            html += row("Войско", fmt(C.strength(G, pickNation)));
+            html += row("Войско", men(C.strength(G, pickNation)));
             html += row("Столица", esc(G.provinces[n.capital].name));
             const res = C.ownedBy(G, pickNation).filter(function (p) { return p.res; }).map(function (p) { return C.RESOURCES[p.res].name.toLowerCase(); });
             html += row("Ресурсы", res.length ? esc(res.join(", ")) : "нет");
