@@ -372,7 +372,7 @@
        ===================================================== */
 
     const SETTINGS_KEY = "centuriesSettings";
-    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45, peaceVolume: 0.8, warVolume: 1 };
+    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45, peaceVolume: 0.8, warVolume: 1, songStart: 0 };
     try {
         Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     } catch (e) {}
@@ -908,7 +908,35 @@
     // Игрок выбирает аудиофайл со своего устройства. Файл хранится только в этом браузере
     // (IndexedDB) и никуда не отправляется. В главном меню играет он, в игре — музыка игры
     const songEl = new Audio();
-    songEl.loop = true;
+    songEl.loop = false;
+    // Песня начинается с выбранного места и по кругу возвращается туда же
+    songEl.addEventListener("ended", function () {
+        songEl.currentTime = songStartAt();
+        if (songWanted && settings.music) {
+            songEl.play().catch(function () {});
+        }
+    });
+
+    function songStartAt() {
+        const d = songEl.duration;
+        const t = Number(settings.songStart) || 0;
+        return isFinite(d) && d > 0 && t >= d ? 0 : Math.max(0, t);
+    }
+
+    function fmtTime(t) {
+        t = Math.max(0, Math.round(t));
+        return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+    }
+
+    function parseTime(v) {
+        v = String(v).trim().replace(",", ".");
+        const m = v.match(/^(\d+):(\d{1,2})$/);
+        if (m) {
+            return Number(m[1]) * 60 + Number(m[2]);
+        }
+        const n = Number(v);
+        return isFinite(n) && n >= 0 ? n : null;
+    }
     let menuSong = null;   // { name, url }
     let songWanted = false;
 
@@ -986,6 +1014,18 @@
             return;
         }
         songEl.volume = Math.min(1, settings.musicVolume * 1.6);
+        if (songEl.paused) {
+            const go = function () {
+                try {
+                    songEl.currentTime = songStartAt();
+                } catch (e) {}
+            };
+            if (songEl.readyState >= 1) {
+                go();
+            } else {
+                songEl.addEventListener("loadedmetadata", go, { once: true });
+            }
+        }
         const pr = songEl.play();
         if (pr && pr.then) {
             pr.then(function () {
@@ -6077,6 +6117,11 @@
         html += row("Сейчас", menuSong ? esc(menuSong.name) : "нет, играет музыка игры");
         html += '<div class="g-actions"><label class="g-btn g-primary g-file">Выбрать песню<input type="file" id="stSong" accept="audio/*" hidden></label>' +
             (menuSong ? '<button class="g-btn" id="stSongDel">Убрать песню</button>' : "") + "</div>";
+        if (menuSong) {
+            html += '<div class="g-row"><span>Начинать с (мин:сек)</span><span><input class="g-input" id="stSongAt" style="width:5.5em" value="' + fmtTime(settings.songStart || 0) + '"></span></div>';
+            html += '<div class="g-actions"><button class="g-btn" id="stSongHere">Взять текущий момент</button><button class="g-btn" id="stSongTry">Послушать с этого места</button></div>';
+            html += '<p class="g-note">Укажите лучший момент песни, например 1:05. В меню она будет начинаться с него и по кругу возвращаться к нему. Можно включить песню, дождаться нужного места и нажать «Взять текущий момент».</p>';
+        }
         html += '<p class="g-note">Выберите аудиофайл (mp3 и другие) у себя на устройстве. Он хранится только в этом браузере, никуда не отправляется и играет только у вас — в главном меню. В самой игре звучит музыка игры.</p>';
         html += '<div class="g-group">Карта</div>';
         html += '<label class="g-check"><input type="checkbox" id="stContours"' + (settings.contours ? " checked" : "") + "> Линии высот (как на контурной карте)</label>";
@@ -6128,6 +6173,8 @@
                 toast("Файл слишком большой: нужен меньше 40 МБ.");
                 return;
             }
+            settings.songStart = 0;
+            saveSettings();
             saveMenuSong(file, function () {
                 toast("Песня для меню: " + file.name);
                 if (mode === "demo") {
@@ -6136,6 +6183,30 @@
                 showSettings();
             });
         });
+        if ($("stSongAt")) {
+            $("stSongAt").addEventListener("change", function (e) {
+                const t = parseTime(e.target.value);
+                if (t === null) {
+                    e.target.value = fmtTime(settings.songStart || 0);
+                    return;
+                }
+                settings.songStart = t;
+                saveSettings();
+                e.target.value = fmtTime(t);
+            });
+            $("stSongHere").addEventListener("click", function () {
+                if (!songEl.paused || songEl.currentTime > 0) {
+                    settings.songStart = Math.floor(songEl.currentTime);
+                    saveSettings();
+                    $("stSongAt").value = fmtTime(settings.songStart);
+                }
+            });
+            $("stSongTry").addEventListener("click", function () {
+                songWanted = true;
+                songEl.pause();
+                menuSongEnter();
+            });
+        }
         if ($("stSongDel")) {
             $("stSongDel").addEventListener("click", function () {
                 removeMenuSong(showSettings);
