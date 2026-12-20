@@ -2386,9 +2386,14 @@
         ctx.lineJoin = "round";
         ctx.lineCap = "round";
         // Границы областей внутри страны: тонкие
-        if (borderLines.provPath && view.s >= 0.9) {
-            ctx.strokeStyle = "rgba(50,40,30,0.32)";
-            ctx.lineWidth = Math.max(1 * k, 0.35);
+        // Границы всех провинций видны всегда: светлая кайма и тонкая тёмная линия
+        if (borderLines.provPath) {
+            const far = view.s < 0.9;
+            ctx.strokeStyle = "rgba(255,246,222,0.35)";
+            ctx.lineWidth = (far ? 1.8 : 2.4) * k;
+            ctx.stroke(borderLines.provPath);
+            ctx.strokeStyle = far ? "rgba(45,34,22,0.55)" : "rgba(45,34,22,0.7)";
+            ctx.lineWidth = (far ? 0.7 : 1) * k;
             ctx.stroke(borderLines.provPath);
         }
         // Берега
@@ -2404,8 +2409,11 @@
         borderLines.forEach(function (l) {
             if (l.coast || l.a < 0) {
                 if (!l.coast && l.a === -1) {
-                    ctx.strokeStyle = "rgba(60,50,40,0.45)";
-                    ctx.lineWidth = 1 * k;
+                    ctx.strokeStyle = "rgba(255,246,222,0.4)";
+                    ctx.lineWidth = 2.6 * k;
+                    ctx.stroke(l.path);
+                    ctx.strokeStyle = "rgba(45,34,22,0.8)";
+                    ctx.lineWidth = 1.2 * k;
                     ctx.stroke(l.path);
                 }
                 return;
