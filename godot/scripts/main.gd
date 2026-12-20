@@ -30,7 +30,7 @@ var toast_lbl: Label
 var hint_lbl: Label
 
 var mode := "menu"
-var size_key := "medium"
+var size_key := WorldPreset.KEY
 var pick_nation := -1
 var panel := ""
 var panel_arg := -1
@@ -45,10 +45,21 @@ func _ready() -> void:
 	add_child(camera)
 	camera.make_current()
 	_build_ui()
-	_new_world(randi(), "medium")
+	_new_world(randi(), WorldPreset.KEY)
 	_show_menu()
 	if OS.has_environment("STOLETIYA_TEST"):
-		_self_test.call_deferred()
+		_run_test.call_deferred()
+
+
+## Для разработки: самопроверка и снимок экрана (STOLETIYA_SHOT=путь.png)
+func _run_test() -> void:
+	await _self_test()
+	var shot := OS.get_environment("STOLETIYA_SHOT")
+	if shot != "":
+		for _i in 8:
+			await get_tree().process_frame
+		get_viewport().get_texture().get_image().save_png(shot)
+		get_tree().quit()
 
 
 ## Самопроверка для разработки
@@ -56,10 +67,23 @@ func _self_test() -> void:
 	await get_tree().create_timer(0.5).timeout
 	size_key = OS.get_environment("STOLETIYA_TEST")
 	await _create_world()
-	pick_nation = 0
+	if OS.get_environment("STOLETIYA_PANEL") == "pick":
+		pick_nation = int(OS.get_environment("STOLETIYA_ID")) if OS.has_environment("STOLETIYA_ID") else 0
+		map.select(world["nations"][pick_nation]["capital"])
+		_show_pick_panel()
+		map.fit_view()
+		return
+	pick_nation = int(OS.get_environment("STOLETIYA_PLAYER")) if OS.has_environment("STOLETIYA_PLAYER") else 0
 	_begin_play()
-	for i in 24 * 40:
+	var years := int(OS.get_environment("STOLETIYA_YEARS")) if OS.has_environment("STOLETIYA_YEARS") else 0
+	game.sim.update_vis()
+	for i in 24 * (40 + years * 360):
 		game._advance_hour()
+	if years > 0:
+		game.player = int(OS.get_environment("STOLETIYA_PLAYER")) if OS.has_environment("STOLETIYA_PLAYER") else 0
+		print("лет прошло: ", years, ", союзы: ", world.get("blocs", []).map(func(b): return b.name + " " + str(b.members)))
+		for n in world["nations"]:
+			print(n.name, " живa=", n.alive, " правитель ", n.ruler.name, " прошлых ", n.lore.past.size())
 	var cap: int = world["nations"][0]["capital"]
 	var cs: Dictionary = world["subs"][world["provinces"][cap].city]
 	camera.position = Vector2(cs.x, cs.y) * WorldGen.CELL
@@ -83,6 +107,28 @@ func _self_test() -> void:
 		map._redraw()
 		_open_panel("diplomacy")
 		return
+	if what == "map":
+		_select_armies([])
+		_close_side()
+		map.fit_view()
+		return
+	if what == "history":
+		_select_armies([])
+		map.fit_view()
+		_open_panel("history", int(OS.get_environment("STOLETIYA_ID")) if OS.has_environment("STOLETIYA_ID") else 0)
+		return
+	if what == "dip":
+		_select_armies([])
+		map.fit_view()
+		var tid := int(OS.get_environment("STOLETIYA_ID")) if OS.has_environment("STOLETIYA_ID") else 0
+		_open_panel("nation", tid)
+		return
+	if what == "build":
+		_select_armies([])
+		camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
+		map.zoom_at(0.5, get_viewport().get_visible_rect().size / 2)
+		_open_panel("build")
+		return
 	if what == "province":
 		_select_armies([])
 		_on_province_clicked(cap, world["provinces"][cap].subs[1], false)
@@ -105,7 +151,7 @@ func _process(delta: float) -> void:
 func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 	var gen := WorldGen.new()
 	world = gen.generate(seed_value, key)
-	game = Game.new(world, 1000 + (seed_value % 6) * 100)
+	game = Game.new(world, WorldPreset.START_YEAR if key == WorldPreset.KEY else 1000 + (seed_value % 6) * 100)
 	game.sim.init_state()
 	if not save.is_empty():
 		game.sim.apply_save(save)
@@ -405,7 +451,17 @@ func _show_menu() -> void:
 	var has_save := FileAccess.file_exists(SAVE_PATH)
 	if has_save:
 		menu_box.add_child(_btn("Продолжить игру", _load_game, true))
-	menu_box.add_child(UiTheme.group("Новая игра: размер мира"))
+	menu_box.add_child(UiTheme.group("Новая игра"))
+	var wb := Button.new()
+	wb.text = "Мир Столетий\nТри материка, 17 стран со своей историей"
+	wb.custom_minimum_size = Vector2(0, 60)
+	wb.pressed.connect(func():
+		size_key = WorldPreset.KEY
+		_show_menu())
+	if size_key == WorldPreset.KEY:
+		UiTheme.primary(wb)
+	menu_box.add_child(wb)
+	menu_box.add_child(UiTheme.group("Или случайный мир"))
 	var grid := _grid2()
 	menu_box.add_child(grid)
 	for k in WorldGen.SIZE_ORDER:
@@ -489,8 +545,10 @@ func _show_pick_panel() -> void:
 		side_body.add_child(_note("Нажмите на цветную страну на карте. Светлые земли — вольные племена."))
 	else:
 		_nation_head(pick_nation)
+		_ruler_block(pick_nation)
 		_nation_tiles(pick_nation, true)
 		side_body.add_child(_btn("Играть за эту страну", _begin_play, true))
+	map.set_light("dip" if pick_nation >= 0 else "", pick_nation)
 	side_body.add_child(_btn("Случайная страна", func():
 		pick_nation = randi() % world["nations"].size()
 		map.select(world["nations"][pick_nation]["capital"])
@@ -543,6 +601,9 @@ func _open_panel(kind: String, arg := -1, push := false) -> void:
 
 
 func _side_back() -> void:
+	if mode == "pick":
+		_show_pick_panel()
+		return
 	if _history.is_empty():
 		_close_side()
 		return
@@ -580,14 +641,34 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_news()
 		"build":
 			_panel_build()
+		"history":
+			_history_body(panel_arg)
+	_update_light()
 	if keep_scroll:
 		await get_tree().process_frame
 		side_scroll.scroll_vertical = sc
 
 
+## Подсветка карты по открытой панели: дипломатия — выбранная страна, стройки — ваши постройки
+func _update_light() -> void:
+	if not map:
+		return
+	match panel:
+		"diplomacy":
+			map.set_light("dip", game.player)
+		"nation", "history":
+			map.set_light("dip", panel_arg)
+		"build":
+			map.set_light("build", game.player)
+		_:
+			map.set_light("", -1)
+
+
 func _close_side() -> void:
 	side.visible = false
 	panel = ""
+	if map:
+		map.set_light("", -1)
 	_history.clear()
 	if map:
 		map.select(-1)
@@ -653,8 +734,108 @@ func _ruler_block(id: int) -> void:
 	var r: Dictionary = n.ruler
 	var age: int = game.year - int(r.born)
 	var c := _card("")
-	c.add_child(UiTheme.label("%s %s" % [Sim.RULER_TITLE[n.gov], r.name], 15))
-	c.add_child(_note("%d %s, правит с %d года" % [age, Sim.plural(age, "год", "года", "лет"), int(r.since)]))
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	c.add_child(h)
+	h.add_child(PortraitRect.new().setup(r, n, age, Vector2(64, 77)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 2)
+	h.add_child(v)
+	var nm := UiTheme.label("%s %s" % [Sim.ruler_title(n), r.name], 15)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(nm)
+	v.add_child(_note("%d %s, правит с %d года" % [age, Sim.plural(age, "год", "года", "лет"), int(r.since)]))
+	var bn := game.sim.bloc_name(id)
+	if bn != "":
+		v.add_child(_note("Союз «%s»" % bn, Color("#9cc3ff")))
+	var hb := _btn("Читать историю страны", func(): _show_history(id))
+	c.add_child(hb)
+
+
+## История страны: прежние правители, их дела, летопись
+func _show_history(id: int) -> void:
+	if mode == "play":
+		_open_panel("history", id, true)
+	else:
+		side_back.visible = true
+		_history_body(id)
+
+
+func _history_body(id: int) -> void:
+	var n: Dictionary = world["nations"][id]
+	side_title.text = "История: " + n.base
+	_clear(side_body)
+	var lore: Dictionary = n.get("lore", {})
+	var hh := HBoxContainer.new()
+	hh.add_theme_constant_override("separation", 12)
+	hh.add_child(FlagRect.new().setup(world, id, Vector2(54, 36)))
+	var t := UiTheme.label(n.name, 17)
+	t.autowrap_mode = TextServer.AUTOWRAP_WORD
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hh.add_child(t)
+	side_body.add_child(hh)
+	if lore.has("founded"):
+		var age_n: int = game.year - int(lore.founded)
+		side_body.add_child(_note("Основана в %d году, %d %s назад." % [int(lore.founded), age_n, Sim.plural(age_n, "год", "года", "лет")], Color("#ffd84a")))
+	if lore.get("desc", "") != "":
+		var d := _note(lore.desc, UiTheme.TEXT)
+		side_body.add_child(d)
+	# Нынешний правитель и его дела
+	var r: Dictionary = n.ruler
+	var age: int = game.year - int(r.born)
+	var c := _card("Сейчас правит")
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	c.add_child(h)
+	h.add_child(PortraitRect.new().setup(r, n, age, Vector2(84, 101)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(v)
+	var nm := UiTheme.label("%s %s" % [Sim.ruler_title(n), r.name], 16)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(nm)
+	v.add_child(_note("С %d года, %d %s" % [int(r.since), age, Sim.plural(age, "год", "года", "лет")]))
+	var dt := _note(game.sim.deeds_text(r), UiTheme.TEXT)
+	v.add_child(dt)
+	# Прежние правители, начиная с последних
+	var past: Array = lore.get("past", [])
+	if past.size() > 0:
+		side_body.add_child(UiTheme.group("Правители прошлого"))
+		for i in range(past.size() - 1, -1, -1):
+			var pr: Dictionary = past[i]
+			var row := _card("")
+			var rh := HBoxContainer.new()
+			rh.add_theme_constant_override("separation", 10)
+			row.add_child(rh)
+			var page: int = int(pr.to) - int(pr.from) + 30
+			rh.add_child(PortraitRect.new().setup(pr, n, page, Vector2(48, 58)))
+			var rv := VBoxContainer.new()
+			rv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			rv.add_theme_constant_override("separation", 1)
+			rh.add_child(rv)
+			var ttl: String = pr.get("title", Sim.ruler_title(n, pr))
+			var pn := UiTheme.label("%s %s" % [ttl, pr.name], 14)
+			pn.autowrap_mode = TextServer.AUTOWRAP_WORD
+			rv.add_child(pn)
+			rv.add_child(UiTheme.label("%d–%d" % [int(pr.from), int(pr.to)], 12, Color("#ffd84a")))
+			rv.add_child(_note(pr.text, UiTheme.TEXT))
+	# Летопись этой страны в игре
+	var notes: Array = []
+	for l in world.get("log", []):
+		if l.about.has(id) or l.about.has(float(id)):
+			notes.append(l)
+	if notes.size() > 0:
+		side_body.add_child(UiTheme.group("Летопись"))
+		var shown := 0
+		for l in notes:
+			side_body.add_child(UiTheme.label("%s %d" % [Game.MONTHS[int(l.month)], int(l.year)], 11, UiTheme.MUTED))
+			side_body.add_child(_note(l.text, UiTheme.TEXT))
+			shown += 1
+			if shown >= 14:
+				break
+	if mode != "play":
+		side_body.add_child(_btn("← К выбору страны", _show_pick_panel))
 
 
 func _nation_tiles(id: int, simple := false) -> void:
@@ -1188,6 +1369,23 @@ func _panel_diplomacy() -> void:
 		elif game.sim.are_neighbors(me, n.id):
 			gi = 2
 		groups[gi][1].append(n)
+	# Союзы мира с названиями
+	var blocs: Array = world.get("blocs", [])
+	if blocs.size() > 0:
+		side_body.add_child(UiTheme.group("Союзы мира"))
+		for b in blocs:
+			var bh := HBoxContainer.new()
+			bh.add_theme_constant_override("separation", 4)
+			var mine: bool = b.members.has(me)
+			var bl := UiTheme.label("«%s»" % b.name, 14, Color("#ffd84a") if mine else Color("#9cc3ff"))
+			bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			bh.add_child(bl)
+			for m in b.members:
+				var fr := FlagRect.new().setup(world, int(m), Vector2(21, 14))
+				fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				fr.tooltip_text = world["nations"][int(m)]["name"]
+				bh.add_child(fr)
+			side_body.add_child(bh)
 	for g in groups:
 		if g[1].is_empty():
 			continue
@@ -1250,6 +1448,9 @@ func _panel_nation(id: int) -> void:
 	var c := _card("Связи")
 	var al: Array = sim.allies_of(id).map(func(m): return m.base)
 	var en: Array = sim.enemies_of(id).map(func(m): return m.base)
+	var bn := sim.bloc_name(id)
+	if bn != "":
+		c.add_child(UiTheme.row("Союз", "«%s»" % bn))
 	c.add_child(UiTheme.row("Союзники", ", ".join(al) if al.size() > 0 else "нет"))
 	c.add_child(UiTheme.row("Воюет с", ", ".join(en) if en.size() > 0 else "ни с кем"))
 	c.add_child(UiTheme.row("Ваше войско", "%d тыс." % sim.strength(me)))
@@ -1277,8 +1478,9 @@ func _panel_nation(id: int) -> void:
 			_after_action(), false, world["nations"][me].gold < price))
 		return
 	var tab: String = nation_tab.get(id, "rel")
-	var tabs := HBoxContainer.new()
-	tabs.add_theme_constant_override("separation", 2)
+	var tabs := HFlowContainer.new()
+	tabs.add_theme_constant_override("h_separation", 2)
+	tabs.add_theme_constant_override("v_separation", 2)
 	side_body.add_child(tabs)
 	for t in [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["spy", "Шпионы"], ["war", "Война"]]:
 		var b := Button.new()

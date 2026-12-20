@@ -39,12 +39,16 @@ const RESOURCES := {
 	"furs": {"name": "Меха", "mine": "Охотничьи угодья", "kind": "luxury", "income": 40, "cost": 70, "note": "доход, народ доволен"},
 	"fish": {"name": "Рыба", "mine": "Рыбацкая деревня", "kind": "food", "income": 20, "cost": 40, "note": "народ растёт быстрее"},
 }
-const RULER_TITLE := {"monarchy": "Монарх", "republic": "Консул", "tribes": "Вождь", "theocracy": "Первосвященник"}
 const PERSON_A := ["Ар", "Бо", "Ве", "Да", "Ел", "За", "Ил", "Ка", "Ле", "Ми", "Но", "Ор", "Ра", "Се", "Та",
 	"Ул", "Фе", "Эр", "Яр", "Ви", "Го", "Лу", "Ти", "Мо"]
 const PERSON_B := ["вин", "дар", "мир", "слав", "рон", "лен", "тан", "гор", "мар", "вет", "рис", "дем",
 	"сан", "нор", "вид", "лан", "рет", "мон"]
-const TERRAIN_DEF := {"plains": 0.0, "forest": 0.15, "hills": 0.3, "mountains": 0.6}
+const TERRAIN_DEF := {"plains": 0.0, "forest": 0.15, "hills": 0.3, "mountains": 0.6, "desert": 0.05,
+	"steppe": 0.0, "tundra": 0.1, "taiga": 0.15, "jungle": 0.25}
+## Скорость походов по местности: степь быстрая, пески, джунгли и горы медленные
+const TERRAIN_SPEED := {"mountains": 1.5, "hills": 1.2, "forest": 1.2, "taiga": 1.25, "tundra": 1.2,
+	"desert": 1.4, "jungle": 1.45, "steppe": 0.8}
+const PERSON_F := ["ина", "ея", "ана", "ира", "ета", "ава", "мила", "слава", "ора", "ния"]
 
 var w: Dictionary
 var game
@@ -77,7 +81,18 @@ func init_state() -> void:
 		n.weary = 0.0
 		n.aggr = randf_range(0.2, 0.9)
 		n.caution = randf_range(0.2, 0.9)
-		n.ruler = make_ruler(n, 20, 50)
+		if n.has("start_ruler"):
+			var sr: Dictionary = n.start_ruler
+			var since: int = game.year - randi_range(1, mini(12, int(sr.age) - 16))
+			var lp: Array = n.get("lore", {}).get("past", [])
+			if lp.size() > 0 and int(lp[lp.size() - 1].to) <= game.year:
+				since = int(lp[lp.size() - 1].to)
+			n.ruler = {"name": sr.name, "female": sr.female, "born": game.year - int(sr.age),
+				"since": since, "deeds": _no_deeds()}
+		else:
+			n.ruler = make_ruler(n, 20, 50)
+		if not n.has("lore"):
+			n.lore = _make_lore(n)
 		n.agents = 1
 	# Соседи настороженнее
 	for a in w["nations"]:
@@ -89,11 +104,150 @@ func init_state() -> void:
 				if a.gov == b.gov:
 					r += 10
 				w["rel"][key(a.id, b.id)] = r
+	# Союзы в начале игры («Мира Столетий»)
+	w["blocs"] = []
+	for b in w.get("start_blocs", []):
+		var mem: Array = b.members.duplicate()
+		w["blocs"].append({"name": b.name, "members": mem, "since": b.since})
+		for i in mem.size():
+			for j in range(i + 1, mem.size()):
+				w["allies"][key(mem[i], mem[j])] = true
+				w["rel"][key(mem[i], mem[j])] = maxi(rel(mem[i], mem[j]), 60)
+
+
+## Имена правителей по народам: [мужские, женские]
+const NAMES := {
+	"west": [["Альберт", "Генрих", "Ричард", "Эдмунд", "Людвиг", "Филипп", "Карл", "Роберт", "Марко", "Паоло", "Лоренцо", "Джулиано", "Клемент", "Бенедикт"], ["Изабелла", "Матильда", "Элеонора", "Бланка", "Элена", "Беатриче", "Агнесса"]],
+	"tsar": [["Ярослав", "Святослав", "Мстислав", "Всеволод", "Изяслав", "Борис", "Глеб", "Владимир", "Ярополк", "Ростислав", "Афанасий", "Пимен"], ["Ольга", "Анна", "Ярослава", "Евпраксия", "Мария", "Марфа"]],
+	"north": [["Олаф", "Харальд", "Эйрик", "Свен", "Кнут", "Бьёрн", "Рагнвальд", "Торгрим"], ["Сигрид", "Астрид", "Ингрид", "Тора", "Гуннхильд"]],
+	"highland": [["Дункан", "Малкольм", "Кеннет", "Бран", "Эван", "Дунхал", "Фергус"], ["Морна", "Эйлин", "Шона", "Мойра"]],
+	"steppe": [["Тэмур", "Есун", "Бату", "Хулагу", "Кайду", "Мунке", "Иргэн", "Тогрул"], ["Алтынай", "Хутулун", "Боракчин", "Сорхахтани"]],
+	"sultan": [["Мансур", "Харун", "Ибрагим", "Юсуф", "Салим", "Мурад", "Карим", "Хасан", "Тарик"], ["Зейнаб", "Лейла", "Фатима", "Айше", "Сафия"]],
+	"priest_south": [["Менхет", "Анхор", "Хафра", "Сенеб", "Пахери", "Иунит"], ["Нефер-Ка", "Хатшет", "Мерит", "Тия"]],
+	"ashur": [["Саргон", "Ашур-Дан", "Набу", "Тиглат", "Хаммур", "Шамаш"], ["Нефрет", "Шамира", "Иштар", "Нинсун"]],
+	"jungle": [["Ойо", "Кваме", "Нгози", "Обинна", "Эзе", "Аде", "Одуйя"], ["Амара", "Нката", "Адаэзе", "Чиома"]],
+}
+const ORD_M := ["", " Второй", " Третий", " Четвёртый", " Пятый", " Шестой", " Седьмой"]
+const ORD_F := ["", " Вторая", " Третья", " Четвёртая", " Пятая", " Шестая", " Седьмая"]
 
 
 func make_ruler(n: Dictionary, age_min: int, age_max: int) -> Dictionary:
-	var base: String = PERSON_A[randi() % PERSON_A.size()] + PERSON_B[randi() % PERSON_B.size()]
-	return {"name": base, "born": game.year - randi_range(age_min, age_max), "since": game.year}
+	var female := randf() < 0.25
+	var base: String
+	var pool: Array = NAMES.get(n.get("culture", ""), [])
+	if pool.size() > 0:
+		var list: Array = pool[1 if female else 0]
+		base = list[randi() % list.size()]
+		# Сколько раз это имя уже было у правителей страны: «Второй», «Третий»
+		var used := 0
+		var all: Array = n.get("lore", {}).get("past", []).duplicate()
+		if n.has("ruler"):
+			all.append(n.ruler)
+		for pr in all:
+			var nm: String = pr.name
+			if nm == base or nm.begins_with(base + " "):
+				used += 1
+		var ords: Array = ORD_F if female else ORD_M
+		base += ords[mini(used, ords.size() - 1)]
+	else:
+		base = PERSON_A[randi() % PERSON_A.size()] + (PERSON_F[randi() % PERSON_F.size()] if female else PERSON_B[randi() % PERSON_B.size()])
+	return {"name": base, "female": female, "born": game.year - randi_range(age_min, age_max), "since": game.year, "deeds": _no_deeds()}
+
+
+func _no_deeds() -> Dictionary:
+	return {"conq": [], "wars": [], "built": 0, "peace": 0, "allies": []}
+
+
+## Титул правителя: зависит от строя, названия страны и того, мужчина это или женщина
+static func ruler_title(n: Dictionary, r: Dictionary = {}) -> String:
+	if r.is_empty():
+		r = n.get("ruler", {})
+	var f: bool = r.get("female", false)
+	var nm: String = n.get("name", "")
+	match n.gov:
+		"monarchy":
+			if nm.begins_with("Княжество"):
+				return "Княгиня" if f else "Князь"
+			if nm.begins_with("Ярлство"):
+				return "Ярл"
+			if nm.begins_with("Султанат"):
+				return "Султанша" if f else "Султан"
+			if nm.contains("царство") or nm.begins_with("Царство"):
+				return "Царица" if f else "Царь"
+			return "Королева" if f else "Король"
+		"republic":
+			return "Консул"
+		"tribes":
+			if nm.begins_with("Орда"):
+				return "Ханша" if f else "Хан"
+			return "Вождь"
+		"theocracy":
+			return "Верховная жрица" if f else "Первосвященник"
+	return "Правитель"
+
+
+## История для стран случайного мира: год основания и пара прежних правителей
+func _make_lore(n: Dictionary) -> Dictionary:
+	var founded: int = game.year - randi_range(90, 420)
+	var descs := {
+		"monarchy": "Старое королевство. Его короли передают трон по наследству и держат знать в узде.",
+		"republic": "Вольная земля купцов. Ею правит совет богатых родов, а консула выбирают на несколько лет.",
+		"tribes": "Союз племён и родов. Вождя выбирают на совете, а воины ценят силу больше золота.",
+		"theocracy": "Земля храмов. Правит первосвященник, а законы пишут жрецы.",
+	}
+	var deeds := ["Основал страну и первую столицу.", "Отбил набег соседей.", "Построил дороги и мосты.",
+		"Взял соседние долины.", "Пережил голодные годы и смуту.", "Заключил первые торговые договоры."]
+	var past: Array = []
+	var y := founded
+	for i in 3:
+		var len := randi_range(14, 38)
+		var female := randf() < 0.25
+		var nm: String = PERSON_A[randi() % PERSON_A.size()] + (PERSON_F[randi() % PERSON_F.size()] if female else PERSON_B[randi() % PERSON_B.size()])
+		past.append({"name": nm, "female": female, "from": y, "to": y + len, "text": deeds[0] if i == 0 else deeds[randi_range(1, deeds.size() - 1)]})
+		y += len + randi_range(10, 60)
+		if y > game.year - 20:
+			break
+	return {"founded": founded, "desc": descs.get(n.gov, ""), "past": past}
+
+
+## Что сделал правитель за своё правление, одной строкой
+func deeds_text(r: Dictionary) -> String:
+	var d: Dictionary = r.get("deeds", {})
+	var parts: Array = []
+	var conq: Array = d.get("conq", [])
+	if conq.size() > 0:
+		var shown := conq.slice(0, 5)
+		parts.append("Взял области: " + ", ".join(shown) + (" и ещё %d" % (conq.size() - 5) if conq.size() > 5 else "") + ".")
+	var wars: Array = d.get("wars", [])
+	if wars.size() > 0:
+		parts.append("Воевал с: " + ", ".join(wars) + ".")
+	var al: Array = d.get("allies", [])
+	if al.size() > 0:
+		parts.append("Вступил в союзы: " + ", ".join(al) + ".")
+	if int(d.get("built", 0)) > 0:
+		parts.append("Построек: %d." % int(d.built))
+	if int(d.get("peace", 0)) > 0:
+		parts.append("Заключил мир %d %s." % [int(d.peace), plural(int(d.peace), "раз", "раза", "раз")])
+	if parts.is_empty():
+		return "Правил тихо, без войн и больших строек."
+	return " ".join(parts)
+
+
+func _deed(id: int, kind: String, value) -> void:
+	if id < 0 or not nation(id).has("ruler"):
+		return
+	var d: Dictionary = nation(id).ruler.get("deeds", {})
+	if d.is_empty():
+		d = _no_deeds()
+		nation(id).ruler.deeds = d
+	match kind:
+		"built", "peace":
+			d[kind] = int(d.get(kind, 0)) + 1
+		_:
+			var arr: Array = d.get(kind, [])
+			if not arr.has(value):
+				arr.append(value)
+			d[kind] = arr
 
 
 static func plural(n: int, one: String, few: String, many: String) -> String:
@@ -507,6 +661,7 @@ func start_build(id: int, pid: int, kind: String) -> Dictionary:
 
 
 func _finish_build(p: Dictionary) -> void:
+	_deed(p.owner, "built", 0)
 	var t: String = p.build.t
 	p.build = null
 	if t == "dev":
@@ -612,11 +767,7 @@ func _sub_dist(a: int, b: int) -> float:
 func edge_hours(a: int, b: int) -> float:
 	var hours := maxf(1.0, _sub_dist(a, b) * 0.22)
 	var t: String = w["provinces"][w["subs"][b].region].terrain
-	if t == "mountains":
-		hours *= 1.5
-	elif t == "hills" or t == "forest":
-		hours *= 1.2
-	return hours
+	return hours * float(TERRAIN_SPEED.get(t, 1.0))
 
 
 ## Кратчайший путь по поселениям (Дейкстра). Пустой массив — пути нет
@@ -791,6 +942,7 @@ func _assault(a: Dictionary, p: Dictionary) -> void:
 func capture(pid: int, new_owner: int) -> void:
 	var p: Dictionary = w["provinces"][pid]
 	var old: int = p.owner
+	_deed(new_owner, "conq", p.name)
 	p.owner = new_owner
 	p.army = 0
 	p.build = null
@@ -818,6 +970,10 @@ func capture(pid: int, new_owner: int) -> void:
 
 func _on_fall(id: int, by: int) -> void:
 	add_log("%s пала. Её земли взяла %s." % [nation(id).name, nation(by).name], "war", [id, by])
+	var bi := bloc_of(id)
+	if bi >= 0:
+		w["blocs"][bi].members.erase(id)
+		_bloc_check(bi)
 	for k in w["wars"].keys():
 		var pr: PackedStringArray = k.split("|")
 		if int(pr[0]) == id or int(pr[1]) == id:
@@ -877,12 +1033,17 @@ func declare_war(a: int, b: int) -> Dictionary:
 		return c
 	_start_war(a, b)
 	add_rel(a, b, -40)
-	add_log("Новая война: %s напала. Противник: %s." % [nation(a).name, nation(b).name], "war", [a, b])
+	_deed(a, "wars", nation(b).base)
+	_deed(b, "wars", nation(a).base)
+	add_log("Новая война: нападает %s%s. Противник: %s%s." % [nation(a).name, _bloc_tag(a), nation(b).name, _bloc_tag(b)], "war", [a, b])
 	# Союзники защитника вступают
 	for al in allies_of(b):
 		if al.id != a and not at_war(al.id, a) and not allied(al.id, a):
 			_start_war(al.id, a)
-			add_log("%s вступает в войну как союзник. Защищает: %s." % [al.name, nation(b).name], "war", [al.id, a])
+			_deed(al.id, "wars", nation(a).base)
+			var bi := bloc_of(al.id)
+			var why := "по союзу «%s»" % w["blocs"][bi].name if bi >= 0 and bi == bloc_of(b) else "как союзник"
+			add_log("%s вступает в войну %s. Защищает: %s." % [al.name, why, nation(b).name], "war", [al.id, a])
 	# Другие страны недовольны агрессором
 	for n in w["nations"]:
 		if n.alive and n.id != a and n.id != b:
@@ -897,6 +1058,8 @@ func _start_war(a: int, b: int) -> void:
 
 func make_peace(a: int, b: int) -> void:
 	w["wars"].erase(key(a, b))
+	_deed(a, "peace", 0)
+	_deed(b, "peace", 0)
 	w["truces"][key(a, b)] = int(w["turn"]) + TRUCE_MONTHS
 	for sb in w["subs"]:
 		if sb.occ >= 0:
@@ -931,8 +1094,8 @@ func ai_answer(kind: String, b: int, a: int) -> Dictionary:
 				return {"yes": false, "why": "Война только началась."}
 			return {"yes": randf() < 0.4 + B.caution * 0.3, "why": "Они подумали над миром."}
 		"alliance":
-			if allies_of(b).size() >= 3:
-				return {"yes": false, "why": "У них уже три союзника."}
+			if allies_of(b).size() >= 5:
+				return {"yes": false, "why": "У них уже пять союзников."}
 			if r >= 45:
 				return {"yes": true, "why": "Они доверяют вам."}
 			return {"yes": false, "why": "Отношения пока недостаточно тёплые (нужно от +45)."}
@@ -971,7 +1134,7 @@ func _accept(kind: String, a: int, b: int) -> void:
 		"alliance":
 			w["allies"][key(a, b)] = true
 			add_rel(a, b, 15)
-			add_log("%s и %s заключили союз." % [nation(a).name, nation(b).name], "dip", [a, b])
+			_bloc_join(a, b)
 		"nap":
 			w["naps"][key(a, b)] = int(w["turn"]) + NAP_MONTHS
 			add_rel(a, b, 5)
@@ -1015,7 +1178,106 @@ func gift(a: int, b: int) -> Dictionary:
 func break_alliance(a: int, b: int) -> void:
 	w["allies"].erase(key(a, b))
 	add_rel(a, b, -30)
-	add_log("%s разрывает союз. Бывший союзник: %s." % [nation(a).name, nation(b).name], "dip", [a, b])
+	var bi := bloc_of(a)
+	if bi >= 0 and bi == bloc_of(b):
+		# Разрыв с членом союза — выход из всего союза
+		var bl: Dictionary = w["blocs"][bi]
+		for m in bl.members:
+			if int(m) != a:
+				w["allies"].erase(key(a, int(m)))
+		bl.members.erase(a)
+		add_log("%s выходит из союза «%s» и разрывает союз с: %s." % [nation(a).name, bl.name, nation(b).name], "dip", [a, b])
+		_bloc_check(bi)
+	else:
+		add_log("%s разрывает союз. Бывший союзник: %s." % [nation(a).name, nation(b).name], "dip", [a, b])
+
+
+# ---------- Союзы с названиями ----------
+const BLOC_EMBLEMS := ["Пакт Белой Розы", "Лига Трёх Корон", "Союз Золотого Колоса", "Братство Серебряной Луны",
+	"Пакт Железной Чаши", "Союз Синего Сокола", "Лига Красного Льва", "Пакт Морской Звезды",
+	"Союз Солнечного Щита", "Братство Чёрной Ладьи", "Лига Старого Дуба", "Пакт Зелёного Знамени"]
+const BLOC_SIDES := {"Северн": "север", "Южн": "юг", "Западн": "запад", "Восточн": "восток", "Срединн": "центр"}
+
+
+func bloc_of(id: int) -> int:
+	var blocs: Array = w.get("blocs", [])
+	for i in blocs.size():
+		if blocs[i].members.has(id):
+			return i
+	return -1
+
+
+func bloc_name(id: int) -> String:
+	var bi := bloc_of(id)
+	return w["blocs"][bi].name if bi >= 0 else ""
+
+
+func _bloc_tag(id: int) -> String:
+	var bn := bloc_name(id)
+	return " («%s»)" % bn if bn != "" else ""
+
+
+func _new_bloc_name(members: Array) -> String:
+	var used := {}
+	for b in w["blocs"]:
+		used[b.name] = true
+	var sx := 0.0
+	var sy := 0.0
+	for m in members:
+		var c: Dictionary = w["provinces"][nation(m).capital]
+		sx += c.x
+		sy += c.y
+	var fx: float = sx / members.size() / float(w["W"])
+	var fy: float = sy / members.size() / float(w["H"])
+	var stem := "Срединн"
+	if absf(fx - 0.5) > absf(fy - 0.5):
+		stem = "Западн" if fx < 0.5 else "Восточн"
+	elif absf(fy - 0.5) > 0.12:
+		stem = "Северн" if fy < 0.5 else "Южн"
+	var options: Array = [stem + "ая лига", stem + "ый союз", stem + "ое братство", stem + "ая стража"]
+	options.shuffle()
+	var emb: Array = BLOC_EMBLEMS.duplicate()
+	emb.shuffle()
+	var pool: Array = options + emb if randf() < 0.5 else emb + options
+	for nm in pool:
+		if not used.has(nm):
+			return nm
+	return "Союз %d" % (w["blocs"].size() + 1)
+
+
+func _bloc_join(a: int, b: int) -> void:
+	var ba := bloc_of(a)
+	var bb := bloc_of(b)
+	if ba < 0 and bb < 0:
+		var nm := _new_bloc_name([a, b])
+		w["blocs"].append({"name": nm, "members": [a, b], "since": game.year})
+		_deed(a, "allies", nm)
+		_deed(b, "allies", nm)
+		add_log("%s и %s заключили союз и назвали его «%s»." % [nation(a).name, nation(b).name, nm], "dip", [a, b])
+		return
+	if ba >= 0 and bb >= 0:
+		add_log("%s («%s») и %s («%s») заключили союз." % [nation(a).name, w["blocs"][ba].name, nation(b).name, w["blocs"][bb].name], "dip", [a, b])
+		return
+	var bi := ba if ba >= 0 else bb
+	var newcomer := b if ba >= 0 else a
+	var bl: Dictionary = w["blocs"][bi]
+	# Вступающий не должен воевать с членами союза; иначе только союз двоих
+	for m in bl.members:
+		if at_war(newcomer, int(m)) or bl.members.size() >= 6:
+			add_log("%s и %s заключили союз." % [nation(a).name, nation(b).name], "dip", [a, b])
+			return
+	for m in bl.members:
+		w["allies"][key(newcomer, int(m))] = true
+	bl.members.append(newcomer)
+	_deed(newcomer, "allies", bl.name)
+	add_log("%s вступает в союз «%s». Теперь в нём: %s." % [nation(newcomer).name, bl.name, ", ".join(bl.members.map(func(m): return nation(int(m)).base))], "dip", [newcomer])
+
+
+func _bloc_check(bi: int) -> void:
+	var bl: Dictionary = w["blocs"][bi]
+	if bl.members.size() < 2:
+		add_log("Союз «%s» распался." % bl.name, "dip", bl.members.duplicate())
+		w["blocs"].remove_at(bi)
 
 
 func end_trade(a: int, b: int) -> void:
@@ -1090,10 +1352,14 @@ func _year() -> void:
 		var chance := 0.006 if age < 45 else (age - 40) * 0.007
 		if randf() < chance:
 			var old: Dictionary = n.ruler
+			n.lore.past.append({"name": old.name, "female": old.get("female", false), "from": int(old.since), "to": game.year,
+				"text": deeds_text(old), "title": ruler_title(n, old)})
 			n.ruler = make_ruler(n, 16, 40)
 			var how: String = ["скончался в преклонных годах", "умер во сне"].pick_random() if age >= 60 else \
 				["упал с коня на охоте и разбился", "отравлен на пиру", "утонул при переправе через реку", "погиб от руки заговорщиков", "сгорел от лихорадки за три дня"].pick_random()
-			add_log("%s: %s %s %s в %d %s. Теперь правит %s." % [n.name, RULER_TITLE[n.gov].to_lower(), old.name, how, age, plural(age, "год", "года", "лет"), n.ruler.name], "ruler", [n.id])
+			if old.get("female", false):
+				how = how.replace("скончался", "скончалась").replace("умер", "умерла").replace("упал", "упала").replace("разбился", "разбилась").replace("отравлен", "отравлена").replace("утонул", "утонула").replace("погиб", "погибла").replace("сгорел", "сгорела")
+			add_log("%s: %s %s %s в %d %s. Теперь правит %s %s." % [n.name, ruler_title(n, old).to_lower(), old.name, how, age, plural(age, "год", "года", "лет"), ruler_title(n).to_lower(), n.ruler.name], "ruler", [n.id])
 			n.stability = maxf(0, n.stability - 5)
 	# Отношения со временем
 	for a in w["nations"]:
@@ -1427,6 +1693,7 @@ func to_save() -> Dictionary:
 		"rel": w["rel"], "wars": w["wars"], "allies": w["allies"], "naps": w["naps"], "truces": w["truces"],
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
 		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
+		"blocs": w.get("blocs", []),
 	}
 
 
@@ -1480,3 +1747,10 @@ func apply_save(s: Dictionary) -> void:
 			w["explored"] = exp
 			w["known"] = known
 	w["spy_ops"] = s.get("spy_ops", [])
+	var blocs: Array = []
+	for b in s.get("blocs", []):
+		var mem: Array = []
+		for m in b.members:
+			mem.append(int(m))
+		blocs.append({"name": b.name, "members": mem, "since": int(b.since)})
+	w["blocs"] = blocs

@@ -111,6 +111,9 @@ func _build_texture() -> void:
 	var tint := FastNoiseLite.new()
 	tint.seed = int(world["seed"]) + 3
 	tint.frequency = 0.05
+	var has_biome := world.has("biome")
+	var biome: PackedByteArray = world.get("biome", PackedByteArray())
+	var relief: PackedFloat32Array = world.get("relief", PackedFloat32Array())
 	_base = PackedColorArray()
 	_base.resize(N)
 	var data := PackedByteArray()
@@ -120,6 +123,20 @@ func _build_texture() -> void:
 		var c: Color
 		if p < 0:
 			c = SEA_SHALLOW.lerp(SEA_DEEP, clampf(dist[i] / 14.0, 0.0, 1.0))
+			# Линии воды вдоль берегов, как на старых картах
+			if has_biome and (dist[i] == 2 or dist[i] == 5):
+				c = c.lightened(0.07 if dist[i] == 2 else 0.04)
+		elif has_biome:
+			c = WorldGen.TERRAIN[WorldPresetGen.ORDER[biome[i]]]["color"]
+			c = c.darkened(tint.get_noise_2d(i % W, i / W) * 0.07)
+			# Тень рельефа: свет с северо-запада, снег на вершинах
+			var x0: int = i % W
+			var h0: float = relief[i]
+			var hn: float = relief[i - W - 1] if x0 > 0 and i >= W + 1 else h0
+			var slope := (h0 - hn) * 9.0
+			c = c.lightened(clampf(slope, 0.0, 0.35)) if slope > 0 else c.darkened(clampf(-slope, 0.0, 0.4))
+			if h0 > 0.78:
+				c = c.lerp(Color("#f4f1ea"), clampf((h0 - 0.78) * 4.0, 0.0, 0.8))
 		else:
 			var pr: Dictionary = P[p]
 			c = WorldGen.TERRAIN[pr.terrain]["color"]
@@ -140,10 +157,11 @@ var _base := PackedColorArray()
 func _cell_color(i: int, p: int) -> Color:
 	var c: Color = _base[i]
 	var o := _owner_of(p)
+	var relief_map := world.has("biome")
 	if o >= 0:
-		c = c.lerp(world["nations"][o]["color"], 0.62)
+		c = c.lerp(world["nations"][o]["color"], 0.46 if relief_map else 0.62)
 	elif o == -1:
-		c = c.lerp(FREE_TINT, 0.35)
+		c = c.lerp(FREE_TINT, 0.18 if relief_map else 0.35)
 	var so: PackedInt32Array = world["sub_of"]
 	var sb: int = so[i]
 	if sb >= 0 and _vis(p):
@@ -224,6 +242,8 @@ func _process(_delta: float) -> void:
 		_borders_at = Time.get_ticks_msec() / 1000.0
 		_build_borders()
 		_build_labels()
+		if light_mode != "":
+			_build_light()
 	if game and not game.paused:
 		_redraw()
 
@@ -498,6 +518,8 @@ func _draw() -> void:
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, map_size()), false)
 	if _fog_tex:
 		draw_texture_rect(_fog_tex, Rect2(Vector2.ZERO, map_size()), false)
+	if _light_tex and light_mode != "":
+		draw_texture_rect(_light_tex, Rect2(Vector2.ZERO, map_size()), false)
 
 
 func _zoom() -> float:
@@ -546,10 +568,13 @@ func _draw_top(ci: CanvasItem) -> void:
 	for l in _sel_l:
 		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
 		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
+	var view := _view_rect()
+	_draw_peaks(ci, view, z)
+	if light_mode != "":
+		_draw_light(ci, view, z, k)
 	_tokens.clear()
 	var P: Array = world["provinces"]
 	var S: Array = world["subs"]
-	var view := _view_rect()
 	# Ресурсы областей: значок в кружке
 	if z >= 1.15:
 		for p in P:
@@ -645,8 +670,10 @@ func _draw_top(ci: CanvasItem) -> void:
 			continue
 		var n: Dictionary = world["nations"][a.owner]
 		var picked: bool = sel_armies.has(a.id)
+		var fsc := clampf(z / 2.2, 1.0, 1.7)
+		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
+		_draw_pawn(ci, n.color, picked, _troop_kind(a))
 		ci.draw_set_transform(pos, 0, Vector2(k, k))
-		_draw_pawn(ci, n.color, picked)
 		var txt := "%dк" % a.units
 		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var rect := Rect2(Vector2(-tw / 2 - 5, 8), Vector2(tw + 10, 16))
@@ -662,6 +689,7 @@ func _draw_top(ci: CanvasItem) -> void:
 		var r0 := Rect2(_screen_to_world(_box_from), Vector2.ZERO).expand(_screen_to_world(_box_to))
 		ci.draw_rect(r0, Color(1, 0.85, 0.3, 0.12))
 		ci.draw_rect(r0, Color(1, 0.85, 0.3, 0.9), false, 1.2 * k)
+	_draw_geo(ci, view, z, k)
 	# Названия стран с флагами
 	for l in _labels:
 		var n: Dictionary = world["nations"][l.id]
@@ -925,15 +953,88 @@ func _dashed(ci: CanvasItem, pts: PackedVector2Array, col: Color, width: float, 
 		ci.draw_dashed_line(pts[i], pts[i + 1], col, width, dash, true)
 
 
-## Фигурка войска как шахматная пешка
-func _draw_pawn(ci: CanvasItem, col: Color, picked: bool) -> void:
-	var dark := col.darkened(0.45)
+## Объёмная фигурка войска, как в браузерной версии: шахматная пешка с оружием рода войск
+## (мечник, копейщик, лучник, арбалетчик) или шахматный конь для конницы
+func _troop_kind(a: Dictionary) -> String:
+	var n: Dictionary = world["nations"][a.owner]
+	var kinds := ["sword", "spear", "bow", "xbow", "horse"]
+	if n.get("culture", "") == "steppe":
+		kinds = ["horse", "horse", "bow", "horse", "spear"]
+	elif n.gov == "tribes":
+		kinds = ["spear", "bow", "sword", "horse", "spear"]
+	return kinds[(int(a.id) * 7 + int(a.owner)) % kinds.size()]
+
+
+func _shade(c: Color, f: float) -> Color:
+	return Color(clampf(c.r * f, 0, 1), clampf(c.g * f, 0, 1), clampf(c.b * f, 0, 1), c.a)
+
+
+func _ell(c: Vector2, rx: float, ry: float, n := 20) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in n:
+		var a := TAU * i / n
+		pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
+	return pts
+
+
+func _draw_pawn(ci: CanvasItem, col: Color, picked: bool, kind := "sword") -> void:
+	var line := Color(0.1, 0.08, 0.05, 0.9)
+	var metal := Color("#d3d8df")
+	var wood := Color("#5a3d22")
+	# Тень и подставка
+	ci.draw_colored_polygon(_ell(Vector2(2, 2), 10, 4), Color(0.06, 0.05, 0.03, 0.35))
+	ci.draw_colored_polygon(_ell(Vector2(0, 1.6), 9, 3.6), _shade(col, 0.6))
+	ci.draw_colored_polygon(_ell(Vector2(0, 0), 9, 3.6), col)
 	if picked:
-		ci.draw_circle(Vector2(0, -2), 16, Color(1, 0.85, 0.3, 0.35))
-	ci.draw_colored_polygon(PackedVector2Array([Vector2(-9, 6), Vector2(9, 6), Vector2(5, -2), Vector2(-5, -2)]), col)
-	ci.draw_polyline(PackedVector2Array([Vector2(-9, 6), Vector2(9, 6), Vector2(5, -2), Vector2(-5, -2), Vector2(-9, 6)]), dark, 1.4, true)
-	ci.draw_circle(Vector2(0, -8), 6, col)
-	ci.draw_arc(Vector2(0, -8), 6, 0, TAU, 20, dark, 1.4, true)
+		ci.draw_polyline(_ell(Vector2(0, 0), 11, 4.6, 24) + PackedVector2Array([Vector2(11, 0)]), Color("#fff3c4"), 2.0, true)
+	if kind == "spear":
+		ci.draw_line(Vector2(5.5, -1), Vector2(5.5, -24), wood, 1.3)
+		var tip := PackedVector2Array([Vector2(4.2, -23), Vector2(5.5, -28), Vector2(6.8, -23)])
+		ci.draw_colored_polygon(tip, metal)
+		ci.draw_polyline(tip + PackedVector2Array([tip[0]]), line, 0.6, true)
+	# Основание фигуры: слева светлее, справа темнее — объём
+	var light := _shade(col, 1.45)
+	var mid := _shade(col, 1.05)
+	var dark := _shade(col, 0.62)
+	var base := PackedVector2Array([Vector2(-7, -0.5), Vector2(-6, -3.2), Vector2(6, -3.2), Vector2(7, -0.5)])
+	ci.draw_polygon(base, PackedColorArray([light, light, dark, dark]))
+	ci.draw_polyline(base + PackedVector2Array([base[0]]), line, 0.9, true)
+	if kind == "horse":
+		var body := PackedVector2Array([Vector2(-5, -3.2), Vector2(-4.2, -10), Vector2(-4.6, -14), Vector2(-3.2, -18),
+			Vector2(-0.5, -21), Vector2(1, -23), Vector2(2.2, -20.5), Vector2(5, -18.8), Vector2(7, -13.5),
+			Vector2(5.2, -12), Vector2(1.5, -14.2), Vector2(1.9, -10), Vector2(3.2, -6.5), Vector2(5, -3.2)])
+		var bc := PackedColorArray()
+		for p in body:
+			bc.append(light.lerp(dark, clampf((p.x + 5.0) / 12.0, 0, 1)))
+		ci.draw_polygon(body, bc)
+		ci.draw_polyline(body + PackedVector2Array([body[0]]), line, 0.9, true)
+		ci.draw_circle(Vector2(2.3, -17.6), 0.8, line)
+		ci.draw_polyline(PackedVector2Array([Vector2(-1.5, -19.5), Vector2(-3.8, -15), Vector2(-3.3, -8)]), _shade(col, 0.5), 1.0, true)
+		return
+	# Пешка: тело, воротник, круглая голова с бликом
+	var body2 := PackedVector2Array([Vector2(-5.2, -3.2), Vector2(-3.2, -6), Vector2(-2.2, -9), Vector2(-2, -12),
+		Vector2(2, -12), Vector2(2.2, -9), Vector2(3.2, -6), Vector2(5.2, -3.2)])
+	var bc2 := PackedColorArray()
+	for p in body2:
+		bc2.append(light.lerp(dark, clampf((p.x + 5.2) / 10.4, 0, 1)))
+	ci.draw_polygon(body2, bc2)
+	ci.draw_polyline(body2 + PackedVector2Array([body2[0]]), line, 0.9, true)
+	ci.draw_colored_polygon(_ell(Vector2(0, -12.3), 4.2, 1.5, 16), mid)
+	ci.draw_polyline(_ell(Vector2(0, -12.3), 4.2, 1.5, 16) + PackedVector2Array([Vector2(4.2, -12.3)]), line, 0.8, true)
+	ci.draw_circle(Vector2(0, -16.4), 3.7, _shade(col, 0.8))
+	ci.draw_circle(Vector2(-0.6, -17.0), 2.8, mid)
+	ci.draw_circle(Vector2(-1.3, -17.6), 1.3, _shade(col, 1.6))
+	ci.draw_arc(Vector2(0, -16.4), 3.7, 0, TAU, 20, line, 0.9, true)
+	match kind:
+		"bow":
+			ci.draw_arc(Vector2(-4, -10), 6, -PI / 2.4, PI / 2.4, 12, wood, 1.2, true)
+			ci.draw_line(Vector2(-2.2, -15.6), Vector2(-2.2, -4.4), Color("#efe6cf"), 0.6)
+		"xbow":
+			ci.draw_line(Vector2(-1, -8), Vector2(8, -8), wood, 1.2)
+			ci.draw_arc(Vector2(5, -8), 3.6, -PI / 2.2, PI / 2.2, 10, metal, 1.1, true)
+		"sword":
+			ci.draw_line(Vector2(3, -5), Vector2(8.5, -15), metal, 1.3)
+			ci.draw_line(Vector2(2.2, -7.6), Vector2(5.4, -5.8), Color("#7a5a2a"), 1.2)
 
 
 func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
@@ -1011,3 +1112,269 @@ func _own_token(t: Dictionary) -> bool:
 		var a: Dictionary = game.sim.army_by_id(t.id)
 		return not a.is_empty() and a.owner == game.player
 	return world["provinces"][t.id].owner == game.player
+
+
+# ---------- Горы и подписи «Мира Столетий» ----------
+
+## Горы рисуются значками, как на старой карте: светлый и тёмный скат, снег на вершине
+func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
+	if not world.has("peaks"):
+		return
+	var pk: PackedVector3Array = world["peaks"]
+	var po: PackedInt32Array = world["prov_of"]
+	var W: int = world["W"]
+	for v in pk:
+		var pos := Vector2(v.x, v.y) * CELL
+		if not view.grow(20).has_point(pos):
+			continue
+		if z < 0.6 and (int(v.x) + int(v.y)) % 2 != 0:
+			continue
+		var h := (10.0 + v.z * 9.0) / maxf(z, 1.1)
+		var wdt := h * 1.1
+		var top := pos + Vector2(0, -h)
+		var lft := pos + Vector2(-wdt, 2)
+		var rgt := pos + Vector2(wdt, 2)
+		var pid := po[int(v.y) * W + int(v.x)]
+		var dim := 1.0 if pid < 0 or _vis(pid) else 0.55
+		ci.draw_colored_polygon(PackedVector2Array([lft, top, pos + Vector2(0, 2)]), Color(0.84, 0.78, 0.66, 0.92 * dim))
+		ci.draw_colored_polygon(PackedVector2Array([top, rgt, pos + Vector2(0, 2)]), Color(0.45, 0.39, 0.32, 0.92 * dim))
+		if v.z > 0.62:
+			var s1 := top.lerp(lft, 0.32)
+			var s2 := top.lerp(rgt, 0.32)
+			ci.draw_colored_polygon(PackedVector2Array([s1, top, s2, top.lerp(pos, 0.38)]), Color(0.98, 0.97, 0.94, 0.95 * dim))
+		ci.draw_polyline(PackedVector2Array([lft, top, rgt]), Color(0.22, 0.16, 0.1, 0.85 * dim), 1.0 / maxf(z, 0.8), true)
+
+
+## Подписи морей, материков, гор, озёр, пустынь и степей
+func _draw_geo(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
+	if not world.has("geo"):
+		return
+	for g in world["geo"]:
+		var pos := Vector2(g.x, g.y) * CELL
+		if not view.grow(200).has_point(pos):
+			continue
+		var text: String = g.t
+		match g.kind:
+			"continent", "isle":
+				if z >= 1.0 or _nation_named(text):
+					continue
+				_label(ci, pos, text.to_upper(), 30, 1.0, Color(0.25, 0.17, 0.08, 0.28), true)
+			"sea":
+				var fs := 13 if z < 1.2 else 11
+				_label(ci, pos, text, fs, k, Color(0.86, 0.93, 0.98, 0.75), true)
+			"ridge":
+				if z < 0.7 or z >= 4.0:
+					continue
+				_label(ci, pos, text, 10, k, Color(0.3, 0.2, 0.1, 0.85), false)
+			"lake":
+				if z < 0.9:
+					continue
+				_label(ci, pos, text, 10, k, Color(0.1, 0.27, 0.42, 0.9), false)
+			"zone":
+				if z < 0.7 or z >= 4.0:
+					continue
+				_label(ci, pos, text.to_upper(), 11, k, Color(0.4, 0.25, 0.08, 0.6), true)
+
+
+func _nation_named(text: String) -> bool:
+	for n in world["nations"]:
+		if n.base == text and n.alive:
+			return true
+	return false
+
+
+# ---------- Подсветка: дипломатия и стройки ----------
+## dip: выбранная страна светится золотом, союзники синим, враги красным, остальной мир темнеет.
+## build: светятся только ваши земли и постройки в них.
+var light_mode := ""
+var light_focus := -1
+var _light_img: Image
+var _light_tex: ImageTexture
+var _glow_focus: Array = []
+var _glow_allies: Array = []
+var _glow_enemies: Array = []
+
+
+func set_light(mode: String, focus: int) -> void:
+	if mode == light_mode and focus == light_focus:
+		return
+	light_mode = mode
+	light_focus = focus
+	if mode != "":
+		_build_light()
+	_redraw()
+
+
+func _light_role(o: int) -> int:
+	if o < 0 or light_focus < 0:
+		return 0
+	if o == light_focus:
+		return 1
+	if light_mode == "build":
+		return 0
+	if game.sim.allied(light_focus, o):
+		return 2
+	if game.sim.at_war(light_focus, o):
+		return 3
+	return 0
+
+
+func _build_light() -> void:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var po: PackedInt32Array = world["prov_of"]
+	var role := PackedByteArray()
+	role.resize(world["provinces"].size())
+	for p in world["provinces"]:
+		role[p.id] = _light_role(_owner_of(p.id))
+	var cols := [Color(0.02, 0.02, 0.04, 0.52), Color(1, 0.86, 0.35, 0.08), Color(0.22, 0.45, 1, 0.34), Color(0.95, 0.12, 0.08, 0.36)]
+	var data := PackedByteArray()
+	data.resize(W * H * 4)
+	var sea := Color(0.02, 0.02, 0.05, 0.42)
+	for i in W * H:
+		var p := po[i]
+		var c: Color = sea if p < 0 else cols[role[p]]
+		data[i * 4] = int(c.r * 255)
+		data[i * 4 + 1] = int(c.g * 255)
+		data[i * 4 + 2] = int(c.b * 255)
+		data[i * 4 + 3] = int(c.a * 255)
+	_light_img = Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, data)
+	if _light_tex:
+		_light_tex.update(_light_img)
+	else:
+		_light_tex = ImageTexture.create_from_image(_light_img)
+	# Светящиеся края: граница каждой роли с внешним миром
+	var segs := [PackedVector2Array(), PackedVector2Array(), PackedVector2Array(), PackedVector2Array()]
+	for y in H:
+		for x in W:
+			var i := y * W + x
+			var a := po[i]
+			var ra: int = role[a] if a >= 0 else 0
+			if x + 1 < W:
+				var b := po[i + 1]
+				var rb: int = role[b] if b >= 0 else 0
+				if ra != rb:
+					var r := maxi(ra, rb) if mini(ra, rb) == 0 else ra
+					segs[r].append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
+					if mini(ra, rb) != 0:
+						segs[rb].append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
+			if y + 1 < H:
+				var b2 := po[i + W]
+				var rb2: int = role[b2] if b2 >= 0 else 0
+				if ra != rb2:
+					var r2 := maxi(ra, rb2) if mini(ra, rb2) == 0 else ra
+					segs[r2].append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
+					if mini(ra, rb2) != 0:
+						segs[rb2].append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
+	_glow_focus = _smooth_chains(segs[1])
+	_glow_allies = _smooth_chains(segs[2])
+	_glow_enemies = _smooth_chains(segs[3])
+
+
+func _glow(ci: CanvasItem, chains: Array, col: Color, k: float) -> void:
+	for l in chains:
+		ci.draw_polyline(l, Color(col.r, col.g, col.b, 0.16), 11 * k, true)
+		ci.draw_polyline(l, Color(col.r, col.g, col.b, 0.32), 6 * k, true)
+		ci.draw_polyline(l, col.lightened(0.35), 2.0 * k, true)
+
+
+func _draw_light(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
+	_glow(ci, _glow_enemies, Color(1, 0.25, 0.18), k)
+	_glow(ci, _glow_allies, Color(0.35, 0.6, 1), k)
+	_glow(ci, _glow_focus, Color(1, 0.82, 0.3), k)
+	if light_mode == "dip":
+		_draw_bloc_names(ci, view, z, k)
+	elif light_mode == "build":
+		_draw_build_glow(ci, view, z, k)
+
+
+## Названия союзов над их землями
+func _draw_bloc_names(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
+	for b in world.get("blocs", []):
+		var sx := 0.0
+		var sy := 0.0
+		var n := 0
+		var mine := false
+		for m in b.members:
+			if int(m) == light_focus:
+				mine = true
+		# Подпись над самым большим членом союза
+		var by := {}
+		for p in world["provinces"]:
+			var o := _owner_of(p.id)
+			if b.members.has(o):
+				if not by.has(o):
+					by[o] = [0.0, 0.0, 0]
+				by[o][0] += p.x * p.cells
+				by[o][1] += p.y * p.cells
+				by[o][2] += p.cells
+		for o in by:
+			if by[o][2] > n:
+				sx = by[o][0]
+				sy = by[o][1]
+				n = by[o][2]
+		if n == 0:
+			continue
+		var pos := Vector2(sx / n, sy / n) * CELL + Vector2(0, 30 * k)
+		var col := Color(1, 0.88, 0.45) if mine else Color(0.68, 0.82, 1)
+		var enemy := false
+		if not mine:
+			for m in b.members:
+				if light_focus >= 0 and game.sim.at_war(light_focus, int(m)):
+					enemy = true
+		if enemy:
+			col = Color(1, 0.6, 0.55)
+		var text: String = "«%s»" % b.name
+		var fs := 15
+		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		ci.draw_set_transform(pos, 0, Vector2(k, k))
+		ci.draw_string_outline(_font, Vector2(-tw / 2, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 5, Color(0.04, 0.03, 0.06, 0.85))
+		ci.draw_string(_font, Vector2(-tw / 2, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+
+## Постройки светятся: у каждого вашего города сияние, значки построек и ход стройки
+func _draw_build_glow(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
+	var S: Array = world["subs"]
+	for p in world["provinces"]:
+		if p.owner != light_focus:
+			continue
+		var cs: Dictionary = S[p.city]
+		var pos := Vector2(cs.x + 0.5, cs.y + 0.5) * CELL
+		if not view.grow(60 * k).has_point(pos):
+			continue
+		var built: int = int(p.fort) + int(p.get("farm", 0)) + (1 if p.get("mine", 0) > 0 else 0) + maxi(0, int(p.dev) - 2)
+		var r := (14.0 + built * 3.0) * k
+		for j in 4:
+			ci.draw_circle(pos, r * (1.6 - j * 0.3), Color(1, 0.85, 0.35, 0.05 + j * 0.03))
+		ci.draw_set_transform(pos + Vector2(0, -26) * k, 0, Vector2(k, k))
+		var marks: Array = []
+		for _f in int(p.fort):
+			marks.append("fort")
+		for _f in int(p.get("farm", 0)):
+			marks.append("farm")
+		if p.get("mine", 0) > 0 and p.get("res", "") != "":
+			marks.append("mine")
+		var x0 := -marks.size() * 7.0 + 7.0
+		for m in marks:
+			ci.draw_circle(Vector2(x0, 0), 6.5, Color(0.08, 0.06, 0.03, 0.85))
+			ci.draw_arc(Vector2(x0, 0), 6.5, 0, TAU, 16, Color("#f5c518"), 1.2, true)
+			match m:
+				"fort":
+					ci.draw_rect(Rect2(x0 - 3, -2.5, 6, 5.5), Color("#ffe9a8"))
+					for t in 3:
+						ci.draw_rect(Rect2(x0 - 3 + t * 2.2, -4.2, 1.4, 1.8), Color("#ffe9a8"))
+				"farm":
+					for t in 3:
+						ci.draw_line(Vector2(x0 - 2.5 + t * 2.5, 3.5), Vector2(x0 - 2.5 + t * 2.5, -3.5), Color("#c8e67a"), 1.2)
+				"mine":
+					var it := Icons.tex(p.res, 24, 2.4)
+					if it:
+						ci.draw_texture_rect(it, Rect2(Vector2(x0 - 4.5, -4.5), Vector2(9, 9)), false, Color("#ffe9a8"))
+			x0 += 14.0
+		if p.get("build"):
+			var total: int = int(p.build.get("total", 4))
+			var done := 1.0 - float(p.build.left) / maxf(1.0, total)
+			ci.draw_rect(Rect2(-14, 9, 28, 4), Color(0.08, 0.06, 0.03, 0.9))
+			ci.draw_rect(Rect2(-14, 9, 28 * done, 4), Color("#7fd38a"))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)

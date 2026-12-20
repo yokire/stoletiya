@@ -10,6 +10,7 @@ const SIZES := {
 	"medium": {"name": "Средний", "w": 610, "h": 380, "provinces": 150, "nations": 14, "continents": 4},
 	"large": {"name": "Большой", "w": 720, "h": 450, "provinces": 220, "nations": 20, "continents": 5},
 	"global": {"name": "Глобальный", "w": 950, "h": 590, "provinces": 360, "nations": 30, "continents": 7},
+	"stoletiya": {"name": "Мир Столетий", "w": 760, "h": 470, "provinces": 235, "nations": 17, "continents": 3},
 }
 const SIZE_ORDER := ["small", "medium", "large", "global"]
 
@@ -18,6 +19,11 @@ const TERRAIN := {
 	"forest": {"name": "Лес", "dev": 2, "color": Color(0.55, 0.64, 0.42)},
 	"hills": {"name": "Холмы", "dev": 2, "color": Color(0.66, 0.58, 0.42)},
 	"mountains": {"name": "Горы", "dev": 1, "color": Color(0.55, 0.52, 0.48)},
+	"desert": {"name": "Пустыня", "dev": 1, "color": Color(0.90, 0.80, 0.55)},
+	"steppe": {"name": "Степь", "dev": 2, "color": Color(0.80, 0.77, 0.50)},
+	"tundra": {"name": "Тундра", "dev": 1, "color": Color(0.74, 0.76, 0.70)},
+	"taiga": {"name": "Тайга", "dev": 2, "color": Color(0.42, 0.55, 0.43)},
+	"jungle": {"name": "Джунгли", "dev": 2, "color": Color(0.36, 0.56, 0.32)},
 }
 
 const GOVS := {
@@ -37,6 +43,7 @@ const VOWELS := "аоеиуыэюяё"
 
 var rng := RandomNumberGenerator.new()
 var used_names := {}
+var preset := {}
 
 
 func make_name() -> String:
@@ -56,163 +63,19 @@ func make_name() -> String:
 ## Главная функция: возвращает словарь мира
 func generate(seed_value: int, size_key: String) -> Dictionary:
 	var size: Dictionary = SIZES.get(size_key, SIZES["medium"])
+	if size_key == WorldPreset.KEY:
+		seed_value = WorldPreset.SEED
 	rng.seed = seed_value
 	var W: int = size["w"]
 	var H: int = size["h"]
 	var N := W * H
 
-	var noise := FastNoiseLite.new()
-	noise.seed = seed_value
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	noise.fractal_octaves = 5
-	noise.frequency = 3.2 / W
-
-	# Материки: пятна, разнесённые по карте
-	var conts: Array = []
-	var k: int = size["continents"] + rng.randi() % 2
-	for _i in k:
-		var best := Vector2.ZERO
-		var best_d := -1.0
-		for _t in 30:
-			var c := Vector2(W * (0.16 + rng.randf() * 0.68), H * (0.2 + rng.randf() * 0.6))
-			var dmin := INF
-			for o in conts:
-				dmin = min(dmin, Vector2((c.x - o.x) / W, (c.y - o.y) / H).length())
-			if dmin > best_d:
-				best_d = dmin
-				best = c
-		conts.append({"x": best.x, "y": best.y, "r": W * (0.12 + rng.randf() * 0.07),
-			"sx": 0.75 + rng.randf() * 0.6, "sy": 0.75 + rng.randf() * 0.6, "isle": false})
-	# Крупные острова: маленькие «материки» вдали от больших
-	var big_k := 1 + (1 if int(size["continents"]) >= 4 else 0) + (1 if rng.randf() < 0.5 else 0)
-	for _i in big_k:
-		var best := Vector2.ZERO
-		var best_d := -1.0
-		for _t in 40:
-			var c := Vector2(W * (0.12 + rng.randf() * 0.76), H * (0.14 + rng.randf() * 0.72))
-			var dmin := INF
-			for o in conts:
-				var d := Vector2((c.x - o.x) / W, (c.y - o.y) / H).length()
-				if not o.isle:
-					d -= o.r / W * 0.6
-				dmin = min(dmin, d)
-			if dmin > best_d:
-				best_d = dmin
-				best = c
-		conts.append({"x": best.x, "y": best.y, "r": W * (0.05 + rng.randf() * 0.02),
-			"sx": 0.8 + rng.randf() * 0.5, "sy": 0.8 + rng.randf() * 0.5, "isle": true})
-
-	# Высота суши
-	var elev := PackedFloat32Array()
-	elev.resize(N)
-	var edge := W * 0.12
-	var cx := PackedFloat32Array()
-	var cy := PackedFloat32Array()
-	var cr := PackedFloat32Array()
-	var csx := PackedFloat32Array()
-	var csy := PackedFloat32Array()
-	for c in conts:
-		cx.append(c.x)
-		cy.append(c.y)
-		cr.append(c.r)
-		csx.append(c.sx)
-		csy.append(c.sy)
-	var cn := conts.size()
-	for y in H:
-		for x in W:
-			var best := -9.0
-			var second := -9.0
-			for ci in cn:
-				var dx := (x - cx[ci]) / csx[ci]
-				var dy := (y - cy[ci]) / csy[ci]
-				var v := 1.0 - sqrt(dx * dx + dy * dy) / cr[ci]
-				if v > best:
-					second = best
-					best = v
-				elif v > second:
-					second = v
-			var e := best + noise.get_noise_2d(x, y) * 0.95
-			var gap := best - second
-			if gap < 0.3:
-				e -= (1.0 - gap / 0.3) * 0.45
-			var d: float = min(min(x, y), min(W - 1 - x, H - 1 - y))
-			if d < edge:
-				var f := 1.0 - d / edge
-				e -= f * f * 1.6
-			elev[y * W + x] = e
-
-	# Порог суши
-	var sample: Array = []
-	var i := 0
-	while i < N:
-		sample.append(elev[i])
-		i += 37
-	sample.sort()
-	var thr: float = sample[int(sample.size() * 0.61)]
-	var land := PackedByteArray()
-	land.resize(N)
-	var land_count := 0
-	for j in N:
-		if elev[j] > thr:
-			land[j] = 1
-			land_count += 1
-
-	# Мелкие острова у берегов каждого материка
-	var s0 := sqrt(float(land_count) / size["provinces"]) * 0.97
-	var islands: Array = []
-	var rough := FastNoiseLite.new()
-	rough.seed = seed_value + 7
-	rough.frequency = 10.0 / W
-
-	var water_around := func(px: float, py: float, dist: float) -> bool:
-		var m := 6.0
-		if px < m + dist or py < m + dist or px > W - 1 - m - dist or py > H - 1 - m - dist:
-			return false
-		for ring in 4:
-			var rr := dist * ring / 3.0
-			var steps := 1 if ring == 0 else 10 + ring * 6
-			for a in steps:
-				var ang := float(a) / steps * TAU
-				var qx := int(round(px + cos(ang) * rr))
-				var qy := int(round(py + sin(ang) * rr))
-				if land[qy * W + qx] == 1:
-					return false
-		return true
-
-	var stamp := func(px: float, py: float, r: float, rgh: float) -> void:
-		var sx := 0.8 + rng.randf() * 0.45
-		var sy := 0.8 + rng.randf() * 0.45
-		var ext := int(ceil(r * 1.6))
-		for yy in range(max(0, int(py) - ext), min(H, int(py) + ext + 1)):
-			for xx in range(max(0, int(px) - ext), min(W, int(px) + ext + 1)):
-				var dd := Vector2((xx - px) / sx, (yy - py) / sy).length() / r
-				var v := 1.0 - dd + rough.get_noise_2d(xx, yy) * rgh
-				var q := yy * W + xx
-				if v > 0.0 and land[q] == 0:
-					land[q] = 1
-					land_count += 1
-
-	for c in conts:
-		var want := 1 if c.isle else 3 + rng.randi() % 3
-		var made := 0
-		for _t in 250:
-			if made >= want:
-				break
-			var r := s0 * (0.55 + rng.randf() * 0.3)
-			var ang := rng.randf() * TAU
-			var far: float = c.r * (0.9 + rng.randf() * 1.0)
-			var px: float = c.x + cos(ang) * far * c.sx
-			var py: float = c.y + sin(ang) * far * c.sy
-			if water_around.call(px, py, r * 1.2 + s0 * 0.55):
-				var parts := 2 + rng.randi() % 2
-				var a0 := rng.randf() * TAU
-				stamp.call(px, py, r * 0.8, 0.9)
-				for q in range(1, parts):
-					var a := a0 + q * (TAU / parts) + (rng.randf() - 0.5)
-					stamp.call(px + cos(a) * r * 0.55, py + sin(a) * r * 0.55, r * (0.45 + rng.randf() * 0.25), 0.9)
-				islands.append(Vector2i(int(px), int(py)))
-				made += 1
+	var L: Dictionary = WorldPresetGen.land(self, W, H) if size_key == WorldPreset.KEY else _random_land(seed_value, size, W, H)
+	var land: PackedByteArray = L.land
+	var land_count: int = L.count
+	var islands: Array = L.islands
+	var elev: PackedFloat32Array = L.elev
+	var thr: float = L.thr
 
 	# Центры провинций и раздача клеток ближайшему центру
 	var step := sqrt(float(land_count) / size["provinces"]) * 0.97
@@ -387,6 +250,13 @@ func generate(seed_value: int, size_key: String) -> Dictionary:
 				elif q != p:
 					adj[p][q] = true
 
+	var cells_by: Array = []
+	if not preset.is_empty():
+		for _p in count:
+			cells_by.append(PackedInt32Array())
+		for idx in N:
+			if prov_of[idx] >= 0:
+				cells_by[prov_of[idx]].append(idx)
 	var moist := FastNoiseLite.new()
 	moist.seed = seed_value + 99
 	moist.frequency = 5.0 / W
@@ -413,6 +283,8 @@ func generate(seed_value: int, size_key: String) -> Dictionary:
 			terrain = "hills"
 		elif mo > 0.08:
 			terrain = "forest"
+		if not preset.is_empty():
+			terrain = WorldPresetGen.region_terrain(preset.biome, cells_by[p])
 		var dev: int = TERRAIN[terrain]["dev"] + (1 if rng.randf() < 0.35 else 0)
 		var nb: Array = adj[p].keys()
 		provinces.append({
@@ -425,9 +297,176 @@ func generate(seed_value: int, size_key: String) -> Dictionary:
 		"seed": seed_value, "size": size_key, "W": W, "H": H,
 		"prov_of": prov_of, "land": land, "provinces": provinces, "nations": [],
 	}
+	if not preset.is_empty():
+		world["biome"] = preset.biome
+		world["relief"] = preset.relief
+		world["peaks"] = preset.peaks
+		world["geo"] = preset.geo
 	_make_subs(world)
-	_place_nations(world, size)
+	if size_key == WorldPreset.KEY:
+		WorldPresetGen.place_nations(self, world)
+	else:
+		_place_nations(world, size)
 	return world
+
+
+## Случайная суша: материки-пятна, крупные и мелкие острова
+func _random_land(seed_value: int, size: Dictionary, W: int, H: int) -> Dictionary:
+	var N := W * H
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_value
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
+	noise.fractal_octaves = 5
+	noise.frequency = 3.2 / W
+
+	# Материки: пятна, разнесённые по карте
+	var conts: Array = []
+	var k: int = size["continents"] + rng.randi() % 2
+	for _i in k:
+		var best := Vector2.ZERO
+		var best_d := -1.0
+		for _t in 30:
+			var c := Vector2(W * (0.16 + rng.randf() * 0.68), H * (0.2 + rng.randf() * 0.6))
+			var dmin := INF
+			for o in conts:
+				dmin = min(dmin, Vector2((c.x - o.x) / W, (c.y - o.y) / H).length())
+			if dmin > best_d:
+				best_d = dmin
+				best = c
+		conts.append({"x": best.x, "y": best.y, "r": W * (0.12 + rng.randf() * 0.07),
+			"sx": 0.75 + rng.randf() * 0.6, "sy": 0.75 + rng.randf() * 0.6, "isle": false})
+	# Крупные острова: маленькие «материки» вдали от больших
+	var big_k := 1 + (1 if int(size["continents"]) >= 4 else 0) + (1 if rng.randf() < 0.5 else 0)
+	for _i in big_k:
+		var best := Vector2.ZERO
+		var best_d := -1.0
+		for _t in 40:
+			var c := Vector2(W * (0.12 + rng.randf() * 0.76), H * (0.14 + rng.randf() * 0.72))
+			var dmin := INF
+			for o in conts:
+				var d := Vector2((c.x - o.x) / W, (c.y - o.y) / H).length()
+				if not o.isle:
+					d -= o.r / W * 0.6
+				dmin = min(dmin, d)
+			if dmin > best_d:
+				best_d = dmin
+				best = c
+		conts.append({"x": best.x, "y": best.y, "r": W * (0.05 + rng.randf() * 0.02),
+			"sx": 0.8 + rng.randf() * 0.5, "sy": 0.8 + rng.randf() * 0.5, "isle": true})
+
+	# Высота суши
+	var elev := PackedFloat32Array()
+	elev.resize(N)
+	var edge := W * 0.12
+	var cx := PackedFloat32Array()
+	var cy := PackedFloat32Array()
+	var cr := PackedFloat32Array()
+	var csx := PackedFloat32Array()
+	var csy := PackedFloat32Array()
+	for c in conts:
+		cx.append(c.x)
+		cy.append(c.y)
+		cr.append(c.r)
+		csx.append(c.sx)
+		csy.append(c.sy)
+	var cn := conts.size()
+	for y in H:
+		for x in W:
+			var best := -9.0
+			var second := -9.0
+			for ci in cn:
+				var dx := (x - cx[ci]) / csx[ci]
+				var dy := (y - cy[ci]) / csy[ci]
+				var v := 1.0 - sqrt(dx * dx + dy * dy) / cr[ci]
+				if v > best:
+					second = best
+					best = v
+				elif v > second:
+					second = v
+			var e := best + noise.get_noise_2d(x, y) * 0.95
+			var gap := best - second
+			if gap < 0.3:
+				e -= (1.0 - gap / 0.3) * 0.45
+			var d: float = min(min(x, y), min(W - 1 - x, H - 1 - y))
+			if d < edge:
+				var f := 1.0 - d / edge
+				e -= f * f * 1.6
+			elev[y * W + x] = e
+
+	# Порог суши
+	var sample: Array = []
+	var i := 0
+	while i < N:
+		sample.append(elev[i])
+		i += 37
+	sample.sort()
+	var thr: float = sample[int(sample.size() * 0.61)]
+	var land := PackedByteArray()
+	land.resize(N)
+	var land_count := 0
+	for j in N:
+		if elev[j] > thr:
+			land[j] = 1
+			land_count += 1
+
+	# Мелкие острова у берегов каждого материка
+	var s0 := sqrt(float(land_count) / size["provinces"]) * 0.97
+	var islands: Array = []
+	var rough := FastNoiseLite.new()
+	rough.seed = seed_value + 7
+	rough.frequency = 10.0 / W
+
+	var water_around := func(px: float, py: float, dist: float) -> bool:
+		var m := 6.0
+		if px < m + dist or py < m + dist or px > W - 1 - m - dist or py > H - 1 - m - dist:
+			return false
+		for ring in 4:
+			var rr := dist * ring / 3.0
+			var steps := 1 if ring == 0 else 10 + ring * 6
+			for a in steps:
+				var ang := float(a) / steps * TAU
+				var qx := int(round(px + cos(ang) * rr))
+				var qy := int(round(py + sin(ang) * rr))
+				if land[qy * W + qx] == 1:
+					return false
+		return true
+
+	var stamp := func(px: float, py: float, r: float, rgh: float) -> void:
+		var sx := 0.8 + rng.randf() * 0.45
+		var sy := 0.8 + rng.randf() * 0.45
+		var ext := int(ceil(r * 1.6))
+		for yy in range(max(0, int(py) - ext), min(H, int(py) + ext + 1)):
+			for xx in range(max(0, int(px) - ext), min(W, int(px) + ext + 1)):
+				var dd := Vector2((xx - px) / sx, (yy - py) / sy).length() / r
+				var v := 1.0 - dd + rough.get_noise_2d(xx, yy) * rgh
+				var q := yy * W + xx
+				if v > 0.0 and land[q] == 0:
+					land[q] = 1
+					land_count += 1
+
+	for c in conts:
+		var want := 1 if c.isle else 3 + rng.randi() % 3
+		var made := 0
+		for _t in 250:
+			if made >= want:
+				break
+			var r := s0 * (0.55 + rng.randf() * 0.3)
+			var ang := rng.randf() * TAU
+			var far: float = c.r * (0.9 + rng.randf() * 1.0)
+			var px: float = c.x + cos(ang) * far * c.sx
+			var py: float = c.y + sin(ang) * far * c.sy
+			if water_around.call(px, py, r * 1.2 + s0 * 0.55):
+				var parts := 2 + rng.randi() % 2
+				var a0 := rng.randf() * TAU
+				stamp.call(px, py, r * 0.8, 0.9)
+				for q in range(1, parts):
+					var a := a0 + q * (TAU / parts) + (rng.randf() - 0.5)
+					stamp.call(px + cos(a) * r * 0.55, py + sin(a) * r * 0.55, r * (0.45 + rng.randf() * 0.25), 0.9)
+				islands.append(Vector2i(int(px), int(py)))
+				made += 1
+
+	return {"land": land, "count": land_count, "islands": islands, "elev": elev, "thr": thr}
 
 
 func _color_for(id: int, seed_value: int) -> Color:
@@ -510,6 +549,13 @@ func _place_nations(world: Dictionary, size: Dictionary) -> void:
 			if own < targets[i] and frontier.size() > 0:
 				P[frontier[rng.randi() % frontier.size()]].owner = i
 				grew = true
+	finish_nations(world)
+
+
+## Войско и народ в областях после раздела земель
+func finish_nations(world: Dictionary) -> void:
+	var P: Array = world["provinces"]
+	var nations: Array = world["nations"]
 	for p in P:
 		if p.owner >= 0:
 			p.army = 2 + p.dev
@@ -649,6 +695,16 @@ func _assign_resources(P: Array) -> void:
 				table = [["iron", 5], ["stone", 4], ["silver", 2], ["gold", 1.5], ["wine", 2], ["horses", 1.5], ["diamond", 0.5]]
 			"forest":
 				table = [["wood", 6], ["furs", 4], ["iron", 1.5], ["horses", 1]]
+			"taiga":
+				table = [["wood", 6], ["furs", 6], ["iron", 1]]
+			"tundra":
+				table = [["furs", 6], ["fish", 3], ["silver", 1], ["diamond", 0.5]]
+			"steppe":
+				table = [["horses", 8], ["salt", 2], ["wine", 1]]
+			"desert":
+				table = [["salt", 4], ["spices", 3], ["gold", 2], ["stone", 2], ["silk", 1.5]]
+			"jungle":
+				table = [["spices", 5], ["silk", 3], ["wood", 4], ["gold", 1], ["diamond", 0.8]]
 			_:
 				table = [["horses", 5], ["wine", 3], ["salt", 2.5], ["wood", 1.5], ["stone", 1], ["spices", 1], ["silk", 0.8]]
 		if p.coastal:
