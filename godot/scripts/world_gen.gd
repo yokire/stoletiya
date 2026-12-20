@@ -425,6 +425,7 @@ func generate(seed_value: int, size_key: String) -> Dictionary:
 		"seed": seed_value, "size": size_key, "W": W, "H": H,
 		"prov_of": prov_of, "land": land, "provinces": provinces, "nations": [],
 	}
+	_make_subs(world)
 	_place_nations(world, size)
 	return world
 
@@ -519,3 +520,108 @@ func _place_nations(world: Dictionary, size: Dictionary) -> void:
 		else:
 			p.army = 1 + p.dev
 		p.pop = int((p.dev * 1800 + p.cells * 4) * (0.8 + rng.randf() * 0.4))
+
+
+## Поселения: в каждой провинции город, посёлки и деревни. Клетки делятся между ними
+func _make_subs(world: Dictionary) -> void:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var N := W * H
+	var po: PackedInt32Array = world["prov_of"]
+	var P: Array = world["provinces"]
+	var cells_of: Array = []
+	for _p in P.size():
+		cells_of.append(PackedInt32Array())
+	for i in N:
+		if po[i] >= 0:
+			cells_of[po[i]].append(i)
+	var total := 0
+	for p in P:
+		total += p.cells
+	var avg := float(total) / maxi(1, P.size())
+	var subs: Array = []
+	var seeds_of: Array = []
+	for p in P:
+		var cl: PackedInt32Array = cells_of[p.id]
+		var k := clampi(int(round(p.cells / (avg / 3.0))), 2, 5)
+		if p.cells < 40:
+			k = 1
+		var chosen: Array = [p.y * W + p.x]
+		var stepc := maxi(1, cl.size() / 300)
+		while chosen.size() < k:
+			var best := -1
+			var best_d := -1.0
+			var ci := 0
+			while ci < cl.size():
+				var c: int = cl[ci]
+				var cx := c % W
+				var cy := c / W
+				var dmin := INF
+				for q in chosen:
+					var dx: int = cx - q % W
+					var dy: int = cy - q / W
+					dmin = minf(dmin, float(dx * dx + dy * dy))
+				# Немного случайности, чтобы деревни не стояли по линейке
+				dmin *= 0.8 + rng.randf() * 0.4
+				if dmin > best_d:
+					best_d = dmin
+					best = c
+				ci += stepc
+			if best < 0 or best_d < 16:
+				break
+			chosen.append(best)
+		p.subs = []
+		var seed_ids: Array = []
+		for j in chosen.size():
+			var kind := "city" if j == 0 else ("town" if j == 1 and chosen.size() >= 3 else "village")
+			var sid := subs.size()
+			var c: int = chosen[j]
+			subs.append({"id": sid, "region": p.id, "kind": kind, "x": c % W, "y": c / W,
+				"name": p.name if j == 0 else make_name(), "occ": -1, "nb": []})
+			p.subs.append(sid)
+			seed_ids.append(sid)
+		p.city = p.subs[0]
+		seeds_of.append(seed_ids)
+	var sub_of := PackedInt32Array()
+	sub_of.resize(N)
+	sub_of.fill(-1)
+	for p in P:
+		var ids: Array = seeds_of[p.id]
+		for c in cells_of[p.id]:
+			var cx: int = c % W
+			var cy: int = c / W
+			var best: int = ids[0]
+			var best_d := INF
+			for sid in ids:
+				var dx: int = cx - subs[sid].x
+				var dy: int = cy - subs[sid].y
+				var dd := float(dx * dx + dy * dy)
+				if dd < best_d:
+					best_d = dd
+					best = sid
+			sub_of[c] = best
+	# Соседи поселений по суше
+	var nbs: Array = []
+	for _s in subs.size():
+		nbs.append({})
+	for y in H:
+		for x in W:
+			var i := y * W + x
+			var a := sub_of[i]
+			if a < 0:
+				continue
+			if x + 1 < W:
+				var b := sub_of[i + 1]
+				if b >= 0 and b != a:
+					nbs[a][b] = true
+					nbs[b][a] = true
+			if y + 1 < H:
+				var b2 := sub_of[i + W]
+				if b2 >= 0 and b2 != a:
+					nbs[a][b2] = true
+					nbs[b2][a] = true
+	for sb in subs:
+		sb.nb = nbs[sb.id].keys()
+	world["subs"] = subs
+	world["sub_of"] = sub_of
+	world["cells_of"] = cells_of

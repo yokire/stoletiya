@@ -22,40 +22,21 @@ var paused := true
 var _acc := 0.0
 
 
+var sim: Sim
+
+
 func _init(w: Dictionary, start_year: int = 1200) -> void:
 	world = w
 	year = start_year
+	sim = Sim.new(w, self)
 
 
 func nation(id: int) -> Dictionary:
 	return world["nations"][id] if id >= 0 else {}
 
 
-func provinces_of(id: int) -> Array:
-	return world["provinces"].filter(func(p): return p.owner == id)
-
-
-## Доход и расходы страны за год
 func economy(id: int) -> Dictionary:
-	var dev := 0
-	var pop := 0
-	var army := 0
-	var count := 0
-	for p in world["provinces"]:
-		if p.owner == id:
-			dev += p.dev
-			pop += p.pop
-			army += p.army
-			count += 1
-	var n := nation(id)
-	var mult := 1.0
-	if n.get("gov", "") == "republic":
-		mult *= 1.15
-	mult *= 0.7 + float(n.get("stability", 60)) * 0.006
-	var income := (dev * 14.0 + pop / 1000.0 * 1.2) * mult
-	var upkeep := army * 2.2
-	return {"dev": dev, "pop": pop, "army": army, "provinces": count,
-		"income": income, "upkeep": upkeep, "net": income - upkeep}
+	return sim.economy(id)
 
 
 func date_text() -> String:
@@ -90,18 +71,10 @@ func _advance_hour() -> void:
 				month = 0
 				year += 1
 			_month_tick()
+	sim.hour()
 	hour_passed.emit()
 
 
 func _month_tick() -> void:
-	for n in world["nations"]:
-		if not n.alive:
-			continue
-		var eco := economy(n.id)
-		n.gold = float(n.gold) + eco.net / 12.0
-	# Народ понемногу растёт
-	for p in world["provinces"]:
-		var cap: int = p.dev * 2600 + p.cells * 6
-		if p.pop < cap:
-			p.pop = mini(cap, int(p.pop * 1.002 + 5))
+	sim.month()
 	month_passed.emit()

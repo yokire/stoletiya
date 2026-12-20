@@ -1,5 +1,7 @@
 extends Node
-## Столетия: главное меню, выбор страны, игра. Всё собирается из кода.
+## Столетия: главное меню, выбор страны, игра. Интерфейс собирается из кода.
+
+const SAVE_PATH := "user://autosave.json"
 
 var world: Dictionary
 var game: Game
@@ -10,22 +12,32 @@ var ui: Control
 var top_bar: PanelContainer
 var lbl_nation: Label
 var lbl_date: Label
-var lbl_gold: Label
+var lbl_stats: Label
 var top_flag: FlagRect
 var speed_btns := {}
 var pause_btn: Button
+var nav_btns := {}
 var side: PanelContainer
 var side_title: Label
+var side_back: Button
 var side_body: VBoxContainer
+var side_scroll: ScrollContainer
 var menu: Control
 var menu_box: VBoxContainer
+var dialog: Control
+var dialog_box: VBoxContainer
 var toast_lbl: Label
 var hint_lbl: Label
 
 var mode := "menu"
 var size_key := "medium"
 var pick_nation := -1
+var panel := ""
+var panel_arg := -1
+var nation_tab := {}
+var news_tab := "all"
 var _toast_t := 0.0
+var _history: Array = []
 
 
 func _ready() -> void:
@@ -33,29 +45,35 @@ func _ready() -> void:
 	add_child(camera)
 	camera.make_current()
 	_build_ui()
-	# Фон главного меню: живой мир
-	_new_world(randi(), "medium", false)
+	_new_world(randi(), "medium")
 	_show_menu()
 	if OS.has_environment("STOLETIYA_TEST"):
 		_self_test.call_deferred()
 
 
-## Самопроверка для разработки: создать мир, выбрать страну, открыть провинцию
+## Самопроверка для разработки
 func _self_test() -> void:
 	await get_tree().create_timer(0.5).timeout
 	size_key = OS.get_environment("STOLETIYA_TEST")
 	await _create_world()
 	pick_nation = 0
 	_begin_play()
-	_set_speed(5)
+	for i in 24 * 40:
+		game._advance_hour()
 	var cap: int = world["nations"][0]["capital"]
-	map.zoom_at(3.0, get_viewport().get_visible_rect().size / 2)
-	camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
-	_on_province_clicked(cap)
+	var cs: Dictionary = world["subs"][world["provinces"][cap].city]
+	camera.position = Vector2(cs.x, cs.y) * WorldGen.CELL
+	map.zoom_at(3.2, get_viewport().get_visible_rect().size / 2)
+	var r: Dictionary = game.sim.muster(0, cap)
+	if r.ok:
+		_select_armies([r.army.id])
+	var what := OS.get_environment("STOLETIYA_PANEL")
+	if what != "":
+		_open_panel(what)
 
 
 func _process(delta: float) -> void:
-	if game and mode == "play":
+	if game and mode == "play" and not dialog.visible:
 		game.tick(delta)
 	if _toast_t > 0:
 		_toast_t -= delta
@@ -66,12 +84,23 @@ func _process(delta: float) -> void:
 
 # ---------- Мир ----------
 
-func _new_world(seed_value: int, key: String, reset_cam := true) -> void:
+func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 	var gen := WorldGen.new()
 	world = gen.generate(seed_value, key)
 	game = Game.new(world, 1000 + (seed_value % 6) * 100)
-	game.hour_passed.connect(_update_hud)
+	game.sim.init_state()
+	if not save.is_empty():
+		game.sim.apply_save(save)
+		game.player = int(save.player)
+		game.year = int(save.date[0])
+		game.month = int(save.date[1])
+		game.day = int(save.date[2])
+		game.hour = int(save.date[3])
+	game.hour_passed.connect(_on_hour)
 	game.month_passed.connect(_on_month)
+	game.sim.changed_owner.connect(func(pid): map.update_province(pid, true))
+	game.sim.changed_sub.connect(func(sid): map.update_province(world["subs"][sid].region))
+	game.sim.event.connect(_on_sim_event)
 	if map:
 		map.queue_free()
 	map = MapView.new()
@@ -79,11 +108,13 @@ func _new_world(seed_value: int, key: String, reset_cam := true) -> void:
 	move_child(map, 0)
 	map.setup(world, game, camera)
 	map.province_clicked.connect(_on_province_clicked)
-	if not reset_cam:
-		map.fit_view()
+	map.army_clicked.connect(_on_army_clicked)
+	map.army_dragged.connect(_on_army_dragged)
+	map.garrison_clicked.connect(_on_garrison_clicked)
+	map.garrison_dragged.connect(_on_garrison_dragged)
 
 
-# ---------- Интерфейс ----------
+# ---------- Интерфейс: каркас ----------
 
 func _build_ui() -> void:
 	var layer := CanvasLayer.new()
@@ -94,27 +125,28 @@ func _build_ui() -> void:
 	ui.theme = UiTheme.make()
 	layer.add_child(ui)
 
-	# Верхняя панель
 	top_bar = PanelContainer.new()
 	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_bar.add_theme_stylebox_override("panel", UiTheme.box(Color(0.04, 0.035, 0.027, 0.92), UiTheme.GOLD_SOFT, 0, 0, 8))
+	top_bar.add_theme_stylebox_override("panel", UiTheme.box(Color(0.04, 0.035, 0.027, 0.94), UiTheme.GOLD_SOFT, 0, 0, 6))
 	ui.add_child(top_bar)
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 4)
+	top_bar.add_child(tv)
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 14)
-	top_bar.add_child(hb)
+	hb.add_theme_constant_override("separation", 12)
+	tv.add_child(hb)
 	top_flag = FlagRect.new()
 	top_flag.custom_minimum_size = Vector2(30, 20)
 	top_flag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	hb.add_child(top_flag)
-	lbl_nation = UiTheme.label("", 16)
+	lbl_nation = UiTheme.label("", 15)
 	hb.add_child(lbl_nation)
 	lbl_date = UiTheme.label("", 14, UiTheme.MUTED)
 	hb.add_child(lbl_date)
-	lbl_gold = UiTheme.label("", 14)
-	hb.add_child(lbl_gold)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb.add_child(spacer)
+	lbl_stats = UiTheme.label("", 13)
+	lbl_stats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_stats.clip_text = true
+	hb.add_child(lbl_stats)
 	var sp := HBoxContainer.new()
 	sp.add_theme_constant_override("separation", 0)
 	hb.add_child(sp)
@@ -125,23 +157,31 @@ func _build_ui() -> void:
 	for s in [1, 2, 3, 5]:
 		var b := Button.new()
 		b.text = "%d×" % s
-		b.custom_minimum_size = Vector2(44, 0)
+		b.custom_minimum_size = Vector2(40, 0)
 		b.pressed.connect(_set_speed.bind(s))
 		sp.add_child(b)
 		speed_btns[s] = b
-	var menu_btn := Button.new()
-	menu_btn.text = "Меню"
-	menu_btn.pressed.connect(_show_game_menu)
-	hb.add_child(menu_btn)
+	var nav := HBoxContainer.new()
+	nav.alignment = BoxContainer.ALIGNMENT_END
+	nav.add_theme_constant_override("separation", 4)
+	tv.add_child(nav)
+	for it in [["build", "Стройки"], ["economy", "Экономика"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+		var b := Button.new()
+		b.text = it[1]
+		b.custom_minimum_size = Vector2(96, 30)
+		if it[0] == "menu":
+			b.pressed.connect(_show_game_menu)
+		else:
+			b.pressed.connect(_open_panel.bind(it[0]))
+		nav.add_child(b)
+		nav_btns[it[0]] = b
 
-	# Боковая панель
 	side = PanelContainer.new()
 	side.anchor_left = 1.0
 	side.anchor_right = 1.0
-	side.anchor_top = 0.0
 	side.anchor_bottom = 1.0
-	side.offset_left = -360
-	side.offset_top = 56
+	side.offset_left = -372
+	side.offset_top = 86
 	side.offset_right = -8
 	side.offset_bottom = -8
 	side.visible = false
@@ -151,84 +191,150 @@ func _build_ui() -> void:
 	side.add_child(sv)
 	var head := HBoxContainer.new()
 	sv.add_child(head)
+	side_back = Button.new()
+	side_back.text = "←"
+	side_back.custom_minimum_size = Vector2(36, 32)
+	side_back.pressed.connect(_side_back)
+	head.add_child(side_back)
 	side_title = UiTheme.label("", 18)
 	side_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	side_title.clip_text = true
 	head.add_child(side_title)
 	var close := Button.new()
 	close.text = "×"
 	close.custom_minimum_size = Vector2(36, 32)
 	close.pressed.connect(_close_side)
 	head.add_child(close)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	sv.add_child(scroll)
+	side_scroll = ScrollContainer.new()
+	side_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sv.add_child(side_scroll)
 	side_body = VBoxContainer.new()
 	side_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	side_body.add_theme_constant_override("separation", 6)
-	scroll.add_child(side_body)
+	side_scroll.add_child(side_body)
 
-	# Подсказка и всплывающее сообщение
 	hint_lbl = UiTheme.label("", 15, Color("#ffd84a"))
 	hint_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	hint_lbl.offset_top = 14
-	hint_lbl.offset_left = -300
-	hint_lbl.offset_right = 300
+	hint_lbl.offset_top = 96
+	hint_lbl.offset_left = -330
+	hint_lbl.offset_right = 330
 	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	hint_lbl.add_theme_constant_override("outline_size", 6)
-	hint_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	hint_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	hint_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(hint_lbl)
 	toast_lbl = UiTheme.label("", 15)
 	toast_lbl.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	toast_lbl.offset_top = -70
+	toast_lbl.offset_top = -80
 	toast_lbl.offset_bottom = -40
-	toast_lbl.offset_left = -320
-	toast_lbl.offset_right = 320
+	toast_lbl.offset_left = -360
+	toast_lbl.offset_right = 360
 	toast_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	toast_lbl.add_theme_constant_override("outline_size", 6)
-	toast_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	toast_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	toast_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	toast_lbl.visible = false
 	ui.add_child(toast_lbl)
 
-	# Меню поверх карты
-	menu = Control.new()
-	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ui.add_child(menu)
+	menu = _overlay()
+	menu_box = menu.get_meta("box")
+	dialog = _overlay()
+	dialog_box = dialog.get_meta("box")
+	dialog.visible = false
+
+
+func _overlay() -> Control:
+	var o := Control.new()
+	o.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ui.add_child(o)
 	var dim := ColorRect.new()
 	dim.color = Color(0.02, 0.02, 0.015, 0.45)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	menu.add_child(dim)
+	o.add_child(dim)
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	menu.add_child(center)
+	o.add_child(center)
 	var mp := PanelContainer.new()
-	mp.custom_minimum_size = Vector2(420, 0)
+	mp.custom_minimum_size = Vector2(440, 0)
 	center.add_child(mp)
-	menu_box = VBoxContainer.new()
-	menu_box.add_theme_constant_override("separation", 10)
-	mp.add_child(menu_box)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	mp.add_child(box)
+	o.set_meta("box", box)
+	return o
 
 
 func toast(text: String) -> void:
 	toast_lbl.text = text
 	toast_lbl.visible = true
 	toast_lbl.modulate.a = 1
-	_toast_t = 3.5
+	_toast_t = 4.0
 
 
 func _clear(box: Container) -> void:
 	for c in box.get_children():
+		box.remove_child(c)
 		c.queue_free()
 
 
-func _btn(text: String, cb: Callable, primary := false) -> Button:
+func _btn(text: String, cb: Callable, primary := false, disabled := false) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(0, 40)
+	b.custom_minimum_size = Vector2(0, 36)
+	b.disabled = disabled
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD
 	b.pressed.connect(cb)
 	if primary:
 		UiTheme.primary(b)
 	return b
+
+
+func _danger(b: Button) -> Button:
+	b.add_theme_color_override("font_color", Color("#ff8a7a"))
+	b.add_theme_stylebox_override("normal", UiTheme.box(Color(0, 0, 0, 0), Color(1, 0.43, 0.35, 0.55), 1, 3, 6))
+	return b
+
+
+func _note(text: String, color := UiTheme.MUTED) -> Label:
+	var l := UiTheme.label(text, 13, color)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD
+	return l
+
+
+func _card(title: String) -> VBoxContainer:
+	var p := PanelContainer.new()
+	var sb := UiTheme.box(Color(1, 1, 1, 0.015), UiTheme.LINE, 1, 3, 8)
+	sb.border_width_left = 2
+	p.add_theme_stylebox_override("panel", sb)
+	side_body.add_child(p)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	p.add_child(v)
+	if title != "":
+		v.add_child(UiTheme.group(title))
+	return v
+
+
+func _grid2() -> GridContainer:
+	var g := GridContainer.new()
+	g.columns = 2
+	g.add_theme_constant_override("h_separation", 6)
+	g.add_theme_constant_override("v_separation", 6)
+	return g
+
+
+func _fit(b: Button) -> Button:
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return b
+
+
+func _plain(b: Button) -> void:
+	b.remove_theme_stylebox_override("normal")
+	b.remove_theme_stylebox_override("hover")
+	b.remove_theme_color_override("font_color")
 
 
 # ---------- Главное меню ----------
@@ -238,40 +344,39 @@ func _show_menu() -> void:
 	top_bar.visible = false
 	side.visible = false
 	hint_lbl.text = ""
+	dialog.visible = false
 	menu.visible = true
 	_clear(menu_box)
 	var title := UiTheme.label("Столетия", 44, Color("#f5c518"))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	menu_box.add_child(title)
-	var sub := UiTheme.label("Геополитическая стратегия: державы, торговля, войны и союзы.", 14, UiTheme.MUTED)
+	var sub := _note("Геополитическая стратегия: державы, торговля, войны и союзы.")
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.autowrap_mode = TextServer.AUTOWRAP_WORD
 	menu_box.add_child(sub)
-	menu_box.add_child(UiTheme.group("Размер мира"))
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 8)
+	var has_save := FileAccess.file_exists(SAVE_PATH)
+	if has_save:
+		menu_box.add_child(_btn("Продолжить игру", _load_game, true))
+	menu_box.add_child(UiTheme.group("Новая игра: размер мира"))
+	var grid := _grid2()
 	menu_box.add_child(grid)
 	for k in WorldGen.SIZE_ORDER:
 		var S: Dictionary = WorldGen.SIZES[k]
 		var b := Button.new()
 		b.text = "%s\n%d держав · ~%d провинций" % [S.name, S.nations, S.provinces]
-		b.custom_minimum_size = Vector2(190, 56)
+		b.custom_minimum_size = Vector2(200, 56)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.toggle_mode = true
-		b.button_pressed = k == size_key
 		b.pressed.connect(func():
 			size_key = k
 			_show_menu())
 		if k == size_key:
 			UiTheme.primary(b)
 		grid.add_child(b)
-	menu_box.add_child(_btn("Создать новый мир", _create_world, true))
+	menu_box.add_child(_btn("Создать новый мир", _create_world, not has_save))
 	menu_box.add_child(_btn("Выйти", func(): get_tree().quit()))
 
 
 func _create_world() -> void:
+	menu.visible = true
 	_clear(menu_box)
 	var l := UiTheme.label("Создаём мир…", 20, Color("#ffd84a"))
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -280,6 +385,39 @@ func _create_world() -> void:
 	await get_tree().process_frame
 	_new_world(randi(), size_key)
 	_start_pick()
+
+
+# ---------- Сохранение ----------
+
+func _save_game() -> void:
+	if not game or game.player < 0 or mode != "play":
+		return
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(game.sim.to_save()))
+		f.close()
+
+
+func _load_game() -> void:
+	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if not f:
+		toast("Сохранение не найдено.")
+		return
+	var data = JSON.parse_string(f.get_as_text())
+	f.close()
+	if typeof(data) != TYPE_DICTIONARY:
+		toast("Сохранение повреждено.")
+		return
+	_clear(menu_box)
+	var l := UiTheme.label("Загружаем мир…", 20, Color("#ffd84a"))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_box.add_child(l)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_new_world(int(data.seed), String(data.size), data)
+	pick_nation = game.player
+	_enter_play()
+	toast("Игра загружена.")
 
 
 # ---------- Выбор страны ----------
@@ -295,16 +433,14 @@ func _start_pick() -> void:
 
 func _show_pick_panel() -> void:
 	side.visible = true
+	side_back.visible = false
+	side_title.text = "Выбор страны"
 	_clear(side_body)
 	if pick_nation < 0:
-		side_title.text = "Выбор страны"
-		var l := UiTheme.label("Нажмите на цветную страну на карте. Светлые земли — вольные племена.", 14, UiTheme.MUTED)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD
-		side_body.add_child(l)
+		side_body.add_child(_note("Нажмите на цветную страну на карте. Светлые земли — вольные племена."))
 	else:
-		side_title.text = "Выбор страны"
 		_nation_head(pick_nation)
-		_nation_tiles(pick_nation)
+		_nation_tiles(pick_nation, true)
 		side_body.add_child(_btn("Играть за эту страну", _begin_play, true))
 	side_body.add_child(_btn("Случайная страна", func():
 		pick_nation = randi() % world["nations"].size()
@@ -315,53 +451,182 @@ func _show_pick_panel() -> void:
 
 func _begin_play() -> void:
 	game.player = pick_nation
+	_enter_play()
+	toast("Время на паузе. Нажмите 1×, чтобы оно пошло.")
+
+
+func _enter_play() -> void:
 	mode = "play"
+	menu.visible = false
 	hint_lbl.text = ""
 	top_bar.visible = true
 	map.select(-1)
 	_close_side()
 	top_flag.setup(world, game.player, Vector2(30, 20))
-	_set_speed(1)
+	var cap: int = world["nations"][game.player]["capital"]
+	if cap >= 0:
+		camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
+	game.speed = 1
 	game.paused = true
 	_update_hud()
-	toast("Время на паузе. Нажмите 1×, чтобы оно пошло.")
+	_save_game()
 
 
-# ---------- Панели ----------
+# ---------- Боковая панель ----------
 
-func _nation_head(id: int) -> void:
+func _open_panel(kind: String, arg := -1, push := false) -> void:
+	if mode != "play":
+		return
+	if push and side.visible and panel != "":
+		_history.append([panel, panel_arg])
+	elif not push:
+		_history.clear()
+	panel = kind
+	panel_arg = arg
+	_render_panel()
+
+
+func _side_back() -> void:
+	if _history.is_empty():
+		_close_side()
+		return
+	var h: Array = _history.pop_back()
+	panel = h[0]
+	panel_arg = h[1]
+	_render_panel()
+
+
+func _render_panel(keep_scroll := false) -> void:
+	var sc := side_scroll.scroll_vertical
+	side.visible = true
+	side_back.visible = _history.size() > 0
+	_clear(side_body)
+	for k in nav_btns:
+		if k == panel:
+			UiTheme.primary(nav_btns[k])
+		else:
+			_plain(nav_btns[k])
+	match panel:
+		"province":
+			_panel_province(panel_arg)
+		"army_one":
+			_panel_army_one(panel_arg)
+		"nation":
+			_panel_nation(panel_arg)
+		"realm":
+			_panel_realm()
+		"army":
+			_panel_army()
+		"diplomacy":
+			_panel_diplomacy()
+		"economy":
+			_panel_economy()
+		"news":
+			_panel_news()
+		"build":
+			_panel_build()
+	if keep_scroll:
+		await get_tree().process_frame
+		side_scroll.scroll_vertical = sc
+
+
+func _close_side() -> void:
+	side.visible = false
+	panel = ""
+	_history.clear()
+	if map:
+		map.select(-1)
+	for k in nav_btns:
+		_plain(nav_btns[k])
+
+
+func _refresh_panel() -> void:
+	if side.visible and mode == "play" and panel != "":
+		_render_panel(true)
+
+
+# ---------- Общие блоки ----------
+
+func _fmt(v: float) -> String:
+	var n := int(round(v))
+	var s := str(absi(n))
+	var out := ""
+	while s.length() > 3:
+		out = " " + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return ("-" if n < 0 else "") + s + out
+
+
+func _men(units: int) -> String:
+	return _fmt(units * 1000) + " воинов"
+
+
+func _nation_head(id: int, right := "") -> void:
 	var n: Dictionary = world["nations"][id]
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
 	h.add_child(FlagRect.new().setup(world, id, Vector2(54, 36)))
 	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", 0)
-	v.add_child(UiTheme.label(n.name, 17))
-	v.add_child(UiTheme.label(WorldGen.GOVS[n.gov]["name"] + " · " + WorldGen.GOVS[n.gov]["note"], 12, UiTheme.MUTED))
+	var nm := UiTheme.label(n.name, 17)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(nm)
+	var gov: Dictionary = WorldGen.GOVS[n.gov]
+	v.add_child(_note(gov.name + " · " + gov.note))
 	h.add_child(v)
+	if right != "":
+		h.add_child(UiTheme.label(right, 16, _rel_color(game.sim.rel(game.player, id))))
 	side_body.add_child(h)
 	side_body.add_child(HSeparator.new())
 
 
-func _nation_tiles(id: int) -> void:
+func _rel_color(r: int) -> Color:
+	if r >= 50:
+		return Color("#7fd38a")
+	if r >= 10:
+		return Color("#e8d27a")
+	if r > -30:
+		return Color("#f0c050")
+	return Color("#ff8a7a")
+
+
+func _ruler_block(id: int) -> void:
+	var n: Dictionary = world["nations"][id]
+	if not n.has("ruler"):
+		return
+	var r: Dictionary = n.ruler
+	var age: int = game.year - int(r.born)
+	var c := _card("")
+	c.add_child(UiTheme.label("%s %s" % [Sim.RULER_TITLE[n.gov], r.name], 15))
+	c.add_child(_note("%d %s, правит с %d года" % [age, Sim.plural(age, "год", "года", "лет"), int(r.since)]))
+
+
+func _nation_tiles(id: int, simple := false) -> void:
 	var eco := game.economy(id)
 	var n: Dictionary = world["nations"][id]
-	side_body.add_child(UiTheme.tiles([
+	var list: Array = [
 		["Провинции", eco.provinces],
-		["Войско", "%d тыс." % eco.army],
-		["Казна", "%d" % int(n.gold)],
-		["Народ", "%.1f млн" % (eco.pop * 100 / 1000000.0)],
-		["Доход", "%+d" % int(eco.net), Color("#7fd38a") if eco.net >= 0 else Color("#ff8a7a")],
+		["Войско", "%d тыс." % game.sim.strength(id)],
+		["Казна", _fmt(n.gold)],
 		["Порядок", int(n.stability)],
-	]))
+		["За год", ("+" if eco.net >= 0 else "") + _fmt(eco.net), Color("#7fd38a") if eco.net >= 0 else Color("#ff8a7a")],
+	]
+	if not simple and id != game.player:
+		var r := game.sim.rel(game.player, id)
+		list.append(["Отношения", "%+d" % r, _rel_color(r)])
+	else:
+		list.append(["Народ", "%.1f млн" % (eco.pop * 100 / 1000000.0)])
+	side_body.add_child(UiTheme.tiles(list))
 
 
-func _show_province(pid: int) -> void:
+# ---------- Провинция ----------
+
+func _panel_province(pid: int) -> void:
 	var p: Dictionary = world["provinces"][pid]
-	side.visible = true
 	side_title.text = p.name
-	_clear(side_body)
 	var owner: int = p.owner
+	var me := game.player
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 10)
 	h.add_child(FlagRect.new().setup(world, owner, Vector2(36, 24)))
@@ -373,46 +638,599 @@ func _show_province(pid: int) -> void:
 		["Войско", "%d тыс." % p.army],
 		["Народ", "%d тыс." % int(p.pop * 100 / 1000.0)],
 	]))
-	side_body.add_child(UiTheme.group("Край"))
-	side_body.add_child(UiTheme.row("Местность", WorldGen.TERRAIN[p.terrain]["name"]))
-	side_body.add_child(UiTheme.row("Берег", "есть, можно строить порт" if p.coastal else "нет"))
-	side_body.add_child(UiTheme.row("Стены", str(p.fort) if p.fort > 0 else "нет"))
-	side_body.add_child(UiTheme.row("Соседних провинций", str(p.nb.size())))
-	if owner >= 0 and owner != game.player and mode == "play":
-		side_body.add_child(_btn("О стране: " + world["nations"][owner]["base"], _show_nation.bind(owner)))
-	if owner >= 0 and owner == game.player:
-		var l := UiTheme.label("Это ваша провинция. Стройки, наём и походы появятся на следующем этапе переноса.", 13, UiTheme.MUTED)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD
-		side_body.add_child(l)
+	var c := _card("Край")
+	c.add_child(UiTheme.row("Местность", WorldGen.TERRAIN[p.terrain]["name"]))
+	c.add_child(UiTheme.row("Стены", str(p.fort) if p.fort > 0 else "нет"))
+	c.add_child(UiTheme.row("Фермы", str(p.get("farm", 0)) if p.get("farm", 0) > 0 else "нет"))
+	c.add_child(UiTheme.row("Берег", "есть" if p.coastal else "нет"))
+	var occ := 0
+	for sid in p.subs:
+		if world["subs"][sid].occ >= 0:
+			occ += 1
+	c.add_child(UiTheme.row("Поселения", ("%d, занято врагом %d" % [p.subs.size(), occ]) if occ > 0 else str(p.subs.size())))
+	if owner == me:
+		var n: Dictionary = world["nations"][me]
+		var rc := _card("Нанять войско")
+		rc.add_child(_note("Отряд — 1000 воинов, %d монет. Людей для найма: %d тыс." % [int(Sim.UNIT_COST), int(n.manpower)]))
+		var g := _grid2()
+		rc.add_child(g)
+		for k in [1, 5, 10, 25]:
+			g.add_child(_fit(_btn("+%d тыс. · %d мон." % [k, int(k * Sim.UNIT_COST)], func():
+				var r := game.sim.recruit(me, pid, k)
+				toast(("Нанято: %s." % _men(r.count)) if r.ok else r.why)
+				_after_action(), false, n.gold < Sim.UNIT_COST)))
+		if p.army > 0:
+			var mc := _card("Войско в городе: " + _men(p.army))
+			var g2 := _grid2()
+			mc.add_child(g2)
+			g2.add_child(_fit(_btn("Вывести всех в поле", func(): _muster(pid, false), true)))
+			g2.add_child(_fit(_btn("Вывести половину", func(): _muster(pid, true), false, p.army < 2)))
+		var bc := _card("Стройки")
+		if p.get("build"):
+			var b: Dictionary = p.build
+			bc.add_child(_note("Строится: %s. Осталось %d мес." % [Sim.BUILDS[b.t]["name"], int(b.left)], UiTheme.TEXT))
+		else:
+			for kind in ["dev", "fort", "farm"]:
+				var cb := game.sim.can_build(me, p, kind)
+				var label := "%s · %d мон. · %d мес." % [Sim.BUILDS[kind]["name"], int(game.sim.build_cost(p, kind)), int(Sim.BUILDS[kind]["months"])]
+				bc.add_child(_btn(label, func():
+					var r := game.sim.start_build(me, pid, kind)
+					toast("Стройка началась." if r.ok else r.why)
+					_after_action(), false, not cb.ok))
+	elif owner >= 0:
+		side_body.add_child(_btn("Дипломатия: " + world["nations"][owner]["name"], func(): _open_panel("nation", owner, true)))
+	else:
+		side_body.add_child(_note("Вольные земли можно занять без войны: выведите войско и пошлите его на их стойбище. Его защищают %s." % _men(p.army)))
 
 
-func _show_nation(id: int) -> void:
-	side.visible = true
-	side_title.text = world["nations"][id]["name"]
-	_clear(side_body)
-	_nation_head(id)
+func _after_action() -> void:
+	_update_hud()
+	_refresh_panel()
+	map._redraw()
+	_save_game()
+
+
+func _muster(pid: int, half: bool) -> void:
+	var r := game.sim.muster(game.player, pid, half)
+	if not r.ok:
+		toast(r.why)
+		return
+	_select_armies([r.army.id])
+	_update_hud()
+
+
+# ---------- Войска ----------
+
+func _select_armies(ids: Array) -> void:
+	map.sel_armies = ids
+	map.preview = []
+	if ids.is_empty():
+		hint_lbl.text = ""
+	else:
+		hint_lbl.text = "Нажмите, куда идти (или правой кнопкой). Войско можно и перетащить."
+		if ids.size() == 1:
+			_open_panel("army_one", ids[0])
+	map._redraw()
+
+
+func _on_army_clicked(aid: int) -> void:
+	var a: Dictionary = game.sim.army_by_id(aid)
+	if a.is_empty():
+		return
+	if a.owner == game.player:
+		if map.sel_armies == [aid]:
+			_select_armies([])
+		else:
+			_select_armies([aid])
+	else:
+		_open_panel("army_one", aid)
+
+
+func _on_army_dragged(aid: int, sub: int) -> void:
+	var a: Dictionary = game.sim.army_by_id(aid)
+	if a.is_empty() or sub < 0:
+		return
+	var r := game.sim.order_move(a, sub)
+	toast(("Войско идёт: %s." % _hours(r.hours)) if r.ok else r.why)
+	_select_armies([])
+
+
+func _on_garrison_clicked(pid: int) -> void:
+	var p: Dictionary = world["provinces"][pid]
+	if p.owner == game.player and p.army > 0:
+		_muster(pid, false)
+	else:
+		_on_province_clicked(pid, p.city, false)
+
+
+func _on_garrison_dragged(pid: int, sub: int) -> void:
+	var r := game.sim.muster(game.player, pid)
+	if not r.ok:
+		toast(r.why)
+		return
+	_on_army_dragged(r.army.id, sub)
+
+
+func _hours(h: float) -> String:
+	var hh := int(round(h))
+	if hh < 24:
+		return "%d ч." % hh
+	return "%d дн. %d ч." % [hh / 24, hh % 24]
+
+
+func _panel_army_one(aid: int) -> void:
+	var a: Dictionary = game.sim.army_by_id(aid)
+	if a.is_empty():
+		_close_side()
+		return
+	var own: bool = a.owner == game.player
+	side_title.text = "Ваше войско" if own else "Чужое войско"
+	_nation_head(a.owner)
+	var sb: Dictionary = world["subs"][a.at]
+	side_body.add_child(UiTheme.tiles([["Воинов", "%d тыс." % a.units], ["Стоит у", sb.name], ["В пути", _hours(game.sim.path_hours(a.path, a.at)) if not a.path.is_empty() else "нет"]]))
+	if not own:
+		return
+	var g := _grid2()
+	side_body.add_child(g)
+	g.add_child(_fit(_btn("Разделить 50 / 50", func():
+		game.sim.split(a)
+		_after_action(), false, a.units < 2)))
+	g.add_child(_fit(_btn("Стоять", func():
+		a.path = []
+		_after_action())))
+	var p: Dictionary = world["provinces"][sb.region]
+	if p.owner == game.player and sb.kind == "city" and a.path.is_empty():
+		g.add_child(_fit(_btn("Оставить в городе", func():
+			game.sim.disband_into_city(a)
+			_select_armies([])
+			_close_side()
+			map._redraw())))
+	side_body.add_child(_note("Чтобы послать войско, нажмите на карту или перетащите фигурку. Чужие земли можно брать только у тех, с кем идёт война, и у вольных племён."))
+
+
+func _panel_army() -> void:
+	side_title.text = "Армия"
+	var me := game.player
+	var field: Array = game.sim.armies_of(me)
+	var towns: Array = game.sim.provinces_of(me).filter(func(p): return p.army > 0)
+	var in_field := 0
+	for a in field:
+		in_field += a.units
+	var in_towns := 0
+	for p in towns:
+		in_towns += p.army
+	side_body.add_child(UiTheme.tiles([["В поле · %d арм." % field.size(), "%d тыс." % in_field], ["В городах", "%d тыс." % in_towns], ["Для найма", "%d тыс." % int(world["nations"][me].manpower)]]))
+	var ids: Array = field.map(func(a): return a.id)
+	var g := _grid2()
+	side_body.add_child(g)
+	g.add_child(_fit(_btn("Выбрать все армии", func(): _select_armies(ids), false, ids.is_empty())))
+	g.add_child(_fit(_btn("Объединить все в одну", func():
+		var m := game.sim.merge(ids)
+		if not m.is_empty():
+			toast("Армии объединены: %s." % _men(m.units))
+		_after_action(), true, ids.size() < 2)))
+	var c := _card("В поле")
+	if field.is_empty():
+		c.add_child(_note("Войск в поле нет. Выведите их из города ниже."))
+	for a in field:
+		var where: String = ("идёт, ещё " + _hours(game.sim.path_hours(a.path, a.at))) if not a.path.is_empty() else ("стоит у " + world["subs"][a.at].name)
+		c.add_child(UiTheme.row(_men(a.units), where))
+		var gg := _grid2()
+		c.add_child(gg)
+		var aid: int = a.id
+		gg.add_child(_fit(_btn("Выбрать и показать", func():
+			camera.position = map.army_pos(game.sim.army_by_id(aid))
+			_select_armies([aid]))))
+		gg.add_child(_fit(_btn("50 / 50", func():
+			game.sim.split(game.sim.army_by_id(aid))
+			_after_action(), false, a.units < 2)))
+	var c2 := _card("В городах")
+	if towns.is_empty():
+		c2.add_child(_note("В городах войск нет. Наймите их в панели провинции."))
+	for p in towns:
+		c2.add_child(UiTheme.row(p.name, _men(p.army)))
+		var pid: int = p.id
+		var gg2 := _grid2()
+		c2.add_child(gg2)
+		gg2.add_child(_fit(_btn("Вывести всех", func(): _muster(pid, false), true)))
+		gg2.add_child(_fit(_btn("Половину", func(): _muster(pid, true), false, p.army < 2)))
+
+
+# ---------- Страна, экономика, стройки ----------
+
+func _panel_realm() -> void:
+	var me := game.player
+	var n: Dictionary = world["nations"][me]
+	side_title.text = "Ваша страна"
+	_nation_head(me)
+	_ruler_block(me)
+	_nation_tiles(me)
+	var c := _card("Порядок: %d из 100" % int(n.stability))
+	var bar := ProgressBar.new()
+	bar.value = n.stability
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(0, 8)
+	c.add_child(bar)
+	c.add_child(_note("Войны и слишком большая держава снижают порядок, мирные годы повышают. От порядка зависит доход."))
+	_mood_card(me)
+
+
+func _mood_card(id: int) -> void:
+	var n: Dictionary = world["nations"][id]
+	var mt := game.sim.mood_target(id)
+	var c := _card("Довольство народа: %+d → %+d" % [int(n.mood), int(mt.target)])
+	for pt in mt.parts:
+		c.add_child(UiTheme.row(pt[0], "%+d" % int(pt[1])))
+	c.add_child(_note("Выше +50 доход больше, ниже −50 доход падает и порядок слабеет."))
+	var wv := int(n.weary)
+	var c2 := _card("Усталость от войны: %d%%" % wv)
+	var bar := ProgressBar.new()
+	bar.value = wv
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(0, 8)
+	c2.add_child(bar)
+	c2.add_child(_note("Растёт каждый месяц войны, после проигранных битв и когда враг на вашей земле. Доход до −40%, новобранцев до −50%. От 85% воины бегут. В мире проходит."))
+
+
+func _panel_economy() -> void:
+	var me := game.player
+	var n: Dictionary = world["nations"][me]
+	var eco := game.economy(me)
+	side_title.text = "Экономика"
+	side_body.add_child(UiTheme.tiles([["Казна", _fmt(n.gold)], ["Доход", "+" + _fmt(eco.income)], ["Войско", "−" + _fmt(eco.upkeep)]]))
+	var c := _card("Хозяйство")
+	c.add_child(UiTheme.row("Итого за год", ("+" if eco.net >= 0 else "") + _fmt(eco.net)))
+	c.add_child(UiTheme.row("Торговля", "+" + _fmt(eco.trade)))
+	c.add_child(UiTheme.row("Размер городов", str(eco.dev)))
+	c.add_child(UiTheme.row("Народ", "%.1f млн" % (eco.pop * 100 / 1000000.0)))
+	c.add_child(UiTheme.row("Новобранцы", "%d из %d тыс." % [int(n.manpower), int(eco.mp_cap)]))
+	var partners: Array = game.sim.partners_of(me).map(func(m): return m.base)
+	c.add_child(UiTheme.row("Договоры", ", ".join(partners) if partners.size() > 0 else "нет"))
+	_mood_card(me)
+
+
+func _panel_build() -> void:
+	var me := game.player
+	side_title.text = "Стройки"
+	var own: Array = game.sim.provinces_of(me)
+	var busy: Array = own.filter(func(p): return p.get("build"))
+	side_body.add_child(_note("Нажмите на область, чтобы строить: расширить город, стены или фермы."))
+	if busy.size() > 0:
+		var c := _card("Сейчас строится")
+		for p in busy:
+			var pid: int = p.id
+			c.add_child(_btn("%s · %s · ещё %d мес." % [p.name, Sim.BUILDS[p.build.t]["name"], int(p.build.left)], func(): _goto_province(pid)))
+	var c2 := _card("Можно строить")
+	own.sort_custom(func(a, b): return a.dev > b.dev)
+	for p in own:
+		if p.get("build"):
+			continue
+		var pid: int = p.id
+		c2.add_child(_btn("%s · город %d · стены %d · фермы %d" % [p.name, p.dev, p.fort, p.get("farm", 0)], func(): _goto_province(pid)))
+
+
+func _goto_province(pid: int) -> void:
+	var p: Dictionary = world["provinces"][pid]
+	camera.position = Vector2(p.x, p.y) * WorldGen.CELL
+	map.select(pid)
+	_open_panel("province", pid, true)
+
+
+# ---------- Новости ----------
+
+func _panel_news() -> void:
+	side_title.text = "Новости мира"
+	var tabs := [["all", "Все"], ["mine", "Моя страна"], ["war", "Войны"], ["ruler", "Правители"], ["culture", "Культура"], ["disaster", "Беды"], ["economy", "Богатство"]]
+	var fl := HFlowContainer.new()
+	fl.add_theme_constant_override("h_separation", 4)
+	fl.add_theme_constant_override("v_separation", 4)
+	side_body.add_child(fl)
+	for t in tabs:
+		var b := Button.new()
+		b.text = t[1]
+		if t[0] == news_tab:
+			UiTheme.primary(b)
+		var key: String = t[0]
+		b.pressed.connect(func():
+			news_tab = key
+			_refresh_panel())
+		fl.add_child(b)
+	var group := {"war": "war", "expand": "war", "bad": "disaster", "disaster": "disaster", "ruler": "ruler", "culture": "culture", "economy": "economy", "peace": "dip", "dip": "dip"}
+	var colors := {"war": Color("#ff8a7a"), "disaster": Color("#ff9a55"), "ruler": Color("#c3a2ff"), "culture": Color("#6fd0ea"), "economy": Color("#ffd84a"), "dip": Color("#9fd3a0")}
+	var list: Array = world["log"].duplicate()
+	list.reverse()
+	var shown := 0
+	for l in list:
+		var g: String = group.get(l.kind, "dip")
+		if news_tab == "mine" and not l.about.has(game.player):
+			continue
+		if news_tab != "all" and news_tab != "mine" and g != news_tab:
+			continue
+		var row := HBoxContainer.new()
+		var mark := ColorRect.new()
+		mark.color = colors.get(g, UiTheme.MUTED)
+		mark.custom_minimum_size = Vector2(3, 0)
+		row.add_child(mark)
+		var v := VBoxContainer.new()
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.add_theme_constant_override("separation", 0)
+		v.add_child(UiTheme.label("%s %d" % [Game.MONTHS[int(l.month)], int(l.year)], 11, UiTheme.MUTED))
+		v.add_child(_note(l.text, UiTheme.TEXT))
+		row.add_child(v)
+		side_body.add_child(row)
+		shown += 1
+		if shown >= 120:
+			break
+	if shown == 0:
+		side_body.add_child(_note("Пока ничего не произошло."))
+
+
+# ---------- Дипломатия ----------
+
+func _panel_diplomacy() -> void:
+	var me := game.player
+	side_title.text = "Дипломатия"
+	side_body.add_child(UiTheme.tiles([["Войны", game.sim.enemies_of(me).size()], ["Союзники", game.sim.allies_of(me).size()], ["Договоры", game.sim.partners_of(me).size()]]))
+	side_body.add_child(_note("Нажмите на страну в списке или прямо на карте."))
+	var groups := [["Война", []], ["Союзники", []], ["Соседи", []], ["Остальные", []]]
+	for n in world["nations"]:
+		if not n.alive or n.id == me:
+			continue
+		var gi := 3
+		if game.sim.at_war(me, n.id):
+			gi = 0
+		elif game.sim.allied(me, n.id):
+			gi = 1
+		elif game.sim.are_neighbors(me, n.id):
+			gi = 2
+		groups[gi][1].append(n)
+	for g in groups:
+		if g[1].is_empty():
+			continue
+		side_body.add_child(UiTheme.group(g[0]))
+		g[1].sort_custom(func(a, b): return game.sim.rel(me, a.id) > game.sim.rel(me, b.id))
+		for n in g[1]:
+			var row := Button.new()
+			row.custom_minimum_size = Vector2(0, 48)
+			var h := HBoxContainer.new()
+			h.set_anchors_preset(Control.PRESET_FULL_RECT)
+			h.offset_left = 8
+			h.offset_right = -8
+			h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			h.add_theme_constant_override("separation", 10)
+			var fr := FlagRect.new().setup(world, n.id, Vector2(27, 18))
+			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			h.add_child(fr)
+			var nm := UiTheme.label("%s\n%d пров. · войско %d тыс." % [n.name, game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)], 13)
+			nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			nm.clip_text = true
+			h.add_child(nm)
+			var r := game.sim.rel(me, n.id)
+			var rl := UiTheme.label("%+d" % r, 15, _rel_color(r))
+			rl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			h.add_child(rl)
+			row.add_child(h)
+			var nid: int = n.id
+			row.pressed.connect(func(): _open_panel("nation", nid, true))
+			side_body.add_child(row)
+
+
+func _panel_nation(id: int) -> void:
+	var me := game.player
+	var sim := game.sim
+	var n: Dictionary = world["nations"][id]
+	if not n.alive:
+		_open_panel("diplomacy")
+		return
+	side_title.text = n.name
+	var r := sim.rel(me, id)
+	_nation_head(id, "%+d" % r)
+	var chips: Array = []
+	if sim.at_war(me, id):
+		chips.append("Война")
+	if sim.allied(me, id):
+		chips.append("Союз")
+	if sim.trading(me, id):
+		chips.append("Торговля")
+	if sim.nap_left(me, id) > 0:
+		chips.append("Пакт: ещё %d мес." % sim.nap_left(me, id))
+	if sim.truce_left(me, id) > 0:
+		chips.append("Перемирие: ещё %d мес." % sim.truce_left(me, id))
+	if chips.size() > 0:
+		side_body.add_child(_note(" · ".join(chips), Color("#ffd84a")))
+	_ruler_block(id)
 	_nation_tiles(id)
+	var c := _card("Связи")
+	var al: Array = sim.allies_of(id).map(func(m): return m.base)
+	var en: Array = sim.enemies_of(id).map(func(m): return m.base)
+	c.add_child(UiTheme.row("Союзники", ", ".join(al) if al.size() > 0 else "нет"))
+	c.add_child(UiTheme.row("Воюет с", ", ".join(en) if en.size() > 0 else "ни с кем"))
+	c.add_child(UiTheme.row("Ваше войско", "%d тыс." % sim.strength(me)))
+	if sim.at_war(me, id):
+		var s := sim.war_score(me, id)
+		var how := "равная"
+		if s >= 8:
+			how = "вы побеждаете"
+		elif s >= 3:
+			how = "перевес у вас"
+		elif s <= -8:
+			how = "вы проигрываете"
+		elif s <= -3:
+			how = "перевес у врага"
+		c.add_child(UiTheme.row("Ход войны", how))
+		var pc := _card("Мирные переговоры")
+		pc.add_child(_note("Идёт война. Пока она не кончится, возможен только мир."))
+		pc.add_child(_btn("Предложить мир", func(): _propose("peace", id), true))
+		var price := sim.peace_price(me, id)
+		pc.add_child(_btn("Мир за выкуп · %s мон." % _fmt(price), func():
+			var res := sim.peace_with_payment(me, id)
+			toast("Мир заключён." if res.ok else res.why)
+			_after_action(), false, world["nations"][me].gold < price))
+		return
+	var tab: String = nation_tab.get(id, "rel")
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 2)
+	side_body.add_child(tabs)
+	for t in [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["war", "Война"]]:
+		var b := Button.new()
+		b.text = t[1]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if t[0] == tab:
+			UiTheme.primary(b)
+		var key: String = t[0]
+		b.pressed.connect(func():
+			nation_tab[id] = key
+			_refresh_panel())
+		tabs.add_child(b)
+	var box := _card("")
+	match tab:
+		"rel":
+			box.add_child(_note("Подарок улучшает отношения. Тёплые отношения нужны для союза (от +45) и пакта."))
+			box.add_child(_btn("Подарок · %d мон. · отношения +12" % int(Sim.GIFT), func():
+				var res := sim.gift(me, id)
+				toast("Подарок принят." if res.ok else res.why)
+				_after_action(), false, world["nations"][me].gold < Sim.GIFT))
+			box.add_child(_btn("Показать на карте", func(): _goto_province(world["nations"][id]["capital"])))
+		"trade":
+			if sim.trading(me, id):
+				box.add_child(_note("Торговый договор действует: обе страны получают монеты каждый год. Война его разрывает."))
+				box.add_child(_danger(_btn("Разорвать договор", func():
+					sim.end_trade(me, id)
+					_after_action())))
+			else:
+				box.add_child(_note("Купцы ходят между странами, обе получают монеты каждый год. Без договоров доход ниже."))
+				box.add_child(_btn("Предложить торговый договор", func(): _propose("trade", id), true))
+		"union":
+			if sim.allied(me, id):
+				box.add_child(_note("Вы союзники: защищаете друг друга."))
+				box.add_child(_danger(_btn("Разорвать союз", func():
+					sim.break_alliance(me, id)
+					_after_action())))
+			else:
+				box.add_child(_note("Союзники вступают в войны друг за друга. Пакт о ненападении запрещает нападать 10 лет."))
+				box.add_child(_btn("Предложить союз", func(): _propose("alliance", id), true))
+				if sim.nap_left(me, id) <= 0:
+					box.add_child(_btn("Пакт о ненападении", func(): _propose("nap", id)))
+		"war":
+			box.add_child(UiTheme.row("Их войско", "%d тыс." % sim.strength(id)))
+			box.add_child(UiTheme.row("Ваше войско", "%d тыс." % sim.strength(me)))
+			box.add_child(_note("Война разорвёт торговлю с ними, их союзники вступят в войну. Войско на войне на 30% дороже, народ устаёт, а земли, куда придёт враг, разоряются."))
+			var cd := sim.can_declare(me, id)
+			if not cd.ok:
+				box.add_child(_note(cd.why, Color("#f0c050")))
+			box.add_child(_danger(_btn("Объявить войну", func(): _confirm_war(id), false, not cd.ok)))
 
 
-func _close_side() -> void:
-	side.visible = false
-	if map:
-		map.select(-1)
+func _propose(kind: String, id: int) -> void:
+	var res := game.sim.propose(kind, game.player, id)
+	var names := {"peace": "Мир", "alliance": "Союз", "nap": "Пакт", "trade": "Торговый договор"}
+	if res.ok:
+		toast("%s: согласны. %s" % [names[kind], res.get("why", "")])
+	else:
+		toast("%s: отказ. %s" % [names[kind], res.why])
+	_after_action()
 
 
-func _on_province_clicked(pid: int) -> void:
+func _confirm_war(id: int) -> void:
+	var n: Dictionary = world["nations"][id]
+	var allies: Array = game.sim.allies_of(id).map(func(m): return m.base)
+	_open_dialog("Объявить войну?")
+	dialog_box.add_child(_note("Против: %s. Их союзники тоже вступят в войну: %s." % [n.name, ", ".join(allies) if allies.size() > 0 else "союзников нет"], UiTheme.TEXT))
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	dialog_box.add_child(h)
+	h.add_child(_fit(_btn("Отмена", func(): dialog.visible = false)))
+	h.add_child(_fit(_danger(_btn("Объявить войну", func():
+		var r := game.sim.declare_war(game.player, id)
+		dialog.visible = false
+		toast("Война объявлена." if r.ok else r.why)
+		_after_action()))))
+
+
+func _open_dialog(title: String) -> void:
+	_clear(dialog_box)
+	dialog.visible = true
+	var t := UiTheme.label(title, 22, Color("#f5c518"))
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	dialog_box.add_child(t)
+
+
+## Послы ждут ответа: время стоит
+func _show_pending() -> void:
+	var pend: Array = world["pending"]
+	if pend.is_empty() or dialog.visible:
+		return
+	_open_dialog("Послы ждут ответа")
+	var texts := {"peace": "предлагает мир. Будет перемирие на 10 лет.", "alliance": "предлагает союз: вы будете защищать друг друга.",
+		"nap": "предлагает пакт о ненападении на 10 лет.", "trade": "предлагает торговый договор: обе страны получат монеты."}
+	var r: Dictionary = pend[0]
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	h.add_child(FlagRect.new().setup(world, int(r.from), Vector2(30, 20)))
+	var l := _note("%s %s" % [world["nations"][int(r.from)]["name"], texts.get(r.type, "")], UiTheme.TEXT)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(l)
+	dialog_box.add_child(h)
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 8)
+	dialog_box.add_child(hb)
+	hb.add_child(_fit(_btn("Отказать", func(): _answer(false))))
+	hb.add_child(_fit(_btn("Согласиться", func(): _answer(true), true)))
+	dialog_box.add_child(_note("Пока вы не ответите, время стоит."))
+
+
+func _answer(yes: bool) -> void:
+	game.sim.answer_pending(0, yes)
+	dialog.visible = false
+	_after_action()
+	_show_pending()
+
+
+# ---------- Нажатия на карту ----------
+
+func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
+	if mode == "pick":
+		if pid < 0:
+			return
+		var o: int = world["provinces"][pid]["owner"]
+		pick_nation = o
+		map.select(world["nations"][o]["capital"] if o >= 0 else pid)
+		_show_pick_panel()
+		return
+	if mode != "play":
+		return
+	if map.sel_armies.size() > 0 and sub >= 0:
+		var ok_any := false
+		var why := ""
+		var hours := 0.0
+		for aid in map.sel_armies:
+			var a: Dictionary = game.sim.army_by_id(aid)
+			if a.is_empty():
+				continue
+			var r := game.sim.order_move(a, sub)
+			if r.ok:
+				ok_any = true
+				hours = maxf(hours, r.hours)
+			else:
+				why = r.why
+		toast(("Войско идёт: %s." % _hours(hours)) if ok_any else why)
+		_select_armies([])
+		if panel == "army_one":
+			_close_side()
+		return
+	if right:
+		return
 	if pid < 0:
 		_close_side()
 		return
 	map.select(pid)
-	if mode == "pick":
-		var o: int = world["provinces"][pid]["owner"]
-		pick_nation = o
-		if o >= 0:
-			map.select(world["nations"][o]["capital"])
-		_show_pick_panel()
-	elif mode == "play":
-		_show_province(pid)
+	var o2: int = world["provinces"][pid].owner
+	if panel in ["diplomacy", "nation"] and o2 >= 0 and o2 != game.player:
+		_open_panel("nation", o2, true)
+	else:
+		_open_panel("province", pid)
 
 
 # ---------- Время и верхняя панель ----------
@@ -428,30 +1246,68 @@ func _set_speed(s: int) -> void:
 	_update_hud()
 
 
-func _update_hud() -> void:
-	if not game or game.player < 0:
-		return
-	var n: Dictionary = world["nations"][game.player]
-	var eco := game.economy(game.player)
-	lbl_nation.text = n.name
-	lbl_date.text = game.date_text() + (" · пауза" if game.paused else "")
-	lbl_gold.text = "Монеты %d  (%+d в год)" % [int(n.gold), int(eco.net)]
-	pause_btn.text = "Пуск" if game.paused else "Пауза"
-	for s in speed_btns:
-		var b: Button = speed_btns[s]
-		if s == game.speed and not game.paused:
-			UiTheme.primary(b)
-		else:
-			b.remove_theme_stylebox_override("normal")
-			b.remove_theme_stylebox_override("hover")
-			b.remove_theme_color_override("font_color")
+func _on_hour() -> void:
+	if game.hour == 0:
+		_update_hud()
 
 
 func _on_month() -> void:
 	_update_hud()
+	_refresh_panel()
+	_save_game()
+	_show_pending()
+
+
+func _on_sim_event(kind: String, data: Dictionary) -> void:
+	var me := game.player
+	match kind:
+		"toast":
+			toast(data.text)
+		"captured":
+			if data.by == me:
+				toast("Взята провинция %s." % world["provinces"][data.pid].name)
+			elif data.from == me:
+				toast("Враг взял вашу провинцию %s!" % world["provinces"][data.pid].name)
+		"repelled":
+			if data.att == me:
+				toast("Штурм %s отбит." % world["provinces"][data.pid].name)
+			elif data.def == me:
+				toast("Вы отбили штурм %s." % world["provinces"][data.pid].name)
+		"battle":
+			if data.mine:
+				toast("Битва у %s: %s." % [world["subs"][data.sub].name, "победа" if data.won_by == me else "поражение"])
+		"built":
+			toast("Стройка в %s закончена." % world["provinces"][data.pid].name)
+		"fallen":
+			if data.id == me:
+				game.paused = true
+				_open_dialog("Держава пала")
+				dialog_box.add_child(_note("Ваша страна исчезла с карты.", UiTheme.TEXT))
+				dialog_box.add_child(_btn("Новая игра", func():
+					DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+					_show_menu(), true))
+
+
+func _update_hud() -> void:
+	if not game or game.player < 0:
+		return
+	var me := game.player
+	var n: Dictionary = world["nations"][me]
+	var eco := game.economy(me)
+	lbl_nation.text = n.name
+	lbl_date.text = game.date_text() + (" · пауза" if game.paused else "")
+	lbl_stats.text = "Монеты %s (%s%s)   Войско %d тыс.   Порядок %d   Настроение %+d   Усталость %d%%" % [_fmt(n.gold), "+" if eco.net >= 0 else "", _fmt(eco.net), game.sim.strength(me), int(n.stability), int(n.mood), int(n.weary)]
+	pause_btn.text = "Пуск" if game.paused else "Пауза"
+	for s in speed_btns:
+		if s == game.speed and not game.paused:
+			UiTheme.primary(speed_btns[s])
+		else:
+			_plain(speed_btns[s])
 
 
 func _show_game_menu() -> void:
+	if mode != "play":
+		return
 	game.paused = true
 	_update_hud()
 	menu.visible = true
@@ -460,19 +1316,36 @@ func _show_game_menu() -> void:
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	menu_box.add_child(t)
 	menu_box.add_child(_btn("Вернуться в игру", func(): menu.visible = false, true))
-	menu_box.add_child(_btn("Новая игра", _show_menu))
-	menu_box.add_child(_btn("Выйти", func(): get_tree().quit()))
+	menu_box.add_child(_btn("Сохранить игру", func():
+		_save_game()
+		toast("Игра сохранена.")))
+	menu_box.add_child(_btn("Выйти в главное меню", func():
+		_save_game()
+		_show_menu()))
+	menu_box.add_child(_btn("Выйти из игры", func():
+		_save_game()
+		get_tree().quit()))
+	menu_box.add_child(_note("Игра сохраняется сама каждый месяц."))
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event.pressed:
 		return
-	if event.keycode == KEY_SPACE and mode == "play":
+	if event.keycode == KEY_SPACE and mode == "play" and not menu.visible:
 		_toggle_pause()
 	elif event.keycode == KEY_ESCAPE:
-		if menu.visible and mode == "play":
+		if dialog.visible and world["pending"].is_empty():
+			dialog.visible = false
+		elif menu.visible and mode == "play":
 			menu.visible = false
+		elif map.sel_armies.size() > 0:
+			_select_armies([])
 		elif side.visible and mode == "play":
-			_close_side()
+			_side_back()
 		elif mode == "play":
 			_show_game_menu()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+		_save_game()

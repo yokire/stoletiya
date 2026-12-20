@@ -3,7 +3,11 @@ extends Node2D
 ## Карта: окраска земель, бумага, границы, названия стран с флагами, войска в городах.
 ## Двигается мышью или пальцем, колесо и два пальца приближают.
 
-signal province_clicked(pid: int)
+signal province_clicked(pid: int, sub: int, right: bool)
+signal army_clicked(aid: int)
+signal army_dragged(aid: int, sub: int)
+signal garrison_clicked(pid: int)
+signal garrison_dragged(pid: int, sub: int)
 
 const CELL := WorldGen.CELL
 const SEA_SHALLOW := Color("#5f93ab")
@@ -15,6 +19,17 @@ var game: Game
 var camera: Camera2D
 var selected := -1
 var hover := -1
+var sel_armies: Array = []          # выбранные войска
+var preview: Array = []             # путь под курсором (номера поселений)
+var preview_bad := false
+var preview_from := -1
+var _img: Image
+var _sub_l: Array = []
+var _tokens: Array = []             # {kind, id, pos(world), r(экран)}
+var _borders_dirty := false
+var _borders_at := 0.0
+var _drag_tok: Dictionary = {}
+var _drag_now := Vector2.ZERO
 
 var _tex: ImageTexture
 var _paper: Sprite2D
@@ -47,6 +62,7 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	if _font is FontFile:
 		_font.multichannel_signed_distance_field = true
 	_build_texture()
+	_build_sub_borders()
 	_build_borders()
 	_build_labels()
 	_build_paper()
@@ -88,6 +104,8 @@ func _build_texture() -> void:
 	var tint := FastNoiseLite.new()
 	tint.seed = int(world["seed"]) + 3
 	tint.frequency = 0.05
+	_base = PackedColorArray()
+	_base.resize(N)
 	var data := PackedByteArray()
 	data.resize(N * 3)
 	for i in N:
@@ -99,15 +117,79 @@ func _build_texture() -> void:
 			var pr: Dictionary = P[p]
 			c = WorldGen.TERRAIN[pr.terrain]["color"]
 			c = c.darkened(tint.get_noise_2d(i % W, i / W) * 0.08)
-			if pr.owner >= 0:
-				c = c.lerp(nations[pr.owner]["color"], 0.62)
-			else:
-				c = c.lerp(FREE_TINT, 0.35)
+		_base[i] = c
+		if p >= 0:
+			c = _cell_color(i, p)
 		data[i * 3] = int(clampf(c.r, 0, 1) * 255)
 		data[i * 3 + 1] = int(clampf(c.g, 0, 1) * 255)
 		data[i * 3 + 2] = int(clampf(c.b, 0, 1) * 255)
-	var img := Image.create_from_data(W, H, false, Image.FORMAT_RGB8, data)
-	_tex = ImageTexture.create_from_image(img)
+	_img = Image.create_from_data(W, H, false, Image.FORMAT_RGB8, data)
+	_tex = ImageTexture.create_from_image(_img)
+
+
+var _base := PackedColorArray()
+
+
+func _cell_color(i: int, p: int) -> Color:
+	var pr: Dictionary = world["provinces"][p]
+	var c: Color = _base[i]
+	if pr.owner >= 0:
+		c = c.lerp(world["nations"][pr.owner]["color"], 0.62)
+	else:
+		c = c.lerp(FREE_TINT, 0.35)
+	var so: PackedInt32Array = world["sub_of"]
+	var sb: int = so[i]
+	if sb >= 0:
+		var occ: int = world["subs"][sb].occ
+		var W: int = world["W"]
+		if occ >= 0 and ((i % W + i / W) % 6) < 3:
+			c = c.lerp(world["nations"][occ]["color"], 0.75)
+	return c
+
+
+## Перекрасить провинцию после захвата или занятия деревень
+func update_province(pid: int, owner_changed := false) -> void:
+	for i in world["cells_of"][pid]:
+		_img.set_pixel(i % int(world["W"]), i / int(world["W"]), _cell_color(i, pid))
+	_tex.update(_img)
+	if owner_changed:
+		_borders_dirty = true
+	if selected == pid:
+		_sel_b = _province_outline(pid)
+		_sel_l = _smooth_chains(_sel_b)
+	_redraw()
+
+
+func _process(_delta: float) -> void:
+	if _borders_dirty and Time.get_ticks_msec() / 1000.0 - _borders_at > 1.0:
+		_borders_dirty = false
+		_borders_at = Time.get_ticks_msec() / 1000.0
+		_build_borders()
+		_build_labels()
+	if game and not game.paused:
+		_redraw()
+
+
+## Границы поселений внутри провинций: видны при сильном приближении
+func _build_sub_borders() -> void:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var so: PackedInt32Array = world["sub_of"]
+	var po: PackedInt32Array = world["prov_of"]
+	var segs := PackedVector2Array()
+	for y in H:
+		for x in W:
+			var i := y * W + x
+			var a := so[i]
+			if a < 0:
+				continue
+			if x + 1 < W and so[i + 1] >= 0 and so[i + 1] != a and po[i + 1] == po[i]:
+				segs.append(Vector2(x + 1, y) * CELL)
+				segs.append(Vector2(x + 1, y + 1) * CELL)
+			if y + 1 < H and so[i + W] >= 0 and so[i + W] != a and po[i + W] == po[i]:
+				segs.append(Vector2(x, y + 1) * CELL)
+				segs.append(Vector2(x + 1, y + 1) * CELL)
+	_sub_l = _smooth_chains(segs)
 
 
 ## Бумага: пятна и волокна старого пергамента, умножаются на краски
@@ -396,15 +478,49 @@ func _draw_top(ci: CanvasItem) -> void:
 	for l in _sel_l:
 		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
 		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
-	# Войска в провинциях: при приближении
+	_tokens.clear()
 	var P: Array = world["provinces"]
+	var S: Array = world["subs"]
+	var view := _view_rect()
+	# Границы деревень и посёлков внутри провинций
+	if z >= 2.0:
+		for l in _sub_l:
+			ci.draw_polyline(l, Color(0.2, 0.15, 0.1, 0.28), 0.7 * k, true)
+	# Поселения: дома у стран, юрты и типи у вольных племён
+	if z >= 2.4:
+		for sb in S:
+			var pos := Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
+			if not view.has_point(pos):
+				continue
+			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 2.2, 1.2, 2.2))
+			_draw_settlement(ci, sb, P[sb.region])
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Путь выбранных войск и предпросмотр пути
+	for aid in sel_armies:
+		var a: Dictionary = game.sim.army_by_id(aid)
+		if a.is_empty() or a.path.is_empty():
+			continue
+		var pts := PackedVector2Array([army_pos(a)])
+		for sid in a.path:
+			pts.append(_sub_pos(sid))
+		ci.draw_polyline(pts, Color(0, 0, 0, 0.4), 4.5 * k, true)
+		_dashed(ci, pts, Color("#fff3c4"), 2.4 * k, 9 * k)
+	if preview.size() > 0 and preview_from >= 0:
+		var pts2 := PackedVector2Array([_sub_pos(preview_from)])
+		for sid in preview:
+			pts2.append(_sub_pos(sid))
+		_dashed(ci, pts2, Color(1, 0.47, 0.47, 0.95) if preview_bad else Color(0.67, 1, 0.75, 0.95), 2.6 * k, 7 * k)
+		ci.draw_circle(pts2[pts2.size() - 1], 5 * k, Color(1, 0.47, 0.47) if preview_bad else Color(0.67, 1, 0.75))
+	# Войска в городах: значок у города, при приближении
 	if z >= 1.3:
-		# Рисуем в экранном масштабе: значки одного размера и чёткие
 		var fs := 12
 		for p in P:
 			if p.army <= 0:
 				continue
-			var pos := Vector2(p.x + 0.5, p.y + 0.5) * CELL
+			var cs: Dictionary = S[p.city]
+			var pos := Vector2(cs.x + 0.5, cs.y + 0.5) * CELL + Vector2(0, 12 * k)
+			if not view.has_point(pos):
+				continue
 			var is_cap: bool = p.owner >= 0 and world["nations"][p.owner]["capital"] == p.id
 			var txt := ("★ " if is_cap else "") + "%dк" % p.army
 			var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
@@ -414,7 +530,28 @@ func _draw_top(ci: CanvasItem) -> void:
 			ci.draw_rect(rect, Color(1, 0.98, 0.93, 0.95))
 			ci.draw_rect(rect, oc.darkened(0.2), false, 1.6)
 			ci.draw_string(_font, Vector2(-tw / 2, 4.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.12, 0.09, 0.06))
+			_tokens.append({"kind": "garrison", "id": p.id, "pos": pos, "r": maxf(14.0, tw / 2 + 6)})
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Войска в поле: фигурки цвета страны
+	for a in world.get("armies", []):
+		var pos := army_pos(a)
+		if not view.grow(40 * k).has_point(pos):
+			continue
+		var n: Dictionary = world["nations"][a.owner]
+		var picked: bool = sel_armies.has(a.id)
+		ci.draw_set_transform(pos, 0, Vector2(k, k))
+		_draw_pawn(ci, n.color, picked)
+		var txt := "%dк" % a.units
+		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var rect := Rect2(Vector2(-tw / 2 - 5, 8), Vector2(tw + 10, 16))
+		ci.draw_rect(rect, Color("#fff3c4") if picked else Color(1, 0.98, 0.93, 0.95))
+		ci.draw_rect(rect, (n.color as Color).darkened(0.25), false, 1.6)
+		ci.draw_string(_font, Vector2(-tw / 2, 20.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.12, 0.09, 0.06))
+		_tokens.append({"kind": "army", "id": a.id, "pos": pos, "r": 18.0})
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	if not _drag_tok.is_empty():
+		var start: Vector2 = _drag_tok.pos
+		ci.draw_line(start, _drag_now, Color(1, 0.85, 0.3, 0.8), 2 * k, true)
 	# Названия стран с флагами
 	for l in _labels:
 		var n: Dictionary = world["nations"][l.id]
@@ -514,19 +651,191 @@ func _unhandled_input(event: InputEvent) -> void:
 				_dragging = true
 				_moved = false
 				_press_pos = event.position
+				_drag_tok = {}
+				if event.button_index == MOUSE_BUTTON_LEFT:
+					var t := token_at(event.position)
+					if _own_token(t):
+						_drag_tok = t
 			else:
 				_dragging = false
-				if not _moved and event.button_index == MOUSE_BUTTON_LEFT and _touches.size() < 2:
-					province_clicked.emit(province_at_screen(event.position))
+				var tok := _drag_tok
+				_drag_tok = {}
+				if _touches.size() >= 2:
+					return
+				if not tok.is_empty() and _moved:
+					var sub := sub_at_screen(event.position)
+					preview = []
+					if tok.kind == "army":
+						army_dragged.emit(tok.id, sub)
+					else:
+						garrison_dragged.emit(tok.id, sub)
+				elif not _moved:
+					var right: bool = event.button_index == MOUSE_BUTTON_RIGHT
+					var t2 := token_at(event.position)
+					if not right and not t2.is_empty():
+						if t2.kind == "army":
+							army_clicked.emit(t2.id)
+						else:
+							garrison_clicked.emit(t2.id)
+					elif event.button_index != MOUSE_BUTTON_MIDDLE:
+						province_clicked.emit(province_at_screen(event.position), sub_at_screen(event.position), right)
+				_redraw()
 	elif event is InputEventMouseMotion:
 		if _dragging and _touches.size() < 2:
-			if event.position.distance_to(_press_pos) > 6:
+			if event.position.distance_to(_press_pos) > 8:
 				_moved = true
 			if _moved:
-				camera.position -= event.relative / camera.zoom.x
-				_clamp()
+				if not _drag_tok.is_empty():
+					_drag_now = _screen_to_world(event.position)
+					_update_preview_from_token(_drag_tok, sub_at_screen(event.position))
+				else:
+					camera.position -= event.relative / camera.zoom.x
+					_clamp()
 				_redraw()
-		else:
-			var h := province_at_screen(event.position)
+		elif sel_armies.size() > 0:
+			var h := sub_at_screen(event.position)
 			if h != hover:
 				hover = h
+				_update_preview_from_army(h)
+
+
+func _update_preview_from_token(t: Dictionary, sub: int) -> void:
+	if t.kind == "army":
+		var a: Dictionary = game.sim.army_by_id(t.id)
+		if a.is_empty():
+			return
+		_set_preview(a.owner, a.at, sub)
+	else:
+		var p: Dictionary = world["provinces"][t.id]
+		_set_preview(p.owner, p.city, sub)
+
+
+func _update_preview_from_army(sub: int) -> void:
+	if sel_armies.is_empty():
+		preview = []
+		return
+	var a: Dictionary = game.sim.army_by_id(sel_armies[0])
+	if a.is_empty():
+		preview = []
+		return
+	_set_preview(a.owner, a.at, sub)
+
+
+func _set_preview(owner: int, from: int, sub: int) -> void:
+	preview_from = from
+	if sub < 0 or sub == from:
+		preview = []
+		return
+	var path: Array = game.sim.find_path(owner, from, sub)
+	preview_bad = path.is_empty()
+	preview = path if not path.is_empty() else [sub]
+	_redraw()
+
+
+func _sub_pos(sid: int) -> Vector2:
+	var sb: Dictionary = world["subs"][sid]
+	return Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
+
+
+func army_pos(a: Dictionary) -> Vector2:
+	var p0 := _sub_pos(a.at)
+	if a.path.is_empty():
+		return p0
+	var f := clampf((float(a.prog) + game.hour_fraction()) / maxf(1.0, float(a.edge)), 0.0, 1.0)
+	return p0.lerp(_sub_pos(a.path[0]), f)
+
+
+func _view_rect() -> Rect2:
+	var vs := get_viewport_rect().size / camera.zoom.x
+	return Rect2(camera.position - vs / 2, vs)
+
+
+func _dashed(ci: CanvasItem, pts: PackedVector2Array, col: Color, width: float, dash: float) -> void:
+	for i in pts.size() - 1:
+		ci.draw_dashed_line(pts[i], pts[i + 1], col, width, dash, true)
+
+
+## Фигурка войска как шахматная пешка
+func _draw_pawn(ci: CanvasItem, col: Color, picked: bool) -> void:
+	var dark := col.darkened(0.45)
+	if picked:
+		ci.draw_circle(Vector2(0, -2), 16, Color(1, 0.85, 0.3, 0.35))
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(-9, 6), Vector2(9, 6), Vector2(5, -2), Vector2(-5, -2)]), col)
+	ci.draw_polyline(PackedVector2Array([Vector2(-9, 6), Vector2(9, 6), Vector2(5, -2), Vector2(-5, -2), Vector2(-9, 6)]), dark, 1.4, true)
+	ci.draw_circle(Vector2(0, -8), 6, col)
+	ci.draw_arc(Vector2(0, -8), 6, 0, TAU, 20, dark, 1.4, true)
+
+
+func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
+	var owner: int = p.owner
+	if owner < 0:
+		var yurt: bool = p.terrain == "plains"
+		var n := 3 if sb.kind == "city" else (2 if sb.kind == "town" else 1)
+		for i in n:
+			var off := Vector2((i - (n - 1) / 2.0) * 9, (i % 2) * 3)
+			if yurt:
+				ci.draw_rect(Rect2(off + Vector2(-4, -3), Vector2(8, 4)), Color("#ece0c2"))
+				ci.draw_colored_polygon(PackedVector2Array([off + Vector2(-4, -3), off + Vector2(0, -7), off + Vector2(4, -3)]), Color("#d6c39a"))
+				ci.draw_line(off + Vector2(-4, -3), off + Vector2(4, -3), Color("#9a3b22"), 1.0)
+				ci.draw_rect(Rect2(off + Vector2(-0.8, -2), Vector2(1.6, 3)), Color("#7a2e1a"))
+			else:
+				ci.draw_colored_polygon(PackedVector2Array([off + Vector2(0, -9), off + Vector2(5, 1), off + Vector2(-5, 1)]), Color("#e2cda2"))
+				ci.draw_line(off + Vector2(-3.4, -2), off + Vector2(3.4, -2), Color("#9a3b22"), 1.2)
+				ci.draw_line(off + Vector2(-1.5, -11), off + Vector2(1.5, -7), Color("#5a3a1e"), 0.8)
+				ci.draw_line(off + Vector2(1.5, -11), off + Vector2(-1.5, -7), Color("#5a3a1e"), 0.8)
+		return
+	var roof: Color = world["nations"][owner]["color"]
+	var spots: Array = [Vector2(0, 0)]
+	if sb.kind == "city":
+		spots = [Vector2(-7, 2), Vector2(7, 2), Vector2(-3, -4), Vector2(4, -4), Vector2(0, 6)].slice(0, mini(5, p.dev + 1))
+	elif sb.kind == "town":
+		spots = [Vector2(-4, 0), Vector2(4, 1), Vector2(0, -4)]
+	for o in spots:
+		ci.draw_rect(Rect2(o + Vector2(-3, -2), Vector2(6, 4)), Color("#efe4cc"))
+		ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-4, -2), o + Vector2(0, -6), o + Vector2(4, -2)]), roof)
+		ci.draw_rect(Rect2(o + Vector2(-3, -2), Vector2(6, 4)), Color(0.2, 0.15, 0.1, 0.8), false, 0.7)
+	if sb.kind == "city":
+		ci.draw_rect(Rect2(Vector2(-2.5, -11), Vector2(5, 10)), Color("#e6dccb"))
+		ci.draw_colored_polygon(PackedVector2Array([Vector2(-3.5, -11), Vector2(0, -16), Vector2(3.5, -11)]), roof)
+		if p.fort > 0:
+			ci.draw_arc(Vector2(0, 0), 13, 0, TAU, 28, Color(0.35, 0.3, 0.25, 0.9), 1.6, true)
+		if world["nations"][owner]["capital"] == p.id:
+			ci.draw_line(Vector2(0, -16), Vector2(0, -26), Color(0.15, 0.1, 0.06), 1.0)
+			Flags.draw(ci, world, owner, Rect2(Vector2(0, -26), Vector2(10.5, 7)))
+	if sb.occ >= 0:
+		ci.draw_line(Vector2(7, 2), Vector2(7, -9), Color(0.15, 0.1, 0.06), 1.0)
+		Flags.draw(ci, world, sb.occ, Rect2(Vector2(7, -9), Vector2(7.5, 5)))
+
+
+func token_at(sp: Vector2) -> Dictionary:
+	var wp := _screen_to_world(sp)
+	var k := 1.0 / camera.zoom.x
+	var best: Dictionary = {}
+	var best_d := INF
+	for i in range(_tokens.size() - 1, -1, -1):
+		var t: Dictionary = _tokens[i]
+		var d: float = wp.distance_to(t.pos) / k
+		if d < t.r + 6 and d < best_d:
+			best_d = d
+			best = t
+	return best
+
+
+func sub_at_screen(sp: Vector2) -> int:
+	var wp := _screen_to_world(sp)
+	var x := int(wp.x / CELL)
+	var y := int(wp.y / CELL)
+	var W: int = world["W"]
+	var H: int = world["H"]
+	if x < 0 or y < 0 or x >= W or y >= H:
+		return -1
+	return world["sub_of"][y * W + x]
+
+
+func _own_token(t: Dictionary) -> bool:
+	if t.is_empty() or game.player < 0:
+		return false
+	if t.kind == "army":
+		var a: Dictionary = game.sim.army_by_id(t.id)
+		return not a.is_empty() and a.owner == game.player
+	return world["provinces"][t.id].owner == game.player
