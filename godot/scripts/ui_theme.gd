@@ -11,6 +11,25 @@ const MUTED := Color("#b8ad8e")
 const BG := Color(0.047, 0.043, 0.031, 0.94)
 
 
+## Рукописные шрифты (свободная лицензия OFL, см. fonts/OFL.txt):
+## Caveat — для всего текста, Marck Script — для больших заголовков и названий стран
+static var _fonts := {}
+
+
+static func font(kind := "hand") -> Font:
+	if _fonts.has(kind):
+		return _fonts[kind]
+	var path: String = {"hand": "res://fonts/Caveat-Regular.ttf", "bold": "res://fonts/Caveat-Bold.ttf", "title": "res://fonts/MarckScript-Regular.ttf"}[kind]
+	var f: Font = load(path) if ResourceLoader.exists(path) else ThemeDB.fallback_font
+	_fonts[kind] = f
+	return f
+
+
+## Рукописные буквы мельче обычных: размер чуть больше, чтобы читалось
+static func fs(size: int) -> int:
+	return int(round(size * 1.28))
+
+
 static func box(bg: Color, border: Color, width := 1, radius := 3, pad := 8) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
@@ -88,7 +107,8 @@ static func divider(strong := true) -> Control:
 
 static func make() -> Theme:
 	var t := Theme.new()
-	t.default_font_size = 15
+	t.default_font = font("hand")
+	t.default_font_size = fs(15)
 	t.set_color("font_color", "Label", TEXT)
 	t.set_color("font_color", "Button", TEXT)
 	t.set_color("font_hover_color", "Button", Color("#ffe27a"))
@@ -132,7 +152,11 @@ static func primary(b: Button) -> Button:
 static func label(text: String, size := 15, color := TEXT) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.add_theme_font_size_override("font_size", size)
+	if size >= 22:
+		l.add_theme_font_override("font", font("title"))
+	elif size >= 17:
+		l.add_theme_font_override("font", font("bold"))
+	l.add_theme_font_size_override("font_size", fs(size))
 	l.add_theme_color_override("font_color", color)
 	return l
 

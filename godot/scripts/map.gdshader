@@ -162,11 +162,16 @@ vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
 		float sh = (h - vn(q * 0.7 + vec2(0.2))) * 1.6;
 		m += sh * 0.35 + 0.06 * (vn(q * 2.5) - 0.5);
 	} else if (b == 4) {
-		// Горы: острые гребни и скалы
-		float r = 1.0 - abs(2.0 * vn(q * 1.1) - 1.0);
-		float r2 = 1.0 - abs(2.0 * vn(q * 2.3 + 5.0) - 1.0);
-		float sh = (vn(q * 1.1) - vn(q * 1.1 + vec2(0.18))) * 1.8;
-		m = 0.84 + 0.22 * r * r + 0.08 * r2 + sh * 0.3;
+		// Горы: острые гребни, тени склонов и снег на вершинах — непроходимый хребет
+		float r = 1.0 - abs(2.0 * vn(q * 0.55) - 1.0);
+		float r2 = 1.0 - abs(2.0 * vn(q * 1.3 + 5.0) - 1.0);
+		float r3 = 1.0 - abs(2.0 * vn(q * 2.9 + 9.0) - 1.0);
+		float ridge = r * r * 0.6 + r2 * r2 * 0.3 + r3 * 0.1;
+		float sh = (vn(q * 0.55) - vn(q * 0.55 + vec2(0.12))) * 3.0 + (vn(q * 1.3 + 5.0) - vn(q * 1.3 + 5.12)) * 1.5;
+		m = 0.7 + 0.5 * ridge + sh * 0.35;
+		float snow = smoothstep(0.62, 0.8, ridge);
+		col = mix(col, vec3(0.94, 0.94, 0.97), snow * 0.75);
+		add += vec3(-0.03, -0.03, -0.01) * (1.0 - ridge);
 	} else if (b == 5) {
 		// Пустыня: барханы
 		float t = q.x * 0.55 + q.y * 0.3 + 2.4 * vn(q * 0.25);
@@ -210,6 +215,10 @@ vec3 with_detail(vec3 col, vec2 uv) {
 	float k = smoothstep(1.3, 2.6, zoom);
 	if (b == 0) {
 		return terrain_detail(col, q, 0, smoothstep(1.0, 2.2, zoom));
+	}
+	if (b == 4) {
+		// Горы видны всегда, даже издалека
+		return terrain_detail(col, q, 4, 0.55 + 0.45 * smoothstep(0.6, 2.0, zoom));
 	}
 	if (k <= 0.0) return col;
 	return terrain_detail(col, q, b, k);

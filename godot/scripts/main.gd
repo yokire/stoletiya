@@ -140,6 +140,20 @@ func _self_test() -> void:
 				extra += 1
 	world["pending"].clear()
 	dialog.visible = false
+	if OS.has_environment("STOLETIYA_BLD"):
+		var cs0: Dictionary = world["subs"][world["provinces"][cap].city]
+		for b in ["market", "bank", "treasury", "guild", "tavern", "smithy", "armory", "castle", "wall_stone"]:
+			if not cs0.bld.has(b):
+				cs0.bld.append(b)
+		var vs: Array = world["provinces"][cap].subs
+		var vb := [["farm", "stud", "outpost"], ["sawmill", "quarry", "tavern"], ["farm", "extract"], ["fishery", "lighthouse", "trade_port"]]
+		for j in mini(vs.size() - 1, vb.size()):
+			world["subs"][vs[j + 1]].bld = vb[j]
+		world["subs"][vs[1]].cons = {"id": "market", "left": 1, "total": 3}
+		for pp in world["provinces"]:
+			game.sim._recalc_region(pp)
+		game.sim._bdirty = true
+		map.update_province(cap)
 	if OS.has_environment("STOLETIYA_RUIN"):
 		var subs0: Array = world["provinces"][cap].subs
 		for j in mini(4, subs0.size()):
@@ -205,7 +219,14 @@ func _self_test() -> void:
 		return
 	if what == "province":
 		_select_armies([])
-		_on_province_clicked(cap, world["provinces"][cap].subs[1], false)
+		var si := int(OS.get_environment("STOLETIYA_SUBI")) if OS.has_environment("STOLETIYA_SUBI") else 1
+		if OS.has_environment("STOLETIYA_BRANCH"):
+			bld_branch = OS.get_environment("STOLETIYA_BRANCH")
+		_on_province_clicked(cap, world["provinces"][cap].subs[si], false)
+		if OS.has_environment("STOLETIYA_SCROLL"):
+			for _i in 4:
+				await get_tree().process_frame
+			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 	elif what != "":
 		_open_panel(what)
 
@@ -331,7 +352,7 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["economy", "Экономика"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
 		b.icon = Icons.tex(it[0], 44, 1.6)
@@ -339,7 +360,7 @@ func _build_ui() -> void:
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 		b.add_theme_constant_override("icon_max_width", 22)
-		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_font_size_override("font_size", UiTheme.fs(12))
 		b.custom_minimum_size = Vector2(80, 50)
 		_nav_style(b, false)
 		if it[0] == "menu":
@@ -560,11 +581,12 @@ func _show_menu() -> void:
 	if has_save:
 		var cont := _btn("Продолжить игру", _load_game, false)
 		cont.custom_minimum_size = Vector2(0, 46)
-		cont.add_theme_font_size_override("font_size", 18)
+		cont.add_theme_font_size_override("font_size", UiTheme.fs(18))
 		menu_box.add_child(cont)
 	var camp := _btn("Начать кампанию", func(): _create_world(), true)
 	camp.custom_minimum_size = Vector2(0, 58)
-	camp.add_theme_font_size_override("font_size", 22)
+	camp.add_theme_font_size_override("font_size", UiTheme.fs(20))
+	camp.add_theme_font_override("font", UiTheme.font("title"))
 	menu_box.add_child(camp)
 	var quit := _btn("Выйти", func(): get_tree().quit())
 	quit.custom_minimum_size = Vector2(0, 40)
@@ -798,6 +820,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_news()
 		"build":
 			_panel_build()
+		"journal":
+			_panel_journal()
 		"history":
 			_history_body(panel_arg)
 	_gridify(side_body)
@@ -1162,12 +1186,8 @@ func _panel_province(pid: int) -> void:
 		var resc := _card("Ресурс")
 		_res_row(resc, p.res, "добывается" if p.get("mine", 0) > 0 else "не добывается")
 		resc.add_child(_note(R.note))
-		if owner == me and p.get("mine", 0) == 0 and not p.get("build"):
-			var cbm := game.sim.can_build(me, p, "mine")
-			resc.add_child(_btn("%s · %d мон. · %d мес." % [R.mine, int(game.sim.build_cost(p, "mine")), game.sim.build_months(p, "mine")], func():
-				var r := game.sim.start_build(me, pid, "mine")
-				toast("Стройка началась." if r.ok else r.why)
-				_after_action(), true, not cbm.ok))
+		if owner == me and p.get("mine", 0) == 0:
+			resc.add_child(_note("Чтобы добывать, постройте «%s» (Производство)." % R.mine))
 	if owner == me:
 		var n: Dictionary = world["nations"][me]
 		var rc := _card("Нанять войско")
@@ -1186,22 +1206,174 @@ func _panel_province(pid: int) -> void:
 			mc.add_child(g2)
 			g2.add_child(_fit(_btn("Вывести всех в поле", func(): _muster(pid, false), true)))
 			g2.add_child(_fit(_btn("Вывести половину", func(): _muster(pid, true), false, p.army < 2)))
-		var bc := _card("Стройки")
-		if p.get("build"):
-			var b: Dictionary = p.build
-			bc.add_child(_note("Строится: %s. Осталось %d мес." % [Sim.BUILDS[b.t]["name"], int(b.left)], UiTheme.TEXT))
-		else:
-			for kind in ["dev", "fort", "farm"]:
-				var cb := game.sim.can_build(me, p, kind)
-				var label := "%s · %d мон. · %d мес." % [Sim.BUILDS[kind]["name"], int(game.sim.build_cost(p, kind)), game.sim.build_months(p, kind)]
-				bc.add_child(_btn(label, func():
-					var r := game.sim.start_build(me, pid, kind)
-					toast("Стройка началась." if r.ok else r.why)
-					_after_action(), false, not cb.ok))
+		var sid: int = map.sel_sub if map.sel_sub >= 0 and world["subs"][map.sel_sub].region == pid else p.city
+		_settlement_builds(p, sid)
+		# Сведения о крае — в самом низу, постройки важнее
+		side_body.move_child(c.get_parent(), side_body.get_child_count() - 1)
 	elif owner >= 0:
 		side_body.add_child(_btn("Дипломатия: " + world["nations"][owner]["name"], func(): _open_panel("nation", owner, true)))
 	else:
 		side_body.add_child(_note("Вольные земли можно занять без войны: выведите войско и пошлите его на их стойбище. Его защищают %s." % _men(p.army)))
+
+
+# ---------- Постройки поселения ----------
+
+var bld_branch := "eco"
+
+
+func _settlement_builds(p: Dictionary, sid: int) -> void:
+	var me := game.player
+	var sb: Dictionary = world["subs"][sid]
+	var roof: Color = world["nations"][me]["color"]
+	var kinds := {"city": "главный город области", "town": "посёлок", "village": "деревня"}
+	var have: Array = sb.get("bld", [])
+	var c := _card("Постройки: %s" % sb.name)
+	var kn: String = kinds[sb.kind]
+	c.add_child(UiTheme.row(kn.substr(0, 1).to_upper() + kn.substr(1), "занято мест %d из %d" % [have.size(), Buildings.slots(sb)]))
+	if sb.kind == "city" and world["nations"][me]["capital"] == p.id:
+		c.add_child(_note("Столица страны.", UiTheme.GOLD))
+	# Что уже стоит
+	if have.size() > 0:
+		var g := GridContainer.new()
+		g.columns = 2
+		g.add_theme_constant_override("h_separation", 6)
+		g.add_theme_constant_override("v_separation", 4)
+		c.add_child(g)
+		for b in have:
+			var h := HBoxContainer.new()
+			h.add_theme_constant_override("separation", 6)
+			h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			h.add_child(BldIcon.new().setup(b, roof, 34))
+			var l := UiTheme.label(Buildings.name_of(b, p.get("res", "")), 13)
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD
+			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			h.add_child(l)
+			g.add_child(h)
+	else:
+		c.add_child(_note("Пока ничего не построено."))
+	var cons = sb.get("cons")
+	if cons:
+		c.add_child(_note("Строится: %s. Осталось %d мес." % [Buildings.name_of(cons.id, p.get("res", "")), int(cons.left)], UiTheme.TEXT))
+	# Расширить город (рост области) — отдельно от мест под постройки
+	if sb.kind == "city":
+		if p.get("build"):
+			c.add_child(_note("Город растёт: ещё %d мес." % int(p.build.left), UiTheme.TEXT))
+		else:
+			var cb := game.sim.can_build(me, p, "dev")
+			var pid: int = p.id
+			c.add_child(_btn("Расширить город (%d → %d) · %d мон. · %d мес." % [p.dev, p.dev + 1, int(game.sim.build_cost(p, "dev")), game.sim.build_months(p, "dev")], func():
+				var r := game.sim.start_build(me, pid, "dev")
+				toast("Город начал расти." if r.ok else r.why)
+				_after_action(), false, not cb.ok))
+	# Направления
+	var tabs := HFlowContainer.new()
+	tabs.add_theme_constant_override("h_separation", 4)
+	tabs.add_theme_constant_override("v_separation", 4)
+	side_body.add_child(tabs)
+	for br in Buildings.BRANCHES:
+		var key: String = br[0]
+		var tb := _btn(br[1], func():
+			bld_branch = key
+			_refresh_panel())
+		tb.autowrap_mode = TextServer.AUTOWRAP_OFF
+		tb.custom_minimum_size = Vector2(80, 36)
+		if key == bld_branch:
+			UiTheme.primary(tb)
+		tabs.add_child(tb)
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 6)
+	side_body.add_child(list)
+	for bid in Buildings.DEFS:
+		var D: Dictionary = Buildings.DEFS[bid]
+		if D.branch != bld_branch or have.has(bid):
+			continue
+		if D.where == "city" and sb.kind != "city":
+			continue
+		if D.where == "small" and sb.kind == "city":
+			continue
+		var chk := game.sim.can_build_b(me, sid, bid)
+		var row := PanelContainer.new()
+		row.add_theme_stylebox_override("panel", UiTheme.card_skin())
+		list.add_child(row)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 8)
+		row.add_child(h)
+		h.add_child(BldIcon.new().setup(bid, roof, 56, not chk.ok))
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 1)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(v)
+		v.add_child(UiTheme.label(Buildings.name_of(bid, p.get("res", "")), 16, Color("#ffd84a") if chk.ok else UiTheme.MUTED))
+		var d := _note(D.desc, UiTheme.TEXT if chk.ok else UiTheme.MUTED)
+		v.add_child(d)
+		var price := "%d мон. · %d мес." % [int(game.sim.build_cost_b(sb, bid)), game.sim.build_months_b(sb, bid)]
+		if int(D.upkeep) > 0:
+			price += " · содержание %d в год" % int(D.upkeep)
+		v.add_child(_note(price, Color("#e8d9a8")))
+		if chk.ok:
+			var b2: String = bid
+			var bt := _btn("Строить", func():
+				var r := game.sim.start_build_b(me, sid, b2)
+				toast(("Стройка началась: %d мес." % r.months) if r.ok else r.why)
+				_after_action(), true)
+			v.add_child(bt)
+		else:
+			v.add_child(_note(chk.why, Color("#ff9a7a")))
+
+
+# ---------- Журнал: запасы и производство ----------
+
+func _panel_journal() -> void:
+	var me := game.player
+	var n: Dictionary = world["nations"][me]
+	side_title.text = "Журнал"
+	var st: Dictionary = n.get("stock", {})
+	var gain: Dictionary = n.get("last_gain", {})
+	var eat := float(game.sim.strength(me)) * 0.04
+	side_body.add_child(_note("Запасы страны и сколько прибавилось за последний месяц."))
+	var tiles: Array = []
+	for g in Buildings.GOODS:
+		var d := float(gain.get(g, 0.0)) - (eat if g == "grain" else 0.0)
+		var sign := "+" if d >= 0 else ""
+		tiles.append([Buildings.GOODS[g]["name"], "%d  (%s%d)" % [int(st.get(g, 0)), sign, int(round(d))], Color("#7fd38a") if d > 0 else (Color("#ff8a7a") if d < 0 else UiTheme.TEXT)])
+	side_body.add_child(UiTheme.tiles(tiles, 2))
+	var c := _card("Что дают запасы")
+	for g in Buildings.GOODS:
+		c.add_child(UiTheme.row(Buildings.GOODS[g]["name"], Buildings.GOODS[g]["note"]))
+	c.add_child(_note("Войско сейчас сильнее на %d%% благодаря мечам, коням и оружию." % int(round(game.sim.gear_bonus(me) * 100)), Color("#ffd84a")))
+	c.add_child(_note("Войско съедает %.1f зерна в месяц." % eat))
+	var bc := game.sim.bld_count(me)
+	var c2 := _card("Постройки страны")
+	if bc.is_empty():
+		c2.add_child(_note("Построек пока нет. Нажмите на город или деревню своей области."))
+	for br in Buildings.BRANCHES:
+		var parts: Array = []
+		for b in bc:
+			if Buildings.DEFS[b]["branch"] == br[0]:
+				parts.append("%s ×%d" % [Buildings.DEFS[b]["name"], bc[b]])
+		if parts.size() > 0:
+			c2.add_child(UiTheme.group(br[1]))
+			var l := _note(", ".join(parts), UiTheme.TEXT)
+			c2.add_child(l)
+	var eco := game.sim.economy(me)
+	c2.add_child(UiTheme.row("Доход построек", "+%d в год" % int(eco.get("buildings", 0))))
+	c2.add_child(UiTheme.row("Содержание построек", "−%d в год" % int(eco.get("b_upkeep", 0))))
+	# Идущие стройки
+	var c3 := _card("Сейчас строится")
+	var any := false
+	for p in game.sim.provinces_of(me):
+		for sid in p.subs:
+			var sb: Dictionary = world["subs"][sid]
+			if sb.get("cons"):
+				any = true
+				var pid: int = p.id
+				var s2: int = sid
+				c3.add_child(_btn("%s: %s · ещё %d мес." % [sb.name, Buildings.name_of(sb.cons.id, p.get("res", "")), int(sb.cons.left)], func():
+					_goto_province(pid)
+					map.select_sub(s2)
+					_refresh_panel()))
+	if not any:
+		c3.add_child(_note("Ничего не строится."))
 
 
 func _after_action() -> void:
@@ -1484,20 +1656,35 @@ func _panel_build() -> void:
 	var me := game.player
 	side_title.text = "Стройки"
 	var own: Array = game.sim.provinces_of(me)
-	var busy: Array = own.filter(func(p): return p.get("build"))
-	side_body.add_child(_note("Нажмите на область, чтобы строить: расширить город, стены или фермы."))
-	if busy.size() > 0:
-		var c := _card("Сейчас строится")
-		for p in busy:
-			var pid: int = p.id
-			c.add_child(_btn("%s · %s · ещё %d мес." % [p.name, Sim.BUILDS[p.build.t]["name"], int(p.build.left)], func(): _goto_province(pid)))
-	var c2 := _card("Можно строить")
-	own.sort_custom(func(a, b): return a.dev > b.dev)
+	side_body.add_child(_note("Нажмите на город или деревню своей области. В главном городе до 12 построек, в посёлке и деревне до 5. Направления: экономика, производство, военное и морское."))
+	var c := _card("Сейчас строится")
+	var any := false
 	for p in own:
-		if p.get("build"):
-			continue
 		var pid: int = p.id
-		c2.add_child(_btn("%s · город %d · стены %d · фермы %d" % [p.name, p.dev, p.fort, p.get("farm", 0)], func(): _goto_province(pid)))
+		if p.get("build"):
+			any = true
+			c.add_child(_btn("%s: город растёт · ещё %d мес." % [p.name, int(p.build.left)], func(): _goto_province(pid)))
+		for sid in p.subs:
+			var sb: Dictionary = world["subs"][sid]
+			if sb.get("cons"):
+				any = true
+				var s2: int = sid
+				c.add_child(_btn("%s: %s · ещё %d мес." % [sb.name, Buildings.name_of(sb.cons.id, p.get("res", "")), int(sb.cons.left)], func():
+					_goto_province(pid)
+					map.select_sub(s2)
+					_refresh_panel()))
+	if not any:
+		c.add_child(_note("Ничего не строится."))
+	var c2 := _card("Области")
+	own.sort_custom(func(x, y): return x.dev > y.dev)
+	for p in own:
+		var pid: int = p.id
+		var used := 0
+		var total := 0
+		for sid in p.subs:
+			used += world["subs"][sid].get("bld", []).size()
+			total += Buildings.slots(world["subs"][sid])
+		c2.add_child(_btn("%s · построек %d из %d" % [p.name, used, total], func(): _goto_province(pid)))
 
 
 func _goto_province(pid: int) -> void:

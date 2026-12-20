@@ -56,7 +56,10 @@ var _nation_l: Array = []
 var _prov_l: Array = []
 var _sel_l: Array = []
 var _labels: Array = []
+var draw_peak_icons := false
 var _font: Font
+var _hand: Font
+var _title: Font
 
 # Ввод
 var _dragging := false
@@ -74,9 +77,16 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	game = g
 	camera = cam
 	# Шрифт с полем расстояний: надписи на карте чёткие при любом приближении
+	# Числа на значках — обычным шрифтом, остальные надписи — рукописными
 	_font = ThemeDB.fallback_font.duplicate()
 	if _font is FontFile:
 		_font.multichannel_signed_distance_field = true
+	_hand = UiTheme.font("hand").duplicate()
+	if _hand is FontFile:
+		_hand.multichannel_signed_distance_field = true
+	_title = UiTheme.font("title").duplicate()
+	if _title is FontFile:
+		_title.multichannel_signed_distance_field = true
 	_build_texture()
 	_build_fog()
 	_build_borders()
@@ -800,6 +810,8 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if spied and not _vis(sb.region):
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
+			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
+				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в городах: значок у города, при приближении
 	if z >= 1.3:
@@ -832,12 +844,12 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		var screen_size := size * z
 		if screen_size < 8 or z >= 1.6:
 			continue
-		var fsz := int(size)
-		var text: String = " ".join(n.base.to_upper().split(""))
-		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
-		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.35)
-		ci.draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55))
-		ci.draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.8))
+		var fsz := int(size * 1.35)
+		var text: String = n.base
+		var tw := _title.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
+		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.3)
+		ci.draw_string_outline(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55))
+		ci.draw_string(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.85))
 		var fh := size * 0.7
 		Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
 
@@ -851,22 +863,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	var k := 1.0 / z
 	var view := _view_rect()
 	_atok.clear()
-	# Путь выбранных войск и предпросмотр пути
-	for aid in sel_armies:
-		var a: Dictionary = game.sim.army_by_id(aid)
-		if a.is_empty() or a.path.is_empty():
-			continue
-		var pts := PackedVector2Array([army_pos(a)])
-		for sid in a.path:
-			pts.append(_sub_pos(sid))
-		ci.draw_polyline(pts, Color(0, 0, 0, 0.4), 4.5 * k, true)
-		_dashed(ci, pts, Color("#fff3c4"), 2.4 * k, 9 * k)
-	if preview.size() > 0 and preview_from >= 0:
-		var pts2 := PackedVector2Array([_sub_pos(preview_from)])
-		for sid in preview:
-			pts2.append(_sub_pos(sid))
-		_dashed(ci, pts2, Color(1, 0.47, 0.47, 0.95) if preview_bad else Color(0.67, 1, 0.75, 0.95), 2.6 * k, 7 * k)
-		ci.draw_circle(pts2[pts2.size() - 1], 5 * k, Color(1, 0.47, 0.47) if preview_bad else Color(0.67, 1, 0.75))
+	# Путь и направление войск не показываем: куда идёт войско, видно по его ходу
 	var t := Time.get_ticks_msec() / 1000.0
 	# Дым над разорёнными и горящими поселениями
 	if z >= 1.2:
@@ -1098,23 +1095,24 @@ func _update_preview_from_army(sub: int) -> void:
 	_set_preview(a.owner, a.at, sub)
 
 
-func _set_preview(owner: int, from: int, sub: int) -> void:
-	preview_from = from
-	if sub < 0 or sub == from:
-		preview = []
-		return
-	var path: Array = game.sim.find_path(owner, from, sub)
-	preview_bad = path.is_empty()
-	preview = path if not path.is_empty() else [sub]
-	_redraw_dyn()
-
+func _set_preview(_owner: int, _from: int, _sub: int) -> void:
+	# Путь не рисуется, поэтому и не ищем его при каждом движении мыши
+	preview = []
 
 func _label(ci: CanvasItem, pos: Vector2, text: String, fs: int, k: float, col: Color, spaced: bool) -> void:
 	var t := " ".join(text.split("")) if spaced else text
-	var tw := _font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var f := _title if spaced else _hand
+	if spaced:
+		# Прописью красивее: «Степь Ургай», а не «С Т Е П Ь»
+		var words: Array = []
+		for wd in text.to_lower().split(" "):
+			words.append(wd.substr(0, 1).to_upper() + wd.substr(1) if wd.length() > 0 else wd)
+		t = " ".join(words)
+	fs = int(round(fs * (1.25 if spaced else 1.3)))
+	var tw := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	ci.draw_set_transform(pos, 0, Vector2(k, k))
-	ci.draw_string_outline(_font, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, Color(1, 0.97, 0.9, 0.6))
-	ci.draw_string(_font, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	ci.draw_string_outline(f, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, Color(1, 0.97, 0.9, 0.6))
+	ci.draw_string(f, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 
 
@@ -1403,6 +1401,40 @@ func _wall_ring(ci: CanvasItem, r: float, levels: int) -> void:
 	ci.draw_polyline(pts_bot, Color(0.15, 0.1, 0.06, 0.8), 0.7, true)
 
 
+## Постройки вокруг поселения: чем больше построено, тем шире разрастается город
+func _draw_blds(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
+	var list: Array = sb.get("bld", []).filter(func(b): return b != "wall_wood" and b != "wall_stone")
+	var cons = sb.get("cons")
+	var n := list.size() + (1 if cons else 0)
+	if n == 0:
+		return
+	var city: bool = sb.kind == "city"
+	var rx := 30.0 if city else 18.0
+	var ry := 15.0 if city else 10.0
+	var roof: Color = world["nations"][p.owner]["color"] if p.owner >= 0 else Color("#8b7d5a")
+	var spots: Array = []
+	for i in n:
+		# по дуге снизу и по бокам, ближние рисуются позже
+		var a := PI * 0.5 + (i - (n - 1) / 2.0) * (2.6 / maxf(1.0, n - 1.0) if n > 1 else 0.0)
+		if n > 7:
+			a = PI * 0.5 + (i - (n - 1) / 2.0) * (5.2 / n)
+		spots.append([Vector2(cos(a) * rx, sin(a) * ry + 3), i])
+	spots.sort_custom(func(u, v): return u[0].y < v[0].y)
+	for sp in spots:
+		var i: int = sp[1]
+		var o: Vector2 = sp[0]
+		if i < list.size():
+			BldArt.draw(ci, list[i], o, 0.68, roof)
+		else:
+			# Стройка: леса из жердей и растущая стена
+			var f := 1.0 - float(cons.left) / maxf(1.0, float(cons.total))
+			ci.draw_rect(Rect2(o + Vector2(-4, -6 * f), Vector2(8, 6 * f)), Color("#cdbb98"))
+			for x in [-4.5, 0.0, 4.5]:
+				ci.draw_line(o + Vector2(x, 0), o + Vector2(x, -8), Color("#7a5532"), 0.7)
+			ci.draw_line(o + Vector2(-4.5, -5), o + Vector2(4.5, -5), Color("#7a5532"), 0.6)
+			ci.draw_line(o + Vector2(-4.5, -8), o + Vector2(4.5, -2), Color("#7a5532"), 0.5)
+
+
 func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	var owner: int = _owner_of(p.id)
 	if owner == Sim.UNKNOWN:
@@ -1521,6 +1553,9 @@ func _own_token(t: Dictionary) -> bool:
 
 ## Горы рисуются значками, как на старой карте: светлый и тёмный скат, снег на вершине
 func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
+	# Горы теперь часть текстуры карты (шейдер): отдельные значки вершин не рисуем
+	if not draw_peak_icons:
+		return
 	if not world.has("peaks"):
 		return
 	var pk: PackedVector3Array = world["peaks"]
@@ -1685,11 +1720,11 @@ func _draw_bloc_names(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
 		if enemy:
 			col = Color(1, 0.6, 0.55)
 		var text: String = "«%s»" % b.name
-		var fs := 15
-		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var fs := 20
+		var tw := _hand.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		ci.draw_set_transform(pos, 0, Vector2(k, k))
-		ci.draw_string_outline(_font, Vector2(-tw / 2, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 5, Color(0.04, 0.03, 0.06, 0.85))
-		ci.draw_string(_font, Vector2(-tw / 2, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+		ci.draw_string_outline(_hand, Vector2(-tw / 2, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 5, Color(0.04, 0.03, 0.06, 0.85))
+		ci.draw_string(_hand, Vector2(-tw / 2, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 
 

@@ -57,6 +57,153 @@ var game
 func _init(world: Dictionary, g) -> void:
 	w = world
 	game = g
+	_prep_graph()
+
+
+# ---------- Горы и озёра на дорогах ----------
+
+## Горы непроходимы: дорога между поселениями, которая идёт через хребет, закрыта.
+## Через озеро можно перейти вброд и по льду, но очень медленно, а бой там — почти гибель.
+var lake_edges := {}
+
+
+func _prep_graph() -> void:
+	if w.get("graph_ready", false) or not w.has("biome"):
+		return
+	w["graph_ready"] = true
+	var W: int = w["W"]
+	var H: int = w["H"]
+	var N := W * H
+	var biome: PackedByteArray = w["biome"]
+	var po: PackedInt32Array = w["prov_of"]
+	var so: PackedInt32Array = w["sub_of"]
+	var S: Array = w["subs"]
+	var mount := WorldPresetGen.ORDER.find("mountains")
+	var blocked := 0
+	for sb in S:
+		var keep: Array = []
+		var worst := -1
+		var worst_f := 2.0
+		for nb in sb.nb:
+			var t: Dictionary = S[nb]
+			var hits := 0
+			var n := 10
+			for k in n:
+				var f := (k + 0.5) / n
+				var x := int(round(lerpf(sb.x, t.x, f)))
+				var y := int(round(lerpf(sb.y, t.y, f)))
+				var i := y * W + x
+				if i >= 0 and i < N and po[i] >= 0 and biome[i] == mount:
+					hits += 1
+			var frac := float(hits) / n
+			if frac < 0.45:
+				keep.append(nb)
+			elif frac < worst_f:
+				worst_f = frac
+				worst = nb
+		# Поселение не остаётся совсем отрезанным: хоть одна тропа есть
+		if keep.is_empty() and worst >= 0:
+			keep.append(worst)
+		blocked += sb.nb.size() - keep.size()
+		sb.nb = keep
+	# Дороги должны быть в обе стороны
+	for sb in S:
+		for nb in sb.nb.duplicate():
+			if not S[nb].nb.has(sb.id):
+				S[nb].nb.append(sb.id)
+	# Озёра: вода, до которой нельзя доплыть с края карты
+	var water := PackedByteArray()
+	water.resize(N)
+	var stack: Array = []
+	for i in N:
+		if po[i] < 0:
+			var x := i % W
+			var y := i / W
+			if x == 0 or y == 0 or x == W - 1 or y == H - 1:
+				water[i] = 1
+				stack.append(i)
+	while stack.size() > 0:
+		var i: int = stack.pop_back()
+		var x := i % W
+		for j in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+			if j >= 0 and j < N and po[j] < 0 and water[j] == 0:
+				water[j] = 1
+				stack.append(j)
+	var lake_id := PackedInt32Array()
+	lake_id.resize(N)
+	lake_id.fill(-1)
+	var shores: Array = []
+	for i in N:
+		if po[i] >= 0 or water[i] == 1 or lake_id[i] >= 0:
+			continue
+		var lid := shores.size()
+		var shore := {}
+		lake_id[i] = lid
+		stack = [i]
+		while stack.size() > 0:
+			var c: int = stack.pop_back()
+			var cx := c % W
+			for j in [c - 1 if cx > 0 else -1, c + 1 if cx < W - 1 else -1, c - W, c + W]:
+				if j < 0 or j >= N:
+					continue
+				if po[j] < 0 and water[j] == 0 and lake_id[j] < 0:
+					lake_id[j] = lid
+					stack.append(j)
+				elif po[j] >= 0 and so[j] >= 0:
+					shore[so[j]] = true
+		shores.append(shore.keys())
+	w["lake_id"] = lake_id
+	var made := 0
+	for lid in shores.size():
+		var list: Array = shores[lid]
+		for a in list:
+			var A: Dictionary = S[a]
+			var cand: Array = []
+			for b in list:
+				if b == a or A.nb.has(b):
+					continue
+				var B: Dictionary = S[b]
+				# Только если путь и правда идёт по воде
+				var mx := int(round((A.x + B.x) / 2.0))
+				var my := int(round((A.y + B.y) / 2.0))
+				if lake_id[my * W + mx] != lid:
+					continue
+				cand.append([Vector2(B.x - A.x, B.y - A.y).length(), b])
+			cand.sort_custom(func(u, v): return u[0] < v[0])
+			for c in cand.slice(0, 2):
+				var b: int = c[1]
+				if c[0] > 40.0:
+					continue
+				A.nb.append(b)
+				if not S[b].nb.has(a):
+					S[b].nb.append(a)
+				lake_edges[key(a, b)] = true
+				made += 1
+	w["lake_edges"] = lake_edges
+	# Поселения у моря и у озера: там можно строить порты, пристани и мосты
+	for sb in S:
+		sb.coast = false
+		sb.lake_shore = false
+	for i in N:
+		if po[i] < 0:
+			continue
+		var x := i % W
+		for j in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+			if j >= 0 and j < N and po[j] < 0 and water[j] == 1 and so[i] >= 0:
+				S[so[i]].coast = true
+	for k in lake_edges:
+		var ab: PackedStringArray = k.split("-")
+		for v in ab:
+			if v.is_valid_int() and int(v) < S.size():
+				S[int(v)].lake_shore = true
+	_comp_cache = PackedInt32Array()
+
+
+func is_lake_edge(a: int, b: int) -> bool:
+	if not w.get("lake_edges", {}).has(key(a, b)):
+		return false
+	# Мост на любом берегу — переправа как обычная дорога
+	return not (w["subs"][a].get("bld", []).has("bridge") or w["subs"][b].get("bld", []).has("bridge"))
 
 
 # ---------- Новая партия ----------
@@ -94,6 +241,8 @@ func init_state() -> void:
 		if not n.has("lore"):
 			n.lore = _make_lore(n)
 		n.agents = 1
+		n.stock = _new_stock()
+	_migrate_buildings(true)
 	# Соседи настороженнее
 	for a in w["nations"]:
 		for b in w["nations"]:
@@ -521,11 +670,22 @@ func army_bonus(id: int) -> float:
 	var iron: int = mines_of(id).get("iron", 0)
 	if iron == 0 and has_res(id, "iron"):
 		iron = 1
-	return 1.0 + minf(0.3, iron * 0.06)
+	return 1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)
+
+
+## Мечи, кони, луки и копья из запаса: чем больше на каждую тысячу воинов, тем сильнее войско
+func gear_bonus(id: int) -> float:
+	var st: Dictionary = nation(id).get("stock", {})
+	if st.is_empty():
+		return 0.0
+	var men := maxf(1.0, float(strength(id)))
+	return 0.15 * minf(1.0, float(st.get("swords", 0)) / men) + 0.1 * minf(1.0, float(st.get("horses", 0)) / men) \
+		+ 0.1 * minf(1.0, float(st.get("weapons", 0)) / men)
 
 
 func unit_cost(id: int) -> float:
-	return UNIT_COST * (1.0 if has_res(id, "horses") else 1.25)
+	var barr: int = bld_count(id).get("barracks", 0)
+	return UNIT_COST * (1.0 if has_res(id, "horses") else 1.25) * (1.0 - minf(0.3, barr * 0.1))
 
 
 func strength(id: int) -> int:
@@ -576,12 +736,25 @@ func economy(id: int) -> Dictionary:
 	var mm := mines_of(id)
 	for r in mm:
 		mine_inc += float(RESOURCES[r]["income"]) * mm[r]
-	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc) * mult
+	# Постройки: доход, налоги, содержание, казармы
+	var bc := bld_count(id)
+	var b_inc := 0.0
+	var b_upk := 0.0
+	var tax := 0.0
+	for b in bc:
+		var D: Dictionary = Buildings.DEFS[b]
+		b_inc += (float(D.income) + float(D.get("trade_bonus", 0)) * tr) * bc[b]
+		b_upk += float(D.upkeep) * bc[b]
+		tax += float(D.get("tax", 0.0)) * bc[b]
+	mult *= 1.0 + minf(0.3, tax)
+	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult
 	var at_war_now := enemies_of(id).size() > 0
-	var upkeep := army * 2.2 * (1.3 if at_war_now else 1.0)
-	var mp_gain := dev * 1.2 * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
+	var upkeep := army * 2.2 * (1.3 if at_war_now else 1.0) + b_upk
+	var barr: int = bc.get("barracks", 0)
+	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
-		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0}
+		"buildings": b_inc * mult, "b_upkeep": b_upk,
+		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
 # ---------- Новости ----------
@@ -768,6 +941,9 @@ func _sub_dist(a: int, b: int) -> float:
 
 func edge_hours(a: int, b: int) -> float:
 	var hours := maxf(1.0, _sub_dist(a, b) * 0.22)
+	if is_lake_edge(a, b):
+		# Через озеро: вброд, на плотах, по льду — в пять раз дольше
+		return hours * 5.0
 	var t: String = w["provinces"][w["subs"][b].region].terrain
 	return hours * float(TERRAIN_SPEED.get(t, 1.0))
 
@@ -952,6 +1128,8 @@ func _move_armies() -> void:
 		a.prog += 1.0
 		if a.prog >= a.edge:
 			var nxt: int = a.path.pop_front()
+			a.prev = a.at
+			a.via_lake = is_lake_edge(a.at, nxt)
 			a.at = nxt
 			a.prog = 0.0
 			_arrive(a, nxt)
@@ -987,7 +1165,14 @@ func _arrive(a: Dictionary, sid: int) -> void:
 		return
 	if sb.kind != "city":
 		if sb.occ != a.owner:
+			# Сторожевой пост встречает врага: тысяча воинов остаётся у деревни
+			if sb.get("bld", []).has("outpost") and sb.occ < 0:
+				a.units -= 1
+				if a.units <= 0:
+					w["armies"].erase(a)
+					return
 			sb.occ = a.owner
+			_bdirty = true
 			# Занятая деревня разорена: дома горят, потом их отстраивают
 			sb.ruin = 1.0
 			changed_sub.emit(sid)
@@ -996,29 +1181,35 @@ func _arrive(a: Dictionary, sid: int) -> void:
 
 
 func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
+	var where: int = a.at
 	var td: float = TERRAIN_DEF[p.terrain]
 	var att := float(a.units) * army_bonus(a.owner)
 	var def := float(f.units) * (1.0 + td * 0.5) * army_bonus(f.owner)
+	# На озере (вброд, по льду) нападающий слаб, а проигравший теряет почти всех
+	var lake: bool = a.get("via_lake", false)
+	if lake:
+		att *= 0.6
 	var won := att > def
 	if won:
 		a.units = maxi(1, a.units - int(round(a.units * (def / att) * 0.5)))
-		w["armies"].erase(f)
+		_defeat(f, a.at, lake)
 	else:
 		f.units = maxi(1, f.units - int(round(f.units * (att / def) * 0.5)))
-		w["armies"].erase(a)
+		a.at = a.get("prev", a.at)
+		_defeat(a, a.at, lake)
 	var A := nation(a.owner)
 	var F := nation(f.owner)
-	add_log("Битва у %s. Победитель: %s. Проигравший: %s." % [w["subs"][a.at].name, A.name if won else F.name, F.name if won else A.name], "war", [a.owner, f.owner])
+	add_log("Битва у %s%s. Победитель: %s. Проигравший: %s." % [w["subs"][where].name, " на озере" if lake else "", A.name if won else F.name, F.name if won else A.name], "war", [a.owner, f.owner])
 	_war_point(a.owner if won else f.owner, f.owner if won else a.owner, 2)
 	_strain(f.owner if won else a.owner, a.owner if won else f.owner, p)
-	event.emit("battle", {"sub": a.at, "mine": a.owner == game.player or f.owner == game.player, "won_by": a.owner if won else f.owner})
+	event.emit("battle", {"sub": where, "mine": a.owner == game.player or f.owner == game.player, "won_by": a.owner if won else f.owner})
 	return won
 
 
 func _assault(a: Dictionary, p: Dictionary) -> void:
 	var o: int = p.owner
 	var def := defense_of(p)
-	var att := float(a.units) * army_bonus(a.owner)
+	var att := float(a.units) * army_bonus(a.owner) * (0.6 if a.get("via_lake", false) else 1.0)
 	var name_def = nation(o).name if o >= 0 else "вольные племена"
 	if att > def:
 		a.units = maxi(1, a.units - int(round(a.units * (def / maxf(att, 1.0)) * 0.5)))
@@ -1030,7 +1221,8 @@ func _assault(a: Dictionary, p: Dictionary) -> void:
 		event.emit("captured", {"pid": p.id, "by": a.owner, "from": o})
 	else:
 		p.army = maxi(0, p.army - int(round(p.army * (att / maxf(def, 1.0)) * 0.5)))
-		w["armies"].erase(a)
+		a.at = a.get("prev", a.at)
+		_defeat(a, a.at, a.get("via_lake", false))
 		if o >= 0:
 			add_log("%s отбивает атаку на %s (напала %s)." % [name_def, p.name, nation(a.owner).name], "war", [a.owner, o])
 			_war_point(o, a.owner, 2)
@@ -1038,7 +1230,42 @@ func _assault(a: Dictionary, p: Dictionary) -> void:
 		event.emit("repelled", {"pid": p.id, "att": a.owner, "def": o})
 
 
+## Поражение: войско теряет половину и больше (на озере — до 80%) и отходит
+## к ближайшему своему поселению. Если отходить некуда или никого не осталось — оно разбито
+func _defeat(a: Dictionary, from_sid: int, lake: bool) -> void:
+	var loss := 0.8 if lake else randf_range(0.5, 0.7)
+	var left := int(floor(a.units * (1.0 - loss)))
+	if left < 1:
+		w["armies"].erase(a)
+		return
+	a.units = left
+	a.path = []
+	a.prog = 0.0
+	var home := _nearest_own_sub(a.owner, from_sid)
+	if home < 0 or not order_move(a, home).ok:
+		if not disband_into_city(a) and home != from_sid:
+			w["armies"].erase(a)
+
+
+func _nearest_own_sub(id: int, from_sid: int) -> int:
+	var S: Array = w["subs"]
+	var fs: Dictionary = S[from_sid]
+	var best := -1
+	var best_d := INF
+	for p in provinces_of(id):
+		for sid in p.subs:
+			var sb: Dictionary = S[sid]
+			if sid == from_sid or (sb.occ >= 0 and sb.occ != id):
+				continue
+			var d := Vector2(sb.x - fs.x, sb.y - fs.y).length()
+			if d < best_d:
+				best_d = d
+				best = sid
+	return best
+
+
 func capture(pid: int, new_owner: int) -> void:
+	_bdirty = true
 	var p: Dictionary = w["provinces"][pid]
 	var old: int = p.owner
 	_deed(new_owner, "conq", p.name)
@@ -1050,10 +1277,16 @@ func capture(pid: int, new_owner: int) -> void:
 	p.army = 0
 	p.build = null
 	p.dev = maxi(1, p.dev - (1 if p.dev > 2 else 0))
-	if p.fort > 0:
-		p.fort -= 1
+	# При штурме рушится самая крепкая стена; начатые стройки брошены
+	var cb: Array = w["subs"][p.city].get("bld", [])
+	for wall in ["fortress", "castle", "wall_stone", "wall_wood"]:
+		if cb.has(wall):
+			cb.erase(wall)
+			break
 	for sid in p.subs:
 		w["subs"][sid].occ = -1
+		w["subs"][sid].cons = null
+	_recalc_region(p)
 	changed_owner.emit(pid)
 	if old >= 0:
 		var on := nation(old)
@@ -1422,6 +1655,8 @@ func month() -> void:
 	_mood_month()
 	_occupation_cleanup()
 	_repair_month()
+	_build_month()
+	_produce_month()
 	_world_news()
 	_ai_chatter()
 	var ids: Array = []
@@ -1567,6 +1802,13 @@ func mood_target(id: int) -> Dictionary:
 	if st != 0:
 		parts.append(["Порядок", st])
 		t += st
+	var tav: int = bld_count(id).get("tavern", 0)
+	if tav > 0:
+		parts.append(["Таверны (%d)" % tav, mini(12, tav * 2)])
+		t += mini(12, tav * 2)
+	if float(n.get("stock", {}).get("grain", 1)) <= 0:
+		parts.append(["Нет зерна", -15])
+		t -= 15
 	var count := provinces_of(id).size()
 	if count > 12:
 		var v2 = -round((count - 12) * 1.5)
@@ -1662,7 +1904,7 @@ func _world_news() -> void:
 			text = "%s: воин %s прославился в войне с %s." % [n.name, person(), en.pick_random().name]
 			kind = "war"
 		_:
-			if not p.coastal:
+			if not p.coastal or bld_count(n.id).has("lighthouse"):
 				return
 			var lost := mini(int(n.gold), randi_range(15, 40))
 			n.gold -= lost
@@ -1859,14 +2101,9 @@ func _ai_economy(id: int) -> void:
 		var at := _recruit_place(id)
 		if at >= 0:
 			recruit(id, at, mini(10, int((n.gold - 40) / UNIT_COST)))
-	if n.gold > 250 and enemies_of(id).is_empty():
-		var own := provinces_of(id).filter(func(q): return not q.get("build"))
-		if own.size() > 0:
-			var p2: Dictionary = own.pick_random()
-			var kind: String = ["dev", "dev", "farm", "fort", "mine", "mine"].pick_random()
-			if kind == "mine" and (p2.get("res", "") == "" or p2.get("mine", 0) > 0):
-				kind = "dev"
-			start_build(id, p2.id, kind)
+	# Богатая казна не лежит без дела: несколько строек сразу
+	for _k in clampi(int(n.gold / 350.0), 0, 4):
+		_ai_build(id)
 
 
 ## Где набирать войско: в городе у границы, откуда ближе к цели; иначе в столице
@@ -2023,6 +2260,273 @@ func _nearest_own_city(id: int, from_sub: int) -> int:
 	return best
 
 
+# ---------- Постройки (экономика, производство, военное, море) ----------
+
+var _bdirty := true
+var _bcache := {}
+var _bturn := -1
+
+
+func _new_stock() -> Dictionary:
+	return {"grain": 30.0, "wood": 10.0, "stone": 5.0, "iron": 0.0, "horses": 0.0, "swords": 0.0, "weapons": 0.0}
+
+
+## Прежние стены, фермы и добыча становятся постройками; столицы начинают с рынком и мэрией
+func _migrate_buildings(fresh: bool) -> void:
+	var S: Array = w["subs"]
+	for sb in S:
+		sb.bld = []
+		sb.cons = null
+	for p in w["provinces"]:
+		var city: Dictionary = S[p.city]
+		var walls := ["wall_wood", "wall_stone", "castle", "fortress"]
+		for i in mini(int(p.fort), walls.size()):
+			city.bld.append(walls[i])
+		var others: Array = p.subs.slice(1)
+		var farms: int = p.get("farm", 0)
+		for i in farms:
+			var t: Dictionary = S[others[i % others.size()]] if others.size() > 0 else city
+			if not t.bld.has("farm"):
+				t.bld.append("farm")
+		if p.get("mine", 0) > 0 and p.get("res", "") != "":
+			(S[others[0]] if others.size() > 0 else city).bld.append("extract")
+		if fresh and p.owner >= 0 and w["nations"][p.owner]["capital"] == p.id:
+			for b in ["market", "townhall", "barracks"]:
+				if not city.bld.has(b):
+					city.bld.append(b)
+		_recalc_region(p)
+	_bdirty = true
+
+
+## Стены, фермы и добыча области — из её построек
+func _recalc_region(p: Dictionary) -> void:
+	var S: Array = w["subs"]
+	var fort := 0
+	for b in S[p.city].get("bld", []):
+		fort += int(Buildings.DEFS[b].get("fort", 0))
+	var farms := 0
+	var mine := 0
+	for sid in p.subs:
+		for b in S[sid].get("bld", []):
+			if b == "farm" or b == "fishery":
+				farms += 1
+			elif b == "extract":
+				mine = 1
+	p.fort = fort
+	p.farm = farms
+	p.mine = mine
+
+
+## Сколько каких построек работает у страны (занятые врагом не считаются)
+func bld_count(id: int) -> Dictionary:
+	if _bdirty or _bturn != int(w.get("turn", 0)):
+		_bcache = {}
+		for p in w["provinces"]:
+			if p.owner < 0:
+				continue
+			var d: Dictionary = _bcache.get(p.owner, {})
+			for sid in p.subs:
+				var sb: Dictionary = w["subs"][sid]
+				if sb.occ >= 0 and sb.occ != p.owner:
+					continue
+				for b in sb.get("bld", []):
+					d[b] = int(d.get(b, 0)) + 1
+			_bcache[p.owner] = d
+		_bdirty = false
+		_bturn = int(w.get("turn", 0))
+	return _bcache.get(id, {})
+
+
+func build_cost_b(sb: Dictionary, bid: String) -> float:
+	var p: Dictionary = w["provinces"][sb.region]
+	var D: Dictionary = Buildings.DEFS[bid]
+	var c := float(D.cost)
+	if bid == "extract":
+		c = float(RESOURCES[p.res]["cost"]) if p.get("res", "") != "" else 0.0
+	if p.owner >= 0 and has_res(p.owner, "stone") and D.get("fort", 0) > 0:
+		c *= 0.75
+	return c
+
+
+func build_months_b(sb: Dictionary, bid: String) -> int:
+	var p: Dictionary = w["provinces"][sb.region]
+	var m: int = Buildings.DEFS[bid]["months"]
+	if p.owner >= 0 and has_res(p.owner, "wood"):
+		m = maxi(1, m - 1)
+	return m
+
+
+func can_build_b(id: int, sid: int, bid: String) -> Dictionary:
+	var sb: Dictionary = w["subs"][sid]
+	var p: Dictionary = w["provinces"][sb.region]
+	var D: Dictionary = Buildings.DEFS[bid]
+	var n := nation(id)
+	if p.owner != id:
+		return {"ok": false, "why": "Это не ваша земля."}
+	if sb.occ >= 0 and sb.occ != id:
+		return {"ok": false, "why": "Поселение занято врагом."}
+	if sb.get("cons"):
+		return {"ok": false, "why": "Здесь уже идёт стройка."}
+	var have: Array = sb.get("bld", [])
+	if have.has(bid):
+		return {"ok": false, "why": "Уже построено."}
+	if have.size() >= Buildings.slots(sb):
+		return {"ok": false, "why": "Нет места: в городе до 12 построек, в деревне до 5."}
+	if D.where == "city" and sb.kind != "city":
+		return {"ok": false, "why": "Только в главном городе области."}
+	if D.where == "small" and sb.kind == "city":
+		return {"ok": false, "why": "Только в деревне или посёлке."}
+	var need: Dictionary = D.get("need", {})
+	if need.get("res", false):
+		if p.get("res", "") == "":
+			return {"ok": false, "why": "В этой области нет ресурса."}
+		for s2 in p.subs:
+			var o: Dictionary = w["subs"][s2]
+			if o.get("bld", []).has("extract") or (o.get("cons") and o.cons.id == "extract"):
+				return {"ok": false, "why": "Ресурс области уже добывают."}
+	if need.has("terrain") and not (need.terrain as Array).has(p.terrain) and not (need.has("or_res") and p.get("res", "") == need.or_res):
+		return {"ok": false, "why": "Не подходит местность."}
+	if need.get("coast", false) and not sb.get("coast", false):
+		return {"ok": false, "why": "Только у моря."}
+	if need.get("lake", false) and not sb.get("lake_shore", false):
+		return {"ok": false, "why": "Только у озёрной переправы."}
+	if need.has("has") and not have.has(need.has):
+		return {"ok": false, "why": "Сначала нужна постройка: %s." % Buildings.DEFS[need.has]["name"]}
+	var st: Dictionary = n.get("stock", {})
+	for g in D.get("goods", {}):
+		if float(st.get(g, 0)) < float(D.goods[g]):
+			return {"ok": false, "why": "Не хватает: %s %d." % [Buildings.GOODS[g]["name"].to_lower(), int(D.goods[g])]}
+	if n.gold < build_cost_b(sb, bid):
+		return {"ok": false, "why": "Не хватает монет."}
+	return {"ok": true}
+
+
+func start_build_b(id: int, sid: int, bid: String) -> Dictionary:
+	var c := can_build_b(id, sid, bid)
+	if not c.ok:
+		return c
+	var sb: Dictionary = w["subs"][sid]
+	var n := nation(id)
+	n.gold -= build_cost_b(sb, bid)
+	var D: Dictionary = Buildings.DEFS[bid]
+	for g in D.get("goods", {}):
+		n.stock[g] = float(n.stock.get(g, 0)) - float(D.goods[g])
+	var m := build_months_b(sb, bid)
+	sb.cons = {"id": bid, "left": m, "total": m}
+	changed_sub.emit(sid)
+	return {"ok": true, "months": m}
+
+
+func _build_month() -> void:
+	for sb in w["subs"]:
+		var c = sb.get("cons")
+		if not c:
+			continue
+		var p: Dictionary = w["provinces"][sb.region]
+		if p.owner < 0 or (sb.occ >= 0 and sb.occ != p.owner):
+			continue
+		c.left -= 1
+		if c.left > 0:
+			continue
+		var bid: String = c.id
+		sb.cons = null
+		if not sb.has("bld"):
+			sb.bld = []
+		sb.bld.append(bid)
+		_recalc_region(p)
+		_bdirty = true
+		_deed(p.owner, "built", 0)
+		changed_sub.emit(sb.id)
+		if p.owner == game.player:
+			event.emit("built_b", {"sid": sb.id, "id": bid})
+
+
+## Производство за месяц: зерно, дерево, камень, железо, кони, мечи, оружие. Войско ест зерно
+func _produce_month() -> void:
+	var S: Array = w["subs"]
+	var gain := {}
+	for n in w["nations"]:
+		if n.alive:
+			gain[n.id] = {}
+	for p in w["provinces"]:
+		if p.owner < 0 or not gain.has(p.owner):
+			continue
+		var g: Dictionary = gain[p.owner]
+		g["grain"] = float(g.get("grain", 0)) + 0.5
+		for sid in p.subs:
+			var sb: Dictionary = S[sid]
+			if sb.occ >= 0 and sb.occ != p.owner:
+				continue
+			for b in sb.get("bld", []):
+				if b == "extract" and p.get("res", "") in ["iron", "wood", "stone", "horses"]:
+					g[p.res] = float(g.get(p.res, 0)) + 2.0
+					continue
+				var D: Dictionary = Buildings.DEFS[b]
+				if not D.has("make"):
+					continue
+				var st: Dictionary = w["nations"][p.owner]["stock"]
+				var use: Dictionary = D.get("use", {})
+				var ok := true
+				for u in use:
+					if float(st.get(u, 0)) < float(use[u]):
+						ok = false
+				if not ok:
+					continue
+				for u in use:
+					st[u] = float(st[u]) - float(use[u])
+				for m in D.make:
+					g[m] = float(g.get(m, 0)) + float(D.make[m])
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		if not n.has("stock"):
+			n.stock = _new_stock()
+		var st: Dictionary = n.stock
+		var g: Dictionary = gain.get(n.id, {})
+		for k in g:
+			st[k] = minf(999.0, float(st.get(k, 0)) + float(g[k]))
+		# Войско ест: 1 зерно в месяц на 25 тысяч воинов
+		st.grain = float(st.get("grain", 0)) - float(strength(n.id)) * 0.04
+		if st.grain < 0:
+			st.grain = 0.0
+		n.last_gain = g
+		var order: int = bld_count(n.id).get("townhall", 0)
+		if order > 0:
+			n.stability = minf(100, float(n.stability) + order * 0.1)
+
+
+## ИИ строит: в войну стены и казармы, в мир — доход и производство
+func _ai_build(id: int) -> void:
+	var n := nation(id)
+	var war := not enemies_of(id).is_empty()
+	var own := provinces_of(id)
+	if own.is_empty():
+		return
+	if not war and randf() < 0.25:
+		var p0: Dictionary = own.pick_random()
+		if not p0.get("build") and p0.dev < 8 and n.gold > build_cost(p0, "dev") + 60:
+			start_build(id, p0.id, "dev")
+			return
+	var prefs: Array = ["wall_wood", "barracks", "wall_stone", "smithy", "castle", "stud", "farm"] if war else \
+		["market", "farm", "extract", "tavern", "sawmill", "quarry", "smithy", "treasury", "townhall", "fishery", "trade_port", "stud", "guild", "bank", "wall_wood", "armory", "lighthouse", "barracks"]
+	for _try in 8:
+		var p: Dictionary = own.pick_random()
+		var sid: int = p.subs.pick_random() if randf() < 0.5 else p.city
+		var bid: String = prefs[mini(prefs.size() - 1, int(pow(randf(), 1.6) * prefs.size()))]
+		if can_build_b(id, sid, bid).ok and n.gold > build_cost_b(w["subs"][sid], bid) + 60:
+			start_build_b(id, sid, bid)
+			return
+
+
+func _save_bld() -> Array:
+	var out: Array = []
+	for sb in w["subs"]:
+		var b: Array = sb.get("bld", [])
+		if b.size() > 0 or sb.get("cons"):
+			out.append([sb.id, b, sb.get("cons")])
+	return out
+
+
 # ---------- Сохранение ----------
 
 func to_save() -> Dictionary:
@@ -2048,7 +2552,7 @@ func to_save() -> Dictionary:
 		"rel": w["rel"], "wars": w["wars"], "allies": w["allies"], "naps": w["naps"], "truces": w["truces"],
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
 		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
-		"blocs": w.get("blocs", []), "ruins": ruins,
+		"blocs": w.get("blocs", []), "ruins": ruins, "bld": _save_bld(),
 	}
 
 
@@ -2084,6 +2588,8 @@ func apply_save(s: Dictionary) -> void:
 		a.owner = int(a.owner)
 		a.units = int(a.units)
 		a.at = int(a.at)
+		if a.has("prev"):
+			a.prev = int(a.prev)
 		var path: Array = []
 		for x in a.path:
 			path.append(int(x))
@@ -2113,3 +2619,25 @@ func apply_save(s: Dictionary) -> void:
 			mem.append(int(m))
 		blocs.append({"name": b.name, "members": mem, "since": int(b.since)})
 	w["blocs"] = blocs
+	for n in w["nations"]:
+		if not n.has("stock"):
+			n.stock = _new_stock()
+	if s.has("bld"):
+		for sb in w["subs"]:
+			sb.bld = []
+			sb.cons = null
+		for e in s.bld:
+			var sb: Dictionary = w["subs"][int(e[0])]
+			var list: Array = []
+			for b in e[1]:
+				if Buildings.DEFS.has(str(b)):
+					list.append(str(b))
+			sb.bld = list
+			if e.size() > 2 and e[2]:
+				var c: Dictionary = e[2]
+				sb.cons = {"id": str(c.id), "left": int(c.left), "total": int(c.total)}
+		for p in w["provinces"]:
+			_recalc_region(p)
+	else:
+		_migrate_buildings(false)
+	_bdirty = true
