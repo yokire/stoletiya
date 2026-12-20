@@ -1,0 +1,532 @@
+class_name MapView
+extends Node2D
+## Карта: окраска земель, бумага, границы, названия стран с флагами, войска в городах.
+## Двигается мышью или пальцем, колесо и два пальца приближают.
+
+signal province_clicked(pid: int)
+
+const CELL := WorldGen.CELL
+const SEA_SHALLOW := Color("#5f93ab")
+const SEA_DEEP := Color("#2a4c66")
+const FREE_TINT := Color("#d6c496")
+
+var world: Dictionary
+var game: Game
+var camera: Camera2D
+var selected := -1
+var hover := -1
+
+var _tex: ImageTexture
+var _paper: Sprite2D
+var _coast := PackedVector2Array()
+var _nation_b := PackedVector2Array()
+var _prov_b := PackedVector2Array()
+var _sel_b := PackedVector2Array()
+# Гладкие линии (цепочки отрезков после сглаживания)
+var _coast_l: Array = []
+var _nation_l: Array = []
+var _prov_l: Array = []
+var _sel_l: Array = []
+var _labels: Array = []
+var _font: Font
+
+# Ввод
+var _dragging := false
+var _press_pos := Vector2.ZERO
+var _moved := false
+var _touches := {}
+var _pinch_d := 0.0
+
+
+func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
+	world = w
+	game = g
+	camera = cam
+	# Шрифт с полем расстояний: надписи на карте чёткие при любом приближении
+	_font = ThemeDB.fallback_font.duplicate()
+	if _font is FontFile:
+		_font.multichannel_signed_distance_field = true
+	_build_texture()
+	_build_borders()
+	_build_labels()
+	_build_paper()
+	fit_view()
+	queue_redraw()
+
+
+func map_size() -> Vector2:
+	return Vector2(world["W"] * CELL, world["H"] * CELL)
+
+
+# ---------- Окраска ----------
+
+func _build_texture() -> void:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var N := W * H
+	var po: PackedInt32Array = world["prov_of"]
+	var P: Array = world["provinces"]
+	var nations: Array = world["nations"]
+	# Глубина моря: шаги от берега
+	var dist := PackedInt32Array()
+	dist.resize(N)
+	dist.fill(99)
+	var front: Array = []
+	for i in N:
+		if po[i] >= 0:
+			dist[i] = 0
+			front.append(i)
+	for d in range(1, 16):
+		var nxt: Array = []
+		for i in front:
+			var x: int = i % W
+			for j in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+				if j >= 0 and j < N and dist[j] == 99:
+					dist[j] = d
+					nxt.append(j)
+		front = nxt
+	var tint := FastNoiseLite.new()
+	tint.seed = int(world["seed"]) + 3
+	tint.frequency = 0.05
+	var data := PackedByteArray()
+	data.resize(N * 3)
+	for i in N:
+		var p := po[i]
+		var c: Color
+		if p < 0:
+			c = SEA_SHALLOW.lerp(SEA_DEEP, clampf(dist[i] / 14.0, 0.0, 1.0))
+		else:
+			var pr: Dictionary = P[p]
+			c = WorldGen.TERRAIN[pr.terrain]["color"]
+			c = c.darkened(tint.get_noise_2d(i % W, i / W) * 0.08)
+			if pr.owner >= 0:
+				c = c.lerp(nations[pr.owner]["color"], 0.62)
+			else:
+				c = c.lerp(FREE_TINT, 0.35)
+		data[i * 3] = int(clampf(c.r, 0, 1) * 255)
+		data[i * 3 + 1] = int(clampf(c.g, 0, 1) * 255)
+		data[i * 3 + 2] = int(clampf(c.b, 0, 1) * 255)
+	var img := Image.create_from_data(W, H, false, Image.FORMAT_RGB8, data)
+	_tex = ImageTexture.create_from_image(img)
+
+
+## Бумага: пятна и волокна старого пергамента, умножаются на краски
+func _build_paper() -> void:
+	if _paper:
+		_paper.queue_free()
+	var S := 256
+	var img := Image.create(S, S, false, Image.FORMAT_RGB8)
+	var nz := FastNoiseLite.new()
+	nz.seed = 11
+	nz.frequency = 0.02
+	nz.fractal_octaves = 4
+	var grain := FastNoiseLite.new()
+	grain.seed = 5
+	grain.noise_type = FastNoiseLite.TYPE_VALUE
+	grain.frequency = 0.9
+	for y in S:
+		for x in S:
+			# Бесшовный узор: смешиваем четыре сдвинутые копии
+			var fx := float(x) / S
+			var fy := float(y) / S
+			var v := nz.get_noise_2d(x, y) * (1 - fx) * (1 - fy) + nz.get_noise_2d(x - S, y) * fx * (1 - fy) \
+				+ nz.get_noise_2d(x, y - S) * (1 - fx) * fy + nz.get_noise_2d(x - S, y - S) * fx * fy
+			var g := grain.get_noise_2d(x, y) * 0.03
+			var base := Color("#efdfb6")
+			img.set_pixel(x, y, base.darkened(v * 0.18 + 0.02 + g))
+	var tex := ImageTexture.create_from_image(img)
+	_paper = Sprite2D.new()
+	_paper.texture = tex
+	_paper.centered = false
+	_paper.region_enabled = true
+	_paper.region_rect = Rect2(Vector2.ZERO, map_size())
+	_paper.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	var mat := CanvasItemMaterial.new()
+	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_MUL
+	_paper.material = mat
+	_paper.z_index = 1
+	add_child(_paper)
+	# Границы и надписи поверх бумаги
+	var top := Node2D.new()
+	top.name = "Top"
+	top.z_index = 2
+	top.draw.connect(_draw_top.bind(top))
+	add_child(top)
+
+
+# ---------- Границы ----------
+
+func _build_borders() -> void:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var po: PackedInt32Array = world["prov_of"]
+	var P: Array = world["provinces"]
+	_coast = PackedVector2Array()
+	_nation_b = PackedVector2Array()
+	_prov_b = PackedVector2Array()
+	for y in H:
+		for x in W:
+			var i := y * W + x
+			var a := po[i]
+			if x + 1 < W:
+				_edge(a, po[i + 1], Vector2(x + 1, y), Vector2(x + 1, y + 1), P)
+			if y + 1 < H:
+				_edge(a, po[i + W], Vector2(x, y + 1), Vector2(x + 1, y + 1), P)
+	_coast_l = _smooth_chains(_coast)
+	_nation_l = _smooth_chains(_nation_b)
+	_prov_l = _smooth_chains(_prov_b)
+
+
+## Отрезки клеток → цепочки → сглаживание Чайкина: границы без «лесенки»
+func _smooth_chains(segs: PackedVector2Array) -> Array:
+	var at := {}
+	var n := segs.size() / 2
+	for s in n:
+		for e in 2:
+			var v := segs[s * 2 + e]
+			var key := int(v.x) * 65536 + int(v.y)
+			if not at.has(key):
+				at[key] = []
+			at[key].append(s)
+	var used := PackedByteArray()
+	used.resize(n)
+	var out: Array = []
+	for s0 in n:
+		if used[s0] == 1:
+			continue
+		used[s0] = 1
+		var line: Array = [segs[s0 * 2], segs[s0 * 2 + 1]]
+		for dir in 2:
+			while true:
+				var tip: Vector2 = line[line.size() - 1] if dir == 0 else line[0]
+				var key := int(tip.x) * 65536 + int(tip.y)
+				var nxt := -1
+				for c in at[key]:
+					if used[c] == 0:
+						nxt = c
+						break
+				if nxt < 0:
+					break
+				used[nxt] = 1
+				var a := segs[nxt * 2]
+				var b := segs[nxt * 2 + 1]
+				var far := b if a.is_equal_approx(tip) else a
+				if dir == 0:
+					line.append(far)
+				else:
+					line.push_front(far)
+		var pts := _simplify(PackedVector2Array(line), CELL * 0.75)
+		for _it in 3:
+			pts = _chaikin(pts)
+		out.append(pts)
+	return out
+
+
+## Упрощение Рамера — Дугласа — Пекера: убирает ступеньки клеток
+func _simplify(pts: PackedVector2Array, eps: float) -> PackedVector2Array:
+	if pts.size() < 3:
+		return pts
+	var keep := PackedByteArray()
+	keep.resize(pts.size())
+	keep[0] = 1
+	keep[pts.size() - 1] = 1
+	var stack: Array = [Vector2i(0, pts.size() - 1)]
+	while stack.size() > 0:
+		var seg: Vector2i = stack.pop_back()
+		var a := pts[seg.x]
+		var b := pts[seg.y]
+		var best := -1
+		var best_d := eps
+		for i in range(seg.x + 1, seg.y):
+			var d: float
+			if a.is_equal_approx(b):
+				d = pts[i].distance_to(a)
+			else:
+				d = absf((b - a).cross(pts[i] - a)) / a.distance_to(b)
+			if d > best_d:
+				best_d = d
+				best = i
+		if best >= 0:
+			keep[best] = 1
+			stack.append(Vector2i(seg.x, best))
+			stack.append(Vector2i(best, seg.y))
+	var out := PackedVector2Array()
+	for i in pts.size():
+		if keep[i] == 1:
+			out.append(pts[i])
+	return out
+
+
+func _chaikin(pts: PackedVector2Array) -> PackedVector2Array:
+	if pts.size() < 3:
+		return pts
+	var closed := pts[0].is_equal_approx(pts[pts.size() - 1])
+	var r := PackedVector2Array()
+	if not closed:
+		r.append(pts[0])
+	for i in pts.size() - 1:
+		var a := pts[i]
+		var b := pts[i + 1]
+		r.append(a.lerp(b, 0.25))
+		r.append(a.lerp(b, 0.75))
+	if closed:
+		r.append(r[0])
+	else:
+		r.append(pts[pts.size() - 1])
+	return r
+
+
+func _edge(a: int, b: int, p1: Vector2, p2: Vector2, P: Array) -> void:
+	if a == b:
+		return
+	var v1 := p1 * CELL
+	var v2 := p2 * CELL
+	if a < 0 or b < 0:
+		_coast.append(v1)
+		_coast.append(v2)
+	elif P[a].owner != P[b].owner:
+		_nation_b.append(v1)
+		_nation_b.append(v2)
+	else:
+		_prov_b.append(v1)
+		_prov_b.append(v2)
+
+
+func _province_outline(pid: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if pid < 0:
+		return out
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var po: PackedInt32Array = world["prov_of"]
+	var p: Dictionary = world["provinces"][pid]
+	var r := int(sqrt(p.cells) * 3) + 10
+	for y in range(maxi(0, p.y - r), mini(H, p.y + r)):
+		for x in range(maxi(0, p.x - r), mini(W, p.x + r)):
+			if po[y * W + x] != pid:
+				continue
+			if x == 0 or po[y * W + x - 1] != pid:
+				out.append_array([Vector2(x, y) * CELL, Vector2(x, y + 1) * CELL])
+			if x == W - 1 or po[y * W + x + 1] != pid:
+				out.append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
+			if y == 0 or po[(y - 1) * W + x] != pid:
+				out.append_array([Vector2(x, y) * CELL, Vector2(x + 1, y) * CELL])
+			if y == H - 1 or po[(y + 1) * W + x] != pid:
+				out.append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
+	return out
+
+
+func select(pid: int) -> void:
+	selected = pid
+	_sel_b = _province_outline(pid)
+	_sel_l = _smooth_chains(_sel_b)
+	_redraw()
+
+
+# ---------- Надписи ----------
+
+func _build_labels() -> void:
+	_labels.clear()
+	var sums := {}
+	for p in world["provinces"]:
+		if p.owner < 0:
+			continue
+		if not sums.has(p.owner):
+			sums[p.owner] = [0.0, 0.0, 0]
+		sums[p.owner][0] += p.x * p.cells
+		sums[p.owner][1] += p.y * p.cells
+		sums[p.owner][2] += p.cells
+	for id in sums.keys():
+		var s: Array = sums[id]
+		var c := Vector2(s[0] / s[2], s[1] / s[2]) * CELL + Vector2(CELL, CELL) * 0.5
+		_labels.append({"id": id, "pos": c, "size": clampf(sqrt(float(s[2])) * 0.55, 9.0, 34.0)})
+
+
+# ---------- Рисование ----------
+
+func _redraw() -> void:
+	queue_redraw()
+	var top := get_node_or_null("Top")
+	if top:
+		top.queue_redraw()
+
+
+func _draw() -> void:
+	if not _tex:
+		return
+	draw_texture_rect(_tex, Rect2(Vector2.ZERO, map_size()), false)
+
+
+func _zoom() -> float:
+	return camera.zoom.x if camera else 1.0
+
+
+func _draw_top(ci: CanvasItem) -> void:
+	if not _tex:
+		return
+	var z := _zoom()
+	var k := 1.0 / z
+	# Рамка листа со шкалой
+	var ms := map_size()
+	var b := 10.0
+	ci.draw_rect(Rect2(-b, -b, ms.x + 2 * b, ms.y + 2 * b), Color("#3b2a17"), false, 1.4 * k)
+	ci.draw_rect(Rect2(Vector2.ZERO, ms), Color("#3b2a17"), false, 1.2 * k)
+	var seg := ms.x / 48.0
+	var i := 0
+	while i * seg < ms.x:
+		ci.draw_rect(Rect2(i * seg, -b, seg, b * 0.45), Color("#3b2a17"))
+		ci.draw_rect(Rect2(i * seg, ms.y + b * 0.55, seg, b * 0.45), Color("#3b2a17"))
+		i += 2
+	# Сетка широт и долгот
+	var cols := 12
+	var rows := int(round(cols * ms.y / ms.x))
+	for c in range(1, cols):
+		ci.draw_dashed_line(Vector2(ms.x * c / cols, 0), Vector2(ms.x * c / cols, ms.y), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
+	for r in range(1, rows):
+		ci.draw_dashed_line(Vector2(0, ms.y * r / rows), Vector2(ms.x, ms.y * r / rows), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
+	# Границы: провинции тонко, берега темнее, страны со светлой каймой
+	for l in _prov_l:
+		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.28), 2.2 * k, true)
+		ci.draw_polyline(l, Color(0.18, 0.13, 0.09, 0.6), 0.9 * k, true)
+	for l in _coast_l:
+		ci.draw_polyline(l, Color(0.24, 0.17, 0.1, 0.85), 1.4 * k, true)
+	for l in _nation_l:
+		ci.draw_polyline(l, Color(1, 0.97, 0.89, 0.5), 3.8 * k, true)
+		ci.draw_polyline(l, Color(0.16, 0.12, 0.1, 0.95), 1.8 * k, true)
+	for l in _sel_l:
+		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
+		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
+	# Войска в провинциях: при приближении
+	var P: Array = world["provinces"]
+	if z >= 1.3:
+		# Рисуем в экранном масштабе: значки одного размера и чёткие
+		var fs := 12
+		for p in P:
+			if p.army <= 0:
+				continue
+			var pos := Vector2(p.x + 0.5, p.y + 0.5) * CELL
+			var is_cap: bool = p.owner >= 0 and world["nations"][p.owner]["capital"] == p.id
+			var txt := ("★ " if is_cap else "") + "%dк" % p.army
+			var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			var oc: Color = world["nations"][p.owner]["color"] if p.owner >= 0 else Color("#8b7d5a")
+			ci.draw_set_transform(pos, 0, Vector2(k, k))
+			var rect := Rect2(Vector2(-tw / 2 - 6, -9), Vector2(tw + 12, 18))
+			ci.draw_rect(rect, Color(1, 0.98, 0.93, 0.95))
+			ci.draw_rect(rect, oc.darkened(0.2), false, 1.6)
+			ci.draw_string(_font, Vector2(-tw / 2, 4.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.12, 0.09, 0.06))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Названия стран с флагами
+	for l in _labels:
+		var n: Dictionary = world["nations"][l.id]
+		var size: float = l.size
+		var screen_size := size * z
+		if screen_size < 8 or (z >= 2.2 and screen_size > 70):
+			continue
+		var fsz := int(size)
+		var text: String = " ".join(n.base.to_upper().split(""))
+		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
+		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.35)
+		ci.draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55))
+		ci.draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.8))
+		var fh := size * 0.7
+		Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
+
+
+# ---------- Камера ----------
+
+func fit_view() -> void:
+	if not camera:
+		return
+	var vs := get_viewport_rect().size
+	var ms := map_size()
+	var z := minf(vs.x / ms.x, vs.y / ms.y) * 0.95
+	camera.zoom = Vector2(z, z)
+	camera.position = ms / 2
+	_redraw()
+
+
+func zoom_at(factor: float, screen_pos: Vector2) -> void:
+	var vs := get_viewport_rect().size
+	var ms := map_size()
+	var min_z := minf(vs.x / ms.x, vs.y / ms.y) * 0.6
+	var old := camera.zoom.x
+	var nz := clampf(old * factor, min_z, 10.0)
+	var before := _screen_to_world(screen_pos)
+	camera.zoom = Vector2(nz, nz)
+	var after := _screen_to_world(screen_pos)
+	camera.position += before - after
+	_clamp()
+	_redraw()
+
+
+func _screen_to_world(sp: Vector2) -> Vector2:
+	var vs := get_viewport_rect().size
+	return camera.position + (sp - vs / 2) / camera.zoom.x
+
+
+func _clamp() -> void:
+	var ms := map_size()
+	camera.position = camera.position.clamp(Vector2.ZERO, ms)
+
+
+func province_at_screen(sp: Vector2) -> int:
+	var wp := _screen_to_world(sp)
+	var x := int(wp.x / CELL)
+	var y := int(wp.y / CELL)
+	var W: int = world["W"]
+	var H: int = world["H"]
+	if x < 0 or y < 0 or x >= W or y >= H:
+		return -1
+	return world["prov_of"][y * W + x]
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not camera or world.is_empty():
+		return
+	# Два пальца: приближение
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_touches[event.index] = event.position
+		else:
+			_touches.erase(event.index)
+		_pinch_d = 0.0
+		return
+	if event is InputEventScreenDrag:
+		_touches[event.index] = event.position
+		if _touches.size() >= 2:
+			var pts: Array = _touches.values()
+			var d: float = pts[0].distance_to(pts[1])
+			if _pinch_d > 0:
+				zoom_at(d / _pinch_d, (pts[0] + pts[1]) / 2)
+			_pinch_d = d
+			_moved = true
+		return
+	if event is InputEventMagnifyGesture:
+		zoom_at(event.factor, event.position)
+		return
+	if event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+			zoom_at(1.15, event.position)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+			zoom_at(1 / 1.15, event.position)
+		elif event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			if event.pressed:
+				_dragging = true
+				_moved = false
+				_press_pos = event.position
+			else:
+				_dragging = false
+				if not _moved and event.button_index == MOUSE_BUTTON_LEFT and _touches.size() < 2:
+					province_clicked.emit(province_at_screen(event.position))
+	elif event is InputEventMouseMotion:
+		if _dragging and _touches.size() < 2:
+			if event.position.distance_to(_press_pos) > 6:
+				_moved = true
+			if _moved:
+				camera.position -= event.relative / camera.zoom.x
+				_clamp()
+				_redraw()
+		else:
+			var h := province_at_screen(event.position)
+			if h != hover:
+				hover = h
