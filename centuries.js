@@ -372,7 +372,7 @@
        ===================================================== */
 
     const SETTINGS_KEY = "centuriesSettings";
-    const settings = { sound: true, volume: 0.5, quality: "high", contours: false };
+    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45 };
     try {
         Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     } catch (e) {}
@@ -460,6 +460,296 @@
             }
         } catch (e) {}
     }
+
+    /* ---------- Музыка: своя эпическая тема, сочиняется прямо в браузере ---------- */
+    // Ре минор, 76 ударов в минуту. Аккорды по 2 такта: Dm — B♭ — F — C — Dm — B♭ — Gm — A.
+    // Струнные тянут аккорды, большие барабаны бьют ритм, медь ведёт мелодию, хор поёт сверху.
+    // На войне барабаны бьют чаще и громче
+    const MUSIC_BPM = 76;
+    const MUSIC_BEATS = 64;
+    const CHORDS = [
+        [38, [62, 65, 69]], [34, [58, 62, 65]], [41, [60, 65, 69]], [36, [60, 64, 67]],
+        [38, [62, 65, 69]], [34, [58, 62, 65]], [43, [58, 62, 67]], [45, [61, 64, 69]]
+    ];
+    const MELODY = [
+        [16, 69, 1.5], [17.5, 72, 0.5], [18, 74, 2], [20, 72, 1], [21, 69, 1], [22, 65, 2],
+        [24, 67, 1.5], [25.5, 69, 0.5], [26, 72, 2], [28, 67, 2], [30, 64, 2],
+        [32, 69, 1.5], [33.5, 74, 0.5], [34, 77, 2], [36, 76, 1], [37, 74, 1], [38, 69, 2],
+        [40, 70, 1.5], [41.5, 74, 0.5], [42, 77, 2], [44, 74, 2], [46, 70, 2],
+        [48, 74, 1], [49, 72, 1], [50, 70, 1], [51, 67, 1], [52, 70, 2], [54, 74, 2],
+        [56, 73, 2], [58, 76, 2], [60, 73, 2], [62, 69, 2]
+    ];
+    const music = { on: false, gain: null, reverb: null, timer: null, next: 0, beat: 0, loops: 0 };
+
+    function midiHz(m) {
+        return 440 * Math.pow(2, (m - 69) / 12);
+    }
+
+    function musicContext() {
+        audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+        if (!music.gain) {
+            music.gain = audio.createGain();
+            music.gain.gain.value = settings.musicVolume;
+            // Эхо большого зала: свёртка с затухающим шумом
+            music.reverb = audio.createConvolver();
+            const len = Math.floor(audio.sampleRate * 3.2);
+            const buf = audio.createBuffer(2, len, audio.sampleRate);
+            for (let ch = 0; ch < 2; ch++) {
+                const d = buf.getChannelData(ch);
+                for (let i = 0; i < len; i++) {
+                    d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+                }
+            }
+            music.reverb.buffer = buf;
+            const wet = audio.createGain();
+            wet.gain.value = 0.35;
+            music.reverb.connect(wet);
+            wet.connect(music.gain);
+            music.gain.connect(audio.destination);
+        }
+        return audio;
+    }
+
+    // Голос: несколько расстроенных осцилляторов через фильтр, с плавной атакой
+    function voice(t, freq, dur, opt) {
+        const ctxA = audio;
+        const g = ctxA.createGain();
+        const f = ctxA.createBiquadFilter();
+        f.type = opt.filter || "lowpass";
+        f.frequency.value = opt.cutoff || 1200;
+        f.Q.value = opt.q || 0.7;
+        const vol = opt.vol || 0.1;
+        const att = opt.attack || 0.05;
+        const rel = opt.release || 0.4;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(vol, t + att);
+        g.gain.setValueAtTime(vol, t + Math.max(att, dur - rel * 0.3));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur + rel);
+        (opt.detune || [0]).forEach(function (dt) {
+            const o = ctxA.createOscillator();
+            o.type = opt.wave || "sawtooth";
+            o.frequency.value = freq;
+            o.detune.value = dt;
+            if (opt.vibrato) {
+                const lfo = ctxA.createOscillator();
+                const lg = ctxA.createGain();
+                lfo.frequency.value = 5.2;
+                lg.gain.value = opt.vibrato;
+                lfo.connect(lg);
+                lg.connect(o.detune);
+                lfo.start(t);
+                lfo.stop(t + dur + rel + 0.1);
+            }
+            o.connect(f);
+            o.start(t);
+            o.stop(t + dur + rel + 0.1);
+        });
+        f.connect(g);
+        g.connect(music.gain);
+        g.connect(music.reverb);
+        if (opt.sweep) {
+            f.frequency.setValueAtTime(opt.cutoff * 0.5, t);
+            f.frequency.linearRampToValueAtTime(opt.cutoff * 1.6, t + Math.min(dur, 0.5));
+        }
+    }
+
+    // Большой барабан: падающий тон и глухой шум
+    function drum(t, vol, low) {
+        const o = audio.createOscillator();
+        const g = audio.createGain();
+        o.type = "sine";
+        o.frequency.setValueAtTime(low ? 95 : 140, t);
+        o.frequency.exponentialRampToValueAtTime(low ? 38 : 60, t + 0.35);
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+        o.connect(g);
+        g.connect(music.gain);
+        g.connect(music.reverb);
+        o.start(t);
+        o.stop(t + 0.75);
+        const len = Math.floor(audio.sampleRate * 0.12);
+        const buf = audio.createBuffer(1, len, audio.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+            d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+        }
+        const n = audio.createBufferSource();
+        n.buffer = buf;
+        const nf = audio.createBiquadFilter();
+        nf.type = "lowpass";
+        nf.frequency.value = 900;
+        const ng = audio.createGain();
+        ng.gain.value = vol * 0.5;
+        n.connect(nf);
+        nf.connect(ng);
+        ng.connect(music.gain);
+        n.start(t);
+    }
+
+    function cymbal(t, dur, vol) {
+        const len = Math.floor(audio.sampleRate * dur);
+        const buf = audio.createBuffer(1, len, audio.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+            const k = i / len;
+            d[i] = (Math.random() * 2 - 1) * (k < 0.85 ? k / 0.85 : (1 - k) / 0.15);
+        }
+        const n = audio.createBufferSource();
+        n.buffer = buf;
+        const f = audio.createBiquadFilter();
+        f.type = "highpass";
+        f.frequency.value = 5000;
+        const g = audio.createGain();
+        g.gain.value = vol;
+        n.connect(f);
+        f.connect(g);
+        g.connect(music.gain);
+        g.connect(music.reverb);
+        n.start(t);
+    }
+
+    function musicAtWar() {
+        return Boolean(G && G.player >= 0 && mode === "play" && C.enemiesOf(G, G.player).length);
+    }
+
+    // Один удар: ставим в очередь всё, что звучит на этой доле
+    function scheduleBeat(b, t) {
+        const spb = 60 / MUSIC_BPM;
+        const war = musicAtWar();
+        const bar = Math.floor(b / 4);
+        const inBar = b % 4;
+        const chord = CHORDS[Math.floor(bar / 2) % CHORDS.length];
+        // Струнные: аккорд на 2 такта
+        if (b % 8 === 0) {
+            chord[1].forEach(function (m, i) {
+                voice(t, midiHz(m - 12), spb * 8, { wave: "sawtooth", detune: [-9, 0, 8], cutoff: 900 + i * 150, vol: 0.035, attack: 0.9, release: 1.4 });
+            });
+            voice(t, midiHz(chord[0]), spb * 8, { wave: "sawtooth", detune: [-5, 5], cutoff: 400, vol: 0.06, attack: 0.4, release: 1.2 });
+        }
+        // Бас: удары на первую и третью долю
+        if (inBar === 0 || inBar === 2) {
+            voice(t, midiHz(chord[0] - 12), spb * 1.6, { wave: "triangle", cutoff: 300, vol: 0.14, attack: 0.02, release: 0.4 });
+        }
+        // Хор во второй половине темы
+        if (b >= 32 && b % 8 === 0) {
+            voice(t, midiHz(chord[1][2]), spb * 8, { wave: "triangle", filter: "bandpass", cutoff: 750, q: 1.2, detune: [-6, 6], vol: 0.07, attack: 1.2, release: 1.6, vibrato: 12 });
+            voice(t, midiHz(chord[1][1] + 12), spb * 8, { wave: "triangle", filter: "bandpass", cutoff: 1100, q: 1.2, detune: [-6, 6], vol: 0.04, attack: 1.4, release: 1.6, vibrato: 14 });
+        }
+        // Барабаны: ритм «бум — та-бум бум», к концу каждых 4 тактов дробь
+        const drumsOn = b >= 4 || music.loops > 0;
+        if (drumsOn) {
+            const v = war ? 0.5 : 0.32;
+            if (inBar === 0) {
+                drum(t, v, true);
+            }
+            if (inBar === 2) {
+                drum(t, v * 0.85, true);
+            }
+            if (inBar === 1) {
+                drum(t + spb * 0.5, v * 0.55, false);
+            }
+            if (inBar === 3) {
+                drum(t, v * 0.6, false);
+                if (war) {
+                    drum(t + spb * 0.5, v * 0.5, false);
+                }
+            }
+            if (bar % 4 === 3 && inBar >= 2) {
+                for (let k = 0; k < (war ? 4 : 2); k++) {
+                    drum(t + spb * k / (war ? 4 : 2), v * (0.35 + k * 0.08), false);
+                }
+            }
+            if (war && inBar % 2 === 0) {
+                drum(t + spb * 0.25, v * 0.3, false);
+            }
+        }
+        if (b === 0 || (b === 32 && war)) {
+            cymbal(t, 2.2, 0.06);
+        }
+        // Медь: мелодия
+        MELODY.forEach(function (n) {
+            if (n[0] >= b && n[0] < b + 1) {
+                const st = t + (n[0] - b) * spb;
+                voice(st, midiHz(n[1]), n[2] * spb * 0.95, { wave: "sawtooth", detune: [-7, 7], cutoff: 1500, vol: 0.075, attack: 0.06, release: 0.35, sweep: true, vibrato: 8 });
+                voice(st, midiHz(n[1] - 12), n[2] * spb * 0.95, { wave: "square", cutoff: 700, vol: 0.03, attack: 0.08, release: 0.35 });
+            }
+        });
+    }
+
+    function musicTick() {
+        if (!music.on || !audio) {
+            return;
+        }
+        const spb = 60 / MUSIC_BPM;
+        while (music.next < audio.currentTime + 0.6) {
+            scheduleBeat(music.beat, music.next);
+            music.next += spb;
+            music.beat++;
+            if (music.beat >= MUSIC_BEATS) {
+                music.beat = 0;
+                music.loops++;
+            }
+        }
+    }
+
+    function startMusic() {
+        if (music.on || !settings.music) {
+            return;
+        }
+        try {
+            musicContext();
+            if (audio.state === "suspended") {
+                audio.resume();
+            }
+            music.on = true;
+            music.gain.gain.cancelScheduledValues(audio.currentTime);
+            music.gain.gain.setValueAtTime(0.0001, audio.currentTime);
+            music.gain.gain.linearRampToValueAtTime(settings.musicVolume, audio.currentTime + 2);
+            music.next = audio.currentTime + 0.1;
+            music.beat = 0;
+            music.timer = setInterval(musicTick, 120);
+        } catch (e) {
+            music.on = false;
+        }
+    }
+
+    function stopMusic() {
+        if (!music.on) {
+            return;
+        }
+        music.on = false;
+        clearInterval(music.timer);
+        try {
+            music.gain.gain.cancelScheduledValues(audio.currentTime);
+            music.gain.gain.setValueAtTime(music.gain.gain.value, audio.currentTime);
+            music.gain.gain.linearRampToValueAtTime(0.0001, audio.currentTime + 1);
+        } catch (e) {}
+    }
+
+    function setMusicVolume(v) {
+        settings.musicVolume = v;
+        if (music.gain && audio) {
+            music.gain.gain.setTargetAtTime(v, audio.currentTime, 0.1);
+        }
+    }
+
+    // Браузер разрешает звук только после первого нажатия
+    document.addEventListener("pointerdown", function () {
+        if (settings.music) {
+            startMusic();
+        }
+    }, { once: false, capture: true });
+
+    document.addEventListener("visibilitychange", function () {
+        if (!audio) {
+            return;
+        }
+        if (document.hidden) {
+            audio.suspend();
+        } else if (music.on || settings.sound) {
+            audio.resume();
+        }
+    });
 
     // Щелчок на кнопках
     document.addEventListener("click", function (e) {
@@ -5499,6 +5789,10 @@
             html += '<button class="g-size-btn' + (settings.quality === q[0] ? " active" : "") + '" data-q="' + q[0] + '"><b>' + q[1] + "</b><small>" + q[2] + "</small></button>";
         });
         html += "</div>";
+        html += '<div class="g-group">Музыка</div>';
+        html += '<label class="g-check"><input type="checkbox" id="stMusic"' + (settings.music ? " checked" : "") + "> Эпическая музыка</label>";
+        html += '<label class="g-range-label" for="stMVol">Громкость музыки: <b id="stMVolTxt">' + Math.round(settings.musicVolume * 100) + "%</b></label>" +
+            '<input class="g-range" type="range" id="stMVol" min="0" max="100" value="' + Math.round(settings.musicVolume * 100) + '">';
         html += '<div class="g-group">Карта</div>';
         html += '<label class="g-check"><input type="checkbox" id="stContours"' + (settings.contours ? " checked" : "") + "> Линии высот (как на контурной карте)</label>";
         html += '<p class="g-note">Без линий области чище и лучше видны.</p>';
@@ -5526,6 +5820,20 @@
                 paintMap();
                 draw();
             }
+        });
+        $("stMusic").addEventListener("change", function (e) {
+            settings.music = e.target.checked;
+            saveSettings();
+            if (settings.music) {
+                startMusic();
+            } else {
+                stopMusic();
+            }
+        });
+        $("stMVol").addEventListener("input", function (e) {
+            setMusicVolume(Number(e.target.value) / 100);
+            $("stMVolTxt").textContent = e.target.value + "%";
+            saveSettings();
         });
         $("stVol").addEventListener("change", function () {
             sfx("build");
