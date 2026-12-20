@@ -449,6 +449,8 @@ func _build_paper() -> void:
 	add_child(top)
 	var dyn := Node2D.new()
 	dyn.name = "Dyn"
+	# Пиксели солдат: вблизи чёткие квадраты, издалека — сглаженное уменьшение
+	dyn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	dyn.z_index = 3
 	dyn.draw.connect(_draw_dyn.bind(dyn))
 	add_child(dyn)
@@ -1817,18 +1819,27 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	# Подставка-подсветка для выбранного отряда
 	if picked:
 		ci.draw_polyline(_ell(Vector2(0, 0), 14, 5.5, 26) + PackedVector2Array([Vector2(14, 0)]), Color("#fff3c4"), 2.0, true)
-	var spots: Array = [Vector2(-5.5, -2.5), Vector2(5.5, -2.5), Vector2(0, 2.5)] if kind != "horse" else [Vector2(-4, -2), Vector2(4.5, 2)]
+	var spots: Array = [Vector2(-7, -3), Vector2(7, -3), Vector2(0, 3)] if kind != "horse" else [Vector2(-6, -2.5), Vector2(6, 2.5)]
 	# Издалека — один солдатик вместо отряда: так быстрее
 	if _zoom() < 1.3:
 		spots = [Vector2(0, 0)]
+	# Пиксельные солдаты: свой вид у каждой страны, четыре кадра шага, смотрят туда, куда идут
+	var left := false
+	if not a.path.is_empty():
+		left = world["subs"][a.path[0]].x < world["subs"][a.at].x
 	for i in spots.size():
-		var ph: float = t * 9.0 + i * 2.3 + float(a.id)
-		if kind == "horse":
-			_toy_rider(ci, spots[i], col, c2, cult, ph, moving)
-		else:
-			_toy_soldier(ci, spots[i], col, c2, cult, kind, ph, moving)
-	# Знамя за отрядом
-	var bp: Vector2 = spots[0] + Vector2(-3.5, 0)
+		var fr := (int(t * 7.0 + i * 1.7 + float(a.id)) % 4) if moving else 0
+		var tex: Texture2D = PixelTroops.frame(world, a.owner, kind, fr)
+		var pxs := 22.0 / float(tex.get_height()) if kind != "horse" else 30.0 / float(tex.get_width())
+		var sz := Vector2(tex.get_width(), tex.get_height()) * pxs
+		var o: Vector2 = spots[i]
+		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.8, 12), Color(0.05, 0.04, 0.02, 0.4))
+		var r := Rect2(o - Vector2(sz.x / 2, sz.y - 1.0), sz)
+		if left:
+			r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+		ci.draw_texture_rect(tex, r, false)
+	# Знамя за отрядом (с флагом страны)
+	var bp: Vector2 = spots[0] + Vector2(-6.5, -1)
 	var sway := sin(t * 3.0 + a.id) * 0.8 if moving else 0.0
 	ci.draw_line(bp, bp + Vector2(0, -27), Color("#4a3320"), 1.0)
 	ci.draw_circle(bp + Vector2(0, -27.5), 0.9, Color("#e5b83a"))
