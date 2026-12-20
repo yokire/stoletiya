@@ -1788,3 +1788,38 @@ body.game-page,
     cursor: pointer;
     text-align: center;
 }
+
+/* Кнопка «← Назад»: сверху каждого окна и в боковой панели */
+.g-dlg-top {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    margin: 0 0 10px;
+    padding: 4px 0 8px;
+    background: var(--bg-2);
+    border-bottom: 1px solid var(--line);
+    box-shadow: 0 -40px 0 var(--bg-2);
+}
+
+.game .g-dlg-top .g-btn.g-back {
+    width: auto;
+}
+
+.game .g-btn.g-back {
+    min-width: 44px;
+    min-height: 40px;
+    padding: 6px 14px;
+    font-weight: 700;
+    color: #ffd84a;
+    border-color: rgba(255, 216, 74, 0.55);
+}
+
+.game .g-side-head .g-btn.g-back {
+    padding: 0;
+    width: 40px;
+    font-size: 20px;
+}
+
+.game .g-btn.g-back[hidden] {
+    display: none;
+}

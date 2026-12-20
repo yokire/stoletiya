@@ -4048,9 +4048,59 @@
     let sideHtml = "";
     let sidePressed = false;
 
+    // История боковой панели: если из панели открыли другую (страну из списка,
+    // провинцию из строек), «← Назад» вернёт к прежней
+    let sideHistory = [];
+    let sideClickAt = 0;
+    let sideRestoring = false;
+    els.side.addEventListener("click", function (e) {
+        if (!e.target.closest("#sideBack") && !e.target.closest("#sideClose")) {
+            sideClickAt = Date.now();
+        }
+    }, true);
+
+    function sideBackUpdate() {
+        const b = $("sideBack");
+        if (b) {
+            b.hidden = !sideHistory.length || els.side.hidden;
+        }
+    }
+
+    function sideGoBack() {
+        const prev = sideHistory.pop();
+        if (!prev) {
+            closeSide();
+            return;
+        }
+        sidePanel = prev.kind;
+        sideArg = prev.arg;
+        sideHtml = "";
+        sideRestoring = true;
+        try {
+            if (prev.kind === "diplomacy" || prev.kind === "realm" || prev.kind === "chronicle") {
+                openPanel(prev.kind);
+            } else {
+                refreshSide(true);
+            }
+        } finally {
+            sideRestoring = false;
+        }
+        sideBackUpdate();
+    }
+
     function openSide(kind, title, html, arg) {
         const a = arg === undefined ? -1 : arg;
         const same = sidePanel === kind && sideArg === a;
+        if (!same && !sideRestoring) {
+            if (sidePanel && !els.side.hidden && Date.now() - sideClickAt < 400 && sidePanel !== "pick") {
+                sideHistory.push({ kind: sidePanel, arg: sideArg });
+                if (sideHistory.length > 20) {
+                    sideHistory.shift();
+                }
+            } else {
+                sideHistory = [];
+            }
+        }
         const keepScroll = same ? els.sideBody.scrollTop : 0;
         sidePanel = kind;
         sideArg = a;
@@ -4062,6 +4112,7 @@
         }
         const wasHidden = els.side.hidden;
         els.side.hidden = false;
+        setTimeout(sideBackUpdate, 0);
         els.sideBody.scrollTop = keepScroll;
         els.game.classList.add("side-open");
         // Режим «Стройки»: остаётся, пока смотрим свои области
@@ -4088,6 +4139,8 @@
     }
 
     function closeSide() {
+        sideHistory = [];
+        sideBackUpdate();
         if (buildView) {
             buildView = false;
             draw();
@@ -4109,6 +4162,10 @@
     }
 
     els.sideClose.addEventListener("click", closeSide);
+    $("sideBack").addEventListener("click", function () {
+        sfx("click");
+        sideGoBack();
+    });
 
     els.sideBody.addEventListener("click", function (e) {
         const b = e.target.closest("[data-act]");
@@ -4727,7 +4784,7 @@
         html += "<p>Ваши союзники могут прийти на помощь, если хорошо к вам относятся.</p>";
         html += '<div class="g-dialog-buttons"><button class="g-btn" id="wCancel">Отмена</button>' +
             '<button class="g-btn g-danger" id="wGo">Объявить войну</button></div>';
-        openDialog(html);
+        openDialog(html, false, closeDialog);
         $("wCancel").addEventListener("click", closeDialog);
         $("wGo").addEventListener("click", function () {
             const res = C.declareWar(G, G.player, id);
@@ -5019,8 +5076,8 @@
         }, 0);
     });
 
-    function refreshSide() {
-        if (!sidePanel || mode !== "play" || sidePressed) {
+    function refreshSide(force) {
+        if (!sidePanel || mode !== "play" || (sidePressed && !force)) {
             return;
         }
         const active = document.activeElement;
@@ -5587,14 +5644,50 @@
             setPaused(!paused);
         }
         if (e.key === "Escape") {
-            if (!els.overlay.hidden && mode !== "none" && !els.dialog.querySelector("#sNew")) {
-                closeDialog();
-            } else if (sel) {
-                clearSel();
-                paintHighlight();
-            }
+            goBack();
         }
     });
+
+    // Общий «назад»: Esc, кнопка «назад» телефона или браузера
+    function goBack() {
+        if (!els.overlay.hidden) {
+            if (dialogBack) {
+                dialogBack();
+                return true;
+            }
+            return false;
+        }
+        if (sel) {
+            clearSel();
+            paintHighlight();
+            return true;
+        }
+        if (!els.side.hidden && sidePanel !== "pick") {
+            if (sideHistory.length) {
+                sideGoBack();
+            } else {
+                closeSide();
+            }
+            return true;
+        }
+        if (mode === "play") {
+            showGameMenu();
+            return true;
+        }
+        return false;
+    }
+
+    // Кнопка «назад» на телефоне не уводит со страницы, а работает как «← Назад» в игре
+    try {
+        history.pushState({ g: 1 }, "");
+        window.addEventListener("popstate", function () {
+            if (goBack()) {
+                history.pushState({ g: 1 }, "");
+            } else {
+                history.back();
+            }
+        });
+    } catch (e) {}
 
     // События из движка: сражения, занятые деревни, стройки, урожай, правители
     function processEvents() {
@@ -5766,8 +5859,21 @@
        ОКНА: ЗАПРОСЫ, МЕНЮ, НАЧАЛО И КОНЕЦ
        ===================================================== */
 
-    function openDialog(html, wide) {
+    // back — куда ведёт «← Назад» (кнопка сверху окна, Esc и кнопка «назад» телефона)
+    let dialogBack = null;
+
+    function openDialog(html, wide, back) {
+        dialogBack = back || null;
+        if (dialogBack) {
+            html = '<div class="g-dlg-top"><button class="g-btn g-back" type="button" id="dlgBack">← Назад</button></div>' + html;
+        }
         els.dialog.innerHTML = html;
+        if (dialogBack) {
+            $("dlgBack").addEventListener("click", function () {
+                sfx("click");
+                dialogBack();
+            });
+        }
         els.dialog.className = "g-dialog" + (wide ? " wide" : "");
         els.overlay.hidden = false;
         const first = els.dialog.querySelector("button, input");
@@ -5777,6 +5883,7 @@
     }
 
     function closeDialog() {
+        dialogBack = null;
         els.overlay.classList.remove("g-menu-bg");
         els.game.classList.remove("in-menu");
         els.overlay.hidden = true;
@@ -5826,6 +5933,10 @@
     }
 
     els.menuButton.addEventListener("click", function () {
+        showGameMenu();
+    });
+
+    function showGameMenu() {
         let html = "<h3>Меню игры</h3>";
         html += '<div class="g-menu">';
         html += '<button class="g-btn g-primary" id="mSave">Сохранить игру</button>';
@@ -5836,8 +5947,10 @@
         html += '<button class="g-btn" id="mMain">Выйти в главное меню</button>';
         html += '<button class="g-btn" id="mClose">Вернуться в игру</button>';
         html += "</div><p class='g-note'>Игра сохраняется сама, только в этом браузере. Пока открыто меню, время стоит.</p>";
-        openDialog(html);
-        $("mHelp").addEventListener("click", showHelp);
+        openDialog(html, false, closeDialog);
+        $("mHelp").addEventListener("click", function () {
+            showHelp(backToMenu);
+        });
         $("mSave").addEventListener("click", showSaveSlots);
         $("mLoad").addEventListener("click", showLoad);
         $("mSettings").addEventListener("click", showSettings);
@@ -5849,9 +5962,10 @@
         });
         $("mNew").addEventListener("click", showNewGame);
         $("mClose").addEventListener("click", closeDialog);
-    });
+    }
 
-    function showHelp() {
+    function showHelp(back) {
+        back = typeof back === "function" ? back : closeDialog;
         const html = "<h3>Как играть</h3>" +
             "<p><b>Время.</b> Оно идёт само. Кнопки наверху: пауза и скорость 1×, 2×, 3×, 5×. Пробел ставит паузу. Время идёт по часам и минутам: на 1× игровой час длится 10 минут, на 2× минуту, на 3× 10 секунд, на 5× секунду. Войска и стройки считаются в часах: переход к соседней деревне занимает несколько часов, стройка несколько дней. Пока открыто окно, время стоит.</p>" +
             "<p><b>Разделы наверху.</b> В правом углу «Меню», левее «Страна», «Дипломатия», «Новости» (что творится в мире), «Армия», «Экономика» и «Стройки». В «Стройках» весь мир темнеет и светятся только ваши города и постройки.</p>" +
@@ -5876,8 +5990,8 @@
             "<p><b>Дипломатия.</b> Выберите страну: она засветится, остальные потемнеют. Там видно правителя, строй и экономику. Подарки улучшают отношения, союзники защищают друг друга, пакт запрещает нападать.</p>" +
             "<p><b>Держава.</b> Порядок падает в войнах и в слишком большой стране. Если он ниже 25, провинции могут восстать. Правители стареют и сменяются, в республиках бывают выборы.</p>" +
             '<div class="g-dialog-buttons"><button class="g-btn g-primary" id="hClose">Понятно</button></div>';
-        openDialog(html, true);
-        $("hClose").addEventListener("click", closeDialog);
+        openDialog(html, true, back);
+        $("hClose").addEventListener("click", back);
     }
 
     // Начальный экран
@@ -5945,11 +6059,12 @@
         needDraw = true;
     }
 
+    // Назад из окон меню: в главное меню или в меню игры
     function backToMenu() {
         if (mode === "demo" || mode === "none") {
             showMainMenu();
         } else {
-            closeDialog();
+            showGameMenu();
         }
     }
 
@@ -6031,7 +6146,7 @@
             html += '<p class="g-note">Сохранений пока нет. В игре откройте «Меню» → «Сохранить игру».</p>';
         }
         html += '<button class="g-btn g-link" id="lBack">← Назад</button>';
-        openDialog(html, true);
+        openDialog(html, true, backToMenu);
         $("lBack").addEventListener("click", backToMenu);
         els.dialog.querySelectorAll("[data-load]").forEach(function (b) {
             b.addEventListener("click", function () {
@@ -6077,9 +6192,9 @@
                 '<button class="g-btn g-primary" data-save="' + i + '">' + (info ? "Перезаписать" : "Сохранить") + "</button></div>";
         }
         html += "</div>";
-        html += '<button class="g-btn g-link" id="ssBack">← Вернуться в игру</button>';
-        openDialog(html, true);
-        $("ssBack").addEventListener("click", closeDialog);
+        html += '<button class="g-btn g-link" id="ssBack">← Назад</button>';
+        openDialog(html, true, showGameMenu);
+        $("ssBack").addEventListener("click", showGameMenu);
         els.dialog.querySelectorAll("[data-save]").forEach(function (b) {
             b.addEventListener("click", function () {
                 const ok = saveToSlot(Number(b.getAttribute("data-save")));
@@ -6130,7 +6245,7 @@
         html += '<button class="g-btn" id="stFull">' + (document.fullscreenElement ? "Выйти из полного экрана" : "Полный экран") + "</button>";
         html += "</div>";
         html += '<button class="g-btn g-link" id="stBack">← Назад</button>';
-        openDialog(html);
+        openDialog(html, false, backToMenu);
         $("stBack").addEventListener("click", backToMenu);
         $("stSound").addEventListener("change", function (e) {
             settings.sound = e.target.checked;
@@ -6282,7 +6397,7 @@
         html += '<textarea class="g-input g-textarea" id="spText" maxlength="1000" rows="5" placeholder="Например: в дипломатии не хватает…"></textarea>';
         html += '<div class="g-answer" id="spAnswer" hidden></div>';
         html += '<div class="g-dialog-buttons"><button class="g-btn" id="spBack">← Назад</button><button class="g-btn g-primary" id="spSend">Отправить</button></div>';
-        openDialog(html);
+        openDialog(html, false, backToMenu);
         $("spBack").addEventListener("click", backToMenu);
         $("spSend").addEventListener("click", function () {
             const text = $("spText").value.trim();
@@ -6347,7 +6462,7 @@
             html += '<p class="g-note">Автосохранение заменится новой игрой. Чтобы не потерять партию, сохраните её в ячейку через меню игры.</p>';
         }
         html += '<button class="g-btn g-link" id="sBack">← Назад</button>';
-        openDialog(html);
+        openDialog(html, false, backToMenu);
         $("sBack").addEventListener("click", backToMenu);
         let size = "medium";
         let sandbox = false;
