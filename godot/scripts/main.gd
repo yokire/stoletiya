@@ -287,11 +287,13 @@ func _build_ui() -> void:
 	ui.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.theme = UiTheme.make()
+	# Пиксельные рамки остаются чёткими, без размытия
+	ui.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	layer.add_child(ui)
 
 	top_bar = PanelContainer.new()
 	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_bar.add_theme_stylebox_override("panel", UiTheme.box(Color(0.04, 0.035, 0.027, 0.94), UiTheme.GOLD_SOFT, 0, 0, 6))
+	top_bar.add_theme_stylebox_override("panel", UiTheme.topbar_skin())
 	ui.add_child(top_bar)
 	var tv := VBoxContainer.new()
 	tv.add_theme_constant_override("separation", 4)
@@ -465,7 +467,7 @@ func _btn(text: String, cb: Callable, primary := false, disabled := false) -> Bu
 
 func _danger(b: Button) -> Button:
 	b.add_theme_color_override("font_color", Color("#ff8a7a"))
-	b.add_theme_stylebox_override("normal", UiTheme.box(Color(0, 0, 0, 0), Color(1, 0.43, 0.35, 0.55), 1, 3, 6))
+	b.add_theme_stylebox_override("normal", UiTheme.btn_skin("normal", Color(1.0, 0.62, 0.55)))
 	return b
 
 
@@ -477,9 +479,7 @@ func _note(text: String, color := UiTheme.MUTED) -> Label:
 
 func _card(title: String) -> VBoxContainer:
 	var p := PanelContainer.new()
-	var sb := UiTheme.box(Color(1, 1, 1, 0.015), UiTheme.LINE, 1, 3, 8)
-	sb.border_width_left = 2
-	p.add_theme_stylebox_override("panel", sb)
+	p.add_theme_stylebox_override("panel", UiTheme.card_skin())
 	side_body.add_child(p)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 4)
@@ -817,10 +817,8 @@ func _divide(box: Container, top: bool) -> void:
 			var b: Node = kids[i]
 			if a is HSeparator or b is HSeparator or a.has_meta("hline") or b.has_meta("hline"):
 				continue
-			var l := ColorRect.new()
+			var l := UiTheme.divider(top)
 			l.set_meta("hline", true)
-			l.custom_minimum_size = Vector2(0, 1)
-			l.color = Color(1.0, 0.82, 0.24, 0.34 if top else 0.18)
 			l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			box.add_child(l)
 			box.move_child(l, i)

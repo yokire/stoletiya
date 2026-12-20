@@ -1,6 +1,7 @@
 class_name UiTheme
 extends RefCounted
-## Чёрно-золотой линейный стиль: тёмное стекло, тонкие золотые линии, прозрачные кнопки
+## Фэнтези-стиль: пиксельные рамки из золота с листьями и шипами (картинки в res://ui,
+## нарисованы кодом ui_src/make_ui.py), тёмный камень внутри, объёмные кнопки
 
 const GOLD := Color("#f5c518")
 const GOLD_SOFT := Color(1.0, 0.82, 0.24, 0.32)
@@ -23,6 +24,68 @@ static func box(bg: Color, border: Color, width := 1, radius := 3, pad := 8) -> 
 	return s
 
 
+## Рамка из картинки: tm — сколько пикселей с краю не тянуть (углы), cm — отступ до текста,
+## ex — насколько рисунок выходит за край (шипы торчат наружу, раскладка не меняется)
+static func skin(name: String, tm: Array, cm: Array, ex := [0, 0, 0, 0], tint := Color.WHITE) -> StyleBox:
+	var path := "res://ui/%s.png" % name
+	if not ResourceLoader.exists(path):
+		return box(BG, GOLD_SOFT, 1, 3, 6)
+	var s := StyleBoxTexture.new()
+	s.texture = load(path)
+	s.texture_margin_left = tm[0]
+	s.texture_margin_top = tm[1]
+	s.texture_margin_right = tm[2]
+	s.texture_margin_bottom = tm[3]
+	s.content_margin_left = cm[0]
+	s.content_margin_top = cm[1]
+	s.content_margin_right = cm[2]
+	s.content_margin_bottom = cm[3]
+	s.expand_margin_left = ex[0]
+	s.expand_margin_top = ex[1]
+	s.expand_margin_right = ex[2]
+	s.expand_margin_bottom = ex[3]
+	s.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	s.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	s.modulate_color = tint
+	return s
+
+
+static func btn_skin(state: String, tint := Color.WHITE) -> StyleBox:
+	return skin("btn_" + state, [12, 12, 12, 12], [9, 6, 9, 6], [2, 2, 2, 2], tint)
+
+
+static func panel_skin() -> StyleBox:
+	return skin("panel", [44, 44, 44, 44], [16, 16, 16, 16], [8, 8, 8, 8])
+
+
+static func card_skin() -> StyleBox:
+	return skin("card", [16, 12, 6, 6], [10, 8, 8, 8])
+
+
+static func tile_skin() -> StyleBox:
+	return skin("tile", [6, 6, 6, 6], [8, 5, 8, 5])
+
+
+static func topbar_skin() -> StyleBox:
+	return skin("topbar", [0, 4, 0, 18], [10, 6, 10, 6], [0, 0, 0, 12])
+
+
+## Разделитель: золотая пиксельная линия с ромбиками и листками
+static func divider(strong := true) -> Control:
+	var path := "res://ui/divider.png"
+	if not ResourceLoader.exists(path):
+		var l := ColorRect.new()
+		l.custom_minimum_size = Vector2(0, 1)
+		l.color = Color(1.0, 0.82, 0.24, 0.34 if strong else 0.18)
+		return l
+	var t := TextureRect.new()
+	t.texture = load(path)
+	t.stretch_mode = TextureRect.STRETCH_TILE
+	t.custom_minimum_size = Vector2(0, 6)
+	t.modulate = Color(1, 1, 1, 0.95 if strong else 0.55)
+	return t
+
+
 static func make() -> Theme:
 	var t := Theme.new()
 	t.default_font_size = 15
@@ -31,22 +94,37 @@ static func make() -> Theme:
 	t.set_color("font_hover_color", "Button", Color("#ffe27a"))
 	t.set_color("font_pressed_color", "Button", Color("#ffd84a"))
 	t.set_color("font_disabled_color", "Button", Color(0.72, 0.68, 0.56, 0.5))
-	t.set_stylebox("normal", "Button", box(Color(0, 0, 0, 0), GOLD_SOFT, 1, 3, 6))
-	t.set_stylebox("hover", "Button", box(Color(1, 0.82, 0.24, 0.07), Color(1, 0.82, 0.24, 0.7), 1, 3, 6))
-	t.set_stylebox("pressed", "Button", box(Color(1, 0.82, 0.24, 0.14), GOLD, 1, 3, 6))
-	t.set_stylebox("disabled", "Button", box(Color(0, 0, 0, 0), LINE, 1, 3, 6))
+	for st in ["normal", "hover", "pressed", "disabled"]:
+		t.set_stylebox(st, "Button", btn_skin(st))
+	t.set_stylebox("hover_pressed", "Button", btn_skin("pressed"))
 	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
-	t.set_stylebox("panel", "PanelContainer", box(BG, GOLD_SOFT, 1, 4, 12))
-	t.set_stylebox("panel", "Panel", box(BG, GOLD_SOFT, 1, 4, 12))
+	t.set_stylebox("panel", "PanelContainer", panel_skin())
+	t.set_stylebox("panel", "Panel", panel_skin())
+	# Полосы прокрутки и ползунки — в тех же золотых тонах
+	var track := box(Color(0, 0, 0, 0.35), Color(0.36, 0.25, 0.07), 1, 0, 0)
+	track.content_margin_left = 3
+	track.content_margin_right = 3
+	var grab := box(Color(0.66, 0.47, 0.12), Color(0.07, 0.05, 0.03), 1, 0, 0)
+	var grab_hi := box(Color(0.93, 0.75, 0.28), Color(0.07, 0.05, 0.03), 1, 0, 0)
+	t.set_stylebox("scroll", "VScrollBar", track)
+	t.set_stylebox("grabber", "VScrollBar", grab)
+	t.set_stylebox("grabber_highlight", "VScrollBar", grab_hi)
+	t.set_stylebox("grabber_pressed", "VScrollBar", grab_hi)
+	var sl := box(Color(0.1, 0.08, 0.05), Color(0.42, 0.3, 0.08), 1, 0, 0)
+	sl.content_margin_top = 3
+	sl.content_margin_bottom = 3
+	t.set_stylebox("slider", "HSlider", sl)
+	t.set_stylebox("grabber_area", "HSlider", box(Color(0.66, 0.47, 0.12), Color(0, 0, 0, 0), 0, 0, 0))
+	t.set_stylebox("grabber_area_highlight", "HSlider", box(Color(0.93, 0.75, 0.28), Color(0, 0, 0, 0), 0, 0, 0))
 	t.set_color("font_color", "RichTextLabel", TEXT)
 	t.set_color("default_color", "RichTextLabel", TEXT)
 	return t
 
 
-## Главная кнопка: золотая линия и золотой текст
+## Главная кнопка: светлая рамка с листьями и золотой текст
 static func primary(b: Button) -> Button:
-	b.add_theme_stylebox_override("normal", box(Color(0.96, 0.77, 0.09, 0.08), GOLD, 1, 3, 6))
-	b.add_theme_stylebox_override("hover", box(Color(0.96, 0.77, 0.09, 0.16), GOLD, 1, 3, 6))
+	b.add_theme_stylebox_override("normal", btn_skin("primary"))
+	b.add_theme_stylebox_override("hover", btn_skin("primary_hover"))
 	b.add_theme_color_override("font_color", Color("#ffd84a"))
 	return b
 
@@ -85,7 +163,7 @@ static func tiles(list: Array, columns := 3) -> GridContainer:
 	g.add_theme_constant_override("v_separation", 6)
 	for t in list:
 		var p := PanelContainer.new()
-		p.add_theme_stylebox_override("panel", box(Color(1, 0.82, 0.24, 0.025), LINE, 1, 3, 6))
+		p.add_theme_stylebox_override("panel", tile_skin())
 		p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 0)
