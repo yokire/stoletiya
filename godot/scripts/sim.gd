@@ -587,6 +587,8 @@ func economy(id: int) -> Dictionary:
 # ---------- Новости ----------
 
 func add_log(text: String, kind := "info", about: Array = []) -> void:
+	if text.length() > 0:
+		text = text[0].to_upper() + text.substr(1)
 	w["log_total"] = int(w.get("log_total", 0)) + 1
 	w["log"].append({"year": game.year, "month": game.month, "text": text, "kind": kind, "about": about})
 	if w["log"].size() > 300:
@@ -895,7 +897,10 @@ func _land_comp() -> PackedInt32Array:
 func _passable(owner: int, sid: int) -> bool:
 	var sb: Dictionary = w["subs"][sid]
 	var o: int = w["provinces"][sb.region].owner
-	return o == owner or allied(owner, o) or sb.occ == owner
+	if o == owner or allied(owner, o) or sb.occ == owner:
+		return true
+	# Через вольные и вражеские деревни войско идёт дальше, занимая их по пути; город надо брать
+	return sb.kind != "city" and (o < 0 or at_war(owner, o))
 
 
 func path_hours(path: Array, from: int) -> float:
@@ -1012,7 +1017,7 @@ func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
 
 func _assault(a: Dictionary, p: Dictionary) -> void:
 	var o: int = p.owner
-	var def: float = float(p.army) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) + (1.0 if o < 0 else 0.0)
+	var def := defense_of(p)
 	var att := float(a.units) * army_bonus(a.owner)
 	var name_def = nation(o).name if o >= 0 else "вольные племена"
 	if att > def:
@@ -1248,7 +1253,9 @@ func answer_pending(i: int, yes: bool) -> void:
 	w["pending"].remove_at(i)
 	if not nation(r.from).alive:
 		return
-	if yes:
+	if r.type in ["tribute", "marriage"]:
+		_answer_special(r, yes)
+	elif yes:
 		_accept(r.type, r.from, game.player)
 	else:
 		add_rel(r.from, game.player, -5)
@@ -1416,6 +1423,7 @@ func month() -> void:
 	_occupation_cleanup()
 	_repair_month()
 	_world_news()
+	_ai_chatter()
 	var ids: Array = []
 	for n in w["nations"]:
 		if n.alive and n.id != game.player:
@@ -1665,6 +1673,182 @@ func _world_news() -> void:
 		event.emit("toast", {"text": text})
 
 
+# ---------- Страны говорят друг с другом ----------
+
+const INSULTS := ["трусливым шакалом", "пастухом без стада", "жадным менялой", "королём болот", "соломенным львом",
+	"сыном конюха", "хозяином пустой казны", "воином, что не видел меча", "старой лисой", "правителем трёх курятников"]
+
+
+func _lord(n: Dictionary) -> String:
+	return "%s %s (%s)" % [ruler_title(n).to_lower(), n.ruler.name, n.name]
+
+
+## Глагол в роде правителя: «прислал» или «прислала»
+func _v(n: Dictionary, m: String, f: String) -> String:
+	return f if n.get("ruler", {}).get("female", false) else m
+
+
+## Каждый месяц пара разговоров между странами: дары, пиры, обиды, дань, договоры
+func _ai_chatter() -> void:
+	var alive: Array = w["nations"].filter(func(n): return n.alive and n.has("ruler"))
+	if alive.size() < 2:
+		return
+	var talks := randi_range(1, 3)
+	for t in talks:
+		var a: Dictionary = alive.pick_random()
+		if a.id == game.player:
+			continue
+		var others: Array = alive.filter(func(m): return m.id != a.id and not at_war(a.id, m.id))
+		if others.is_empty():
+			continue
+		var b: Dictionary = others.pick_random()
+		if b.id == game.player:
+			if randf() < 0.5:
+				_talk_to_player(a, b)
+			continue
+		var r := rel(a.id, b.id)
+		if r >= 20:
+			_talk_friendly(a, b)
+		elif r <= -10:
+			_talk_hostile(a, b)
+		elif randf() < 0.55:
+			_talk_friendly(a, b)
+		else:
+			_talk_hostile(a, b)
+
+
+func _talk_friendly(a: Dictionary, b: Dictionary) -> void:
+	var text := ""
+	match randi() % 6:
+		0:
+			if float(a.gold) < 150:
+				return
+			var g := int(clampf(float(a.gold) * 0.08, 20, 120))
+			a.gold -= g
+			b.gold += g
+			add_rel(a.id, b.id, 12)
+			text = "%s %s дары в страну %s: %d %s. Отношения потеплели." % [_lord(a), _v(a, "прислал", "прислала"), b.name, g, plural(g, "монету", "монеты", "монет")]
+		1:
+			add_rel(a.id, b.id, 8)
+			text = "%s и %s обменялись посольствами. Пир в честь гостей длился три дня." % [a.name, b.name]
+		2:
+			add_rel(a.id, b.id, 6)
+			text = "%s %s письмо правителю страны %s: зовёт вместе торговать и не ссориться." % [_lord(a), _v(a, "написал", "написала"), b.name]
+		3:
+			if trading(a.id, b.id):
+				return
+			var res := propose("trade", a.id, b.id)
+			if not res.ok:
+				text = "Страна %s отклонила торговый договор, который предлагала страна %s." % [b.name, a.name]
+		4:
+			if allied(a.id, b.id) or nap_left(a.id, b.id) > 0:
+				return
+			var res2 := propose("nap", a.id, b.id)
+			if not res2.ok:
+				text = "Страна %s не захотела пакта о ненападении со страной %s." % [b.name, a.name]
+		_:
+			if allied(a.id, b.id) or rel(a.id, b.id) < 40 or allies_of(a.id).size() >= 4:
+				return
+			var res3 := propose("alliance", a.id, b.id)
+			if not res3.ok:
+				text = "Страна %s пока не готова к союзу со страной %s." % [b.name, a.name]
+	if text != "":
+		add_log(text, "dip", [a.id, b.id])
+
+
+func _talk_hostile(a: Dictionary, b: Dictionary) -> void:
+	var text := ""
+	match randi() % 5:
+		0:
+			add_rel(a.id, b.id, -10)
+			text = "%s %s правителя страны %s %s." % [_lord(a), _v(a, "назвал", "назвала"), b.name, INSULTS.pick_random()]
+		1:
+			add_rel(a.id, b.id, -8)
+			text = "Посла страны %s с позором выгнали из столицы страны %s." % [a.name, b.name]
+		2:
+			add_rel(a.id, b.id, -10)
+			text = "В стране %s поймали шпиона страны %s. Его отправили домой без ушей." % [b.name, a.name]
+		3:
+			var shared := provinces_of(a.id).filter(func(p): return p.nb.any(func(q): return w["provinces"][q].owner == b.id))
+			if shared.is_empty():
+				return
+			add_rel(a.id, b.id, -6)
+			text = "Спор о границе: %s и %s не поделили пастбища у города %s." % [a.name, b.name, shared.pick_random().name]
+		_:
+			# Сильный требует дань со слабого соседа
+			if not are_neighbors(a.id, b.id) or strength(a.id) < strength(b.id) * 1.4:
+				return
+			var g := int(clampf(float(b.gold) * 0.2, 25, 150))
+			if float(b.gold) >= g and randf() > float(b.get("aggr", 0.5)):
+				b.gold -= g
+				a.gold += g
+				add_rel(a.id, b.id, -6)
+				text = "%s %s дань со страны %s. Та заплатила %d %s, лишь бы не было войны." % [_lord(a), _v(a, "потребовал", "потребовала"), b.name, g, plural(g, "монету", "монеты", "монет")]
+			else:
+				add_rel(a.id, b.id, -18)
+				text = "%s %s дань со страны %s и %s гордый отказ. Пахнет войной." % [_lord(a), _v(a, "потребовал", "потребовала"), b.name, _v(a, "получил", "получила")]
+	if text != "":
+		add_log(text, "dip", [a.id, b.id])
+
+
+## Иногда страны обращаются к игроку: дары, обиды, сватовство, дань
+func _talk_to_player(a: Dictionary, me: Dictionary) -> void:
+	var r := rel(a.id, me.id)
+	var text := ""
+	var roll := randi() % 4
+	if r >= 15 and roll < 2:
+		if roll == 0 and float(a.gold) > 120:
+			var g := int(clampf(float(a.gold) * 0.06, 20, 80))
+			a.gold -= g
+			me.gold += g
+			add_rel(a.id, me.id, 8)
+			text = "%s %s вам дары: %d %s." % [_lord(a), _v(a, "прислал", "прислала"), g, plural(g, "монету", "монеты", "монет")]
+		elif not w["pending"].any(func(x): return x.from == a.id):
+			w["pending"].append({"type": "marriage", "from": a.id})
+			return
+	elif r <= 0 and roll >= 2:
+		if roll == 3 and are_neighbors(a.id, me.id) and strength(a.id) > strength(me.id) * 1.4 \
+				and not w["pending"].any(func(x): return x.from == a.id):
+			var g := int(clampf(float(me.gold) * 0.2, 30, 200))
+			w["pending"].append({"type": "tribute", "from": a.id, "amount": g})
+			return
+		add_rel(a.id, me.id, -8)
+		text = "%s %s вас %s." % [_lord(a), _v(a, "назвал", "назвала"), INSULTS.pick_random()]
+	else:
+		add_rel(a.id, me.id, 4)
+		text = "Послы страны %s приехали к вашему двору с приветом от правителя." % a.name
+	if text != "":
+		text = text[0].to_upper() + text.substr(1)
+		add_log(text, "dip", [a.id, me.id])
+		event.emit("toast", {"text": text})
+
+
+func _answer_special(r: Dictionary, yes: bool) -> void:
+	var a := nation(r.from)
+	var me := nation(game.player)
+	match r.type:
+		"tribute":
+			if yes:
+				var g := mini(int(r.get("amount", 50)), int(me.gold))
+				me.gold -= g
+				a.gold += g
+				add_rel(a.id, me.id, 10)
+				add_log("Вы заплатили дань стране %s: %d %s." % [a.name, g, plural(g, "монету", "монеты", "монет")], "dip", [a.id, me.id])
+			else:
+				add_rel(a.id, me.id, -20)
+				add_log("Вы отказали стране %s в дани." % a.name, "dip", [a.id, me.id])
+				if randf() < float(a.get("aggr", 0.5)) and can_declare(a.id, me.id).ok:
+					declare_war(a.id, me.id)
+					event.emit("toast", {"text": a.name + " объявляет вам войну за отказ платить дань!"})
+		"marriage":
+			if yes:
+				add_rel(a.id, me.id, 25)
+				me.stability = minf(100, me.stability + 5)
+				add_log("Свадьба: ваш дом породнился с правителями страны %s." % a.name, "ruler", [a.id, me.id])
+			else:
+				add_rel(a.id, me.id, -10)
+
+
 # ---------- ИИ стран ----------
 
 func _ai_economy(id: int) -> void:
@@ -1672,10 +1856,9 @@ func _ai_economy(id: int) -> void:
 	var eco := economy(id)
 	var want := int(eco.dev * 1.6) + (10 if enemies_of(id).size() > 0 else 0)
 	if strength(id) < want and n.gold > UNIT_COST * 6:
-		var cap: int = n.capital
-		var p: Dictionary = w["provinces"][cap] if cap >= 0 else {}
-		if not p.is_empty() and p.owner == id:
-			recruit(id, cap, mini(10, int((n.gold - 40) / UNIT_COST)))
+		var at := _recruit_place(id)
+		if at >= 0:
+			recruit(id, at, mini(10, int((n.gold - 40) / UNIT_COST)))
 	if n.gold > 250 and enemies_of(id).is_empty():
 		var own := provinces_of(id).filter(func(q): return not q.get("build"))
 		if own.size() > 0:
@@ -1684,6 +1867,27 @@ func _ai_economy(id: int) -> void:
 			if kind == "mine" and (p2.get("res", "") == "" or p2.get("mine", 0) > 0):
 				kind = "dev"
 			start_build(id, p2.id, kind)
+
+
+## Где набирать войско: в городе у границы, откуда ближе к цели; иначе в столице
+func _recruit_place(id: int) -> int:
+	var war := not enemies_of(id).is_empty()
+	var best := -1
+	var best_v := -1
+	for p in provinces_of(id):
+		var v := 0
+		for q in p.nb:
+			var o: int = w["provinces"][q].owner
+			if (o < 0 and not war) or (o >= 0 and at_war(id, o)):
+				v += 1
+		if v > 0 and v * 10 + p.army > best_v:
+			best_v = v * 10 + p.army
+			best = p.id
+	if best < 0:
+		var cap: int = nation(id).capital
+		if cap >= 0 and w["provinces"][cap].owner == id:
+			best = cap
+	return best
 
 
 func _ai_diplomacy(id: int) -> void:
@@ -1736,18 +1940,28 @@ func _ai_military(id: int) -> void:
 				var qp: Dictionary = w["provinces"][q]
 				if qp.owner < 0 and not targets.has(qp):
 					targets.append(qp)
+	# Войска в поле: к цели по силам, иначе домой в ближайший свой город
+	for a in armies_of(id).duplicate():
+		if not a.path.is_empty() or not w["armies"].has(a):
+			continue
+		# Две армии в одном месте сливаются
+		for b in armies_of(id):
+			if b != a and b.at == a.at and b.path.is_empty() and w["armies"].has(b):
+				a.units += b.units
+				w["armies"].erase(b)
+		var best := _nearest_target(a.at, targets, a.units, id)
+		if best >= 0 and order_move(a, best).ok:
+			continue
+		if disband_into_city(a):
+			continue
+		var home := _nearest_own_city(id, a.at)
+		if home >= 0:
+			order_move(a, home)
 	if targets.is_empty():
 		return
-	# Свободные войска в поле идут к ближайшей цели
-	for a in armies_of(id):
-		if not a.path.is_empty():
-			continue
-		var best := _nearest_target(a.at, targets, a.units)
-		if best >= 0:
-			order_move(a, best)
-	# Из приграничных городов выводим войско
+	# Из приграничных городов выводим войско, если его хватит на цель
 	for p in provinces_of(id):
-		if p.army < 3:
+		if p.army < 2:
 			continue
 		var border := false
 		for q in p.nb:
@@ -1757,27 +1971,52 @@ func _ai_military(id: int) -> void:
 				break
 		if not border:
 			continue
-		var r := muster(id, p.id, enemies.is_empty())
-		if r.ok:
-			var a: Dictionary = r.army
-			var best := _nearest_target(a.at, targets, a.units)
-			if best >= 0:
-				order_move(a, best)
-			else:
-				disband_into_city(a)
+		# Дома оставляем гарнизон: в мир одного воина, в войну треть
+		var keep := 1 if enemies.is_empty() else maxi(1, p.army / 3)
+		var avail: int = p.army - keep
+		if avail < 1:
+			continue
+		var best := _nearest_target(p.city, targets, avail, id)
+		if best < 0:
+			continue
+		p.army -= avail
+		var a := {"id": w["next_army"], "owner": id, "units": avail, "at": p.city, "path": [], "prog": 0.0, "edge": 0.0}
+		w["next_army"] += 1
+		w["armies"].append(a)
+		if not order_move(a, best).ok:
+			disband_into_city(a)
 
 
-func _nearest_target(from_sub: int, targets: Array, units: int) -> int:
+## Сколько нужно сил, чтобы взять город провинции
+func defense_of(p: Dictionary) -> float:
+	var o: int = p.owner
+	return float(p.army) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) + (1.0 if o < 0 else 0.0)
+
+
+## Ближайшая цель, которую войско точно возьмёт (с запасом)
+func _nearest_target(from_sub: int, targets: Array, units: int, id := -1) -> int:
 	var fs: Dictionary = w["subs"][from_sub]
+	var att := float(units) * army_bonus(id)
 	var best := -1
 	var best_d := INF
 	for p in targets:
+		if att < defense_of(p) * 1.25 + 1.0:
+			continue
 		var c: Dictionary = w["subs"][p.city]
 		var d := Vector2(c.x - fs.x, c.y - fs.y).length()
-		# Слабому войску не по зубам крепкий город
-		var def = float(p.army) * (1.0 + p.fort * 0.3)
-		if units <= def:
-			d *= 3.0
+		if d < best_d:
+			best_d = d
+			best = p.city
+	return best
+
+
+func _nearest_own_city(id: int, from_sub: int) -> int:
+	var fs: Dictionary = w["subs"][from_sub]
+	var best := -1
+	var best_d := INF
+	for p in provinces_of(id):
+		var c: Dictionary = w["subs"][p.city]
+		var d := Vector2(c.x - fs.x, c.y - fs.y).length()
 		if d < best_d:
 			best_d = d
 			best = p.city

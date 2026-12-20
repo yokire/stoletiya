@@ -6,6 +6,8 @@ const SAVE_PATH := "user://autosave2.json"
 var world: Dictionary
 var game: Game
 var map: MapView
+var music: Music
+var _music_t := 0.0
 var camera: Camera2D
 
 var ui: Control
@@ -49,6 +51,8 @@ func _ready() -> void:
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
+	music = Music.new()
+	add_child(music)
 	_build_ui()
 	_new_world(randi(), WorldPreset.KEY)
 	_show_menu()
@@ -77,7 +81,7 @@ func _bench() -> void:
 	_close_side()
 	game.speed = 5
 	game.paused = false
-	var zooms := [0.8, 2.6]
+	var zooms := [0.8, 2.6, 5.0]
 	for zz in zooms:
 		camera.zoom = Vector2(zz, zz)
 		map._redraw()
@@ -190,6 +194,15 @@ func _self_test() -> void:
 		map.zoom_at(0.5, get_viewport().get_visible_rect().size / 2)
 		_open_panel("build")
 		return
+	if OS.has_environment("STOLETIYA_PENDING"):
+		_select_armies([])
+		world["pending"].append({"type": OS.get_environment("STOLETIYA_PENDING"), "from": 8, "amount": 120})
+		_show_pending()
+		return
+	if what == "gamemenu":
+		_select_armies([])
+		_show_game_menu()
+		return
 	if what == "province":
 		_select_armies([])
 		_on_province_clicked(cap, world["provinces"][cap].subs[1], false)
@@ -205,6 +218,12 @@ func _process(delta: float) -> void:
 		am.set_shader_parameter("aspect", vs.x / maxf(1.0, vs.y))
 	if game and mode == "play" and not dialog.visible:
 		game.tick(delta)
+	# Музыка следует за делами страны: война — боевая пьеса, мир — мирные
+	_music_t -= delta
+	if music and _music_t <= 0.0:
+		_music_t = 1.0
+		var war: bool = mode == "play" and game and not game.sim.enemies_of(game.player).is_empty()
+		music.play_mood("war" if war else "peace")
 	if _toast_t > 0:
 		_toast_t -= delta
 		toast_lbl.modulate.a = clampf(_toast_t, 0, 1)
@@ -550,6 +569,54 @@ func _show_menu() -> void:
 	var quit := _btn("Выйти", func(): get_tree().quit())
 	quit.custom_minimum_size = Vector2(0, 40)
 	menu_box.add_child(quit)
+	menu_box.add_child(_music_row())
+	if music:
+		music.play_mood("peace")
+
+
+## Громкость музыки и «без звука»
+func _music_row() -> Control:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	v.add_child(h)
+	var l := UiTheme.label("Музыка", 15, UiTheme.TEXT)
+	l.custom_minimum_size = Vector2(70, 0)
+	h.add_child(l)
+	var sl := HSlider.new()
+	sl.min_value = 0.0
+	sl.max_value = 1.0
+	sl.step = 0.05
+	sl.value = music.volume if music else 0.6
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sl.focus_mode = Control.FOCUS_NONE
+	h.add_child(sl)
+	var mute := Button.new()
+	mute.toggle_mode = true
+	mute.button_pressed = music.muted if music else false
+	mute.text = "Без звука" if not mute.button_pressed else "Включить"
+	mute.custom_minimum_size = Vector2(110, 32)
+	h.add_child(mute)
+	var now := _note("")
+	v.add_child(now)
+	var upd := func():
+		if music and not music.muted and music.now_playing() != "":
+			now.text = "Сейчас играет: «%s»" % music.now_playing()
+		else:
+			now.text = "Музыка выключена." if music and music.muted else ""
+	upd.call()
+	sl.value_changed.connect(func(val):
+		if music:
+			music.set_volume(val)
+		upd.call())
+	mute.toggled.connect(func(on):
+		if music:
+			music.set_muted(on)
+		mute.text = "Включить" if on else "Без звука"
+		upd.call())
+	return v
 
 
 ## Золотой узор: линия, ромб, линия
@@ -1446,7 +1513,7 @@ func _goto_province(pid: int) -> void:
 
 func _panel_news() -> void:
 	side_title.text = "Новости мира"
-	var tabs := [["all", "Все"], ["mine", "Моя страна"], ["war", "Войны"], ["ruler", "Правители"], ["culture", "Культура"], ["disaster", "Беды"], ["economy", "Богатство"]]
+	var tabs := [["all", "Все"], ["mine", "Моя страна"], ["war", "Войны"], ["ruler", "Правители"], ["dip", "Переговоры"], ["culture", "Культура"], ["disaster", "Беды"], ["economy", "Богатство"]]
 	var fl := HFlowContainer.new()
 	fl.add_theme_constant_override("h_separation", 4)
 	fl.add_theme_constant_override("v_separation", 4)
@@ -1753,6 +1820,8 @@ func _show_pending() -> void:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 10)
 	h.add_child(FlagRect.new().setup(world, int(r.from), Vector2(30, 20)))
+	texts["marriage"] = "предлагает свадьбу: наследник женится на принцессе вашего дома. Отношения станут намного лучше."
+	texts["tribute"] = "требует дань: %d %s. Если откажете, отношения испортятся, а сильный сосед может напасть." % [int(r.get("amount", 0)), Sim.plural(int(r.get("amount", 0)), "монету", "монеты", "монет")]
 	var l := _note("%s %s" % [world["nations"][int(r.from)]["name"], texts.get(r.type, "")], UiTheme.TEXT)
 	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(l)
@@ -1761,7 +1830,7 @@ func _show_pending() -> void:
 	hb.add_theme_constant_override("separation", 8)
 	dialog_box.add_child(hb)
 	hb.add_child(_fit(_btn("Отказать", func(): _answer(false))))
-	hb.add_child(_fit(_btn("Согласиться", func(): _answer(true), true)))
+	hb.add_child(_fit(_btn("Заплатить" if r.type == "tribute" else "Согласиться", func(): _answer(true), true)))
 	dialog_box.add_child(_note("Пока вы не ответите, время стоит."))
 
 
@@ -1919,7 +1988,13 @@ func _show_game_menu() -> void:
 	menu_box.add_child(_btn("Выйти из игры", func():
 		_save_game()
 		get_tree().quit()))
-	menu_box.add_child(_note("Игра сохраняется сама каждый месяц."))
+	menu_box.add_child(_music_row())
+	var det := CheckButton.new()
+	det.text = "Текстуры местности (лес, горы, волны)"
+	det.button_pressed = MapView.detail_setting()
+	det.toggled.connect(func(on): map.set_detail(on))
+	menu_box.add_child(det)
+	menu_box.add_child(_note("Если карта подтормаживает, выключите текстуры. Игра сохраняется сама каждый месяц."))
 
 
 func _unhandled_key_input(event: InputEvent) -> void:

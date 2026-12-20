@@ -172,12 +172,43 @@ func _build_texture() -> void:
 		idd[i * 4 + 2] = sb & 255
 		idd[i * 4 + 3] = sb >> 8
 	_ids_tex = ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, idd))
+	# Вид местности каждой клетки — шейдер рисует по нему текстуры (лес, горы, барханы, волны)
+	var bd := PackedByteArray()
+	bd.resize(N)
+	for i in N:
+		var p := po[i]
+		if p < 0:
+			bd[i] = 0
+		elif has_biome:
+			bd[i] = biome[i] + 1
+		else:
+			bd[i] = WorldPresetGen.ORDER.find(P[p].terrain) + 1
+	var biome_tex := ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_R8, bd))
 	var sm := ShaderMaterial.new()
 	sm.shader = load("res://scripts/map.gdshader")
+	sm.set_shader_parameter("biome", biome_tex)
+	sm.set_shader_parameter("detail_on", detail_setting())
 	sm.set_shader_parameter("ids", _ids_tex)
 	sm.set_shader_parameter("cells", Vector2(W, H))
 	material = sm
 	_build_palette()
+
+
+## Текстуры местности можно выключить в меню игры, если слабая видеокарта не тянет
+static func detail_setting() -> bool:
+	var cf := ConfigFile.new()
+	if cf.load("user://settings.cfg") == OK:
+		return bool(cf.get_value("graphics", "detail", true))
+	return true
+
+
+func set_detail(on: bool) -> void:
+	if material:
+		(material as ShaderMaterial).set_shader_parameter("detail_on", on)
+	var cf := ConfigFile.new()
+	cf.load("user://settings.cfg")
+	cf.set_value("graphics", "detail", on)
+	cf.save("user://settings.cfg")
 
 
 var _base := PackedColorArray()

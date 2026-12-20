@@ -3,7 +3,9 @@ shader_type canvas_item;
 // Границы считаются из тех же клеток, что и заливка, поэтому линия всегда идёт ровно по краю цвета.
 
 uniform sampler2D ids : filter_nearest;   // RG — номер области + 1, BA — номер провинции + 1
-uniform sampler2D pal : filter_nearest;   // строка 0: цвет хозяина; 1: код хозяина, туман, роль подсветки; 2: занятые провинции
+uniform sampler2D pal : filter_nearest;
+uniform sampler2D biome : filter_nearest; // R — вид местности + 1, 0 — море
+uniform bool detail_on = true;   // строка 0: цвет хозяина; 1: код хозяина, туман, роль подсветки; 2: занятые провинции
 uniform vec2 cells = vec2(1.0);
 uniform float zoom = 1.0;
 uniform int sel_region = -1;
@@ -85,6 +87,134 @@ vec3 glow_color(int r) {
 	return vec3(1.0, 0.82, 0.3);
 }
 
+
+// ---------- Текстуры местности: рисуются прямо здесь, без картинок ----------
+float h21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+float vn(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = h21(i);
+	float b = h21(i + vec2(1.0, 0.0));
+	float c = h21(i + vec2(0.0, 1.0));
+	float d = h21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+	return vn(p) * 0.6 + vn(p * 2.03 + 7.1) * 0.3 + vn(p * 4.1 + 3.3) * 0.1;
+}
+
+// Кроны деревьев: круглые шапки со светом сверху слева и тенью между ними.
+// Деревья стоят вразброс, нижние на карте заслоняют верхние; dens — доля мест, где растёт дерево
+float crowns(vec2 q, float s, float r, float gap, float dens) {
+	vec2 g = q / s;
+	vec2 id = floor(g);
+	float best = gap;
+	float front = -1e9;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 o = vec2(float(i), float(j));
+			vec2 cid = id + o;
+			if (h21(cid + 5.1) > dens) continue;
+			vec2 c = o + vec2(0.15) + vec2(h21(cid), h21(cid + 3.7)) * 0.7;
+			float rr = r * (0.75 + 0.5 * h21(cid + 1.3));
+			vec2 dv = (g - id) - c;
+			float d = length(dv) / rr;
+			if (d < 1.0 && c.y > front) {
+				front = c.y;
+				best = 1.06 + 0.12 * (h21(cid + 8.8) - 0.5) - 0.24 * dot(dv / rr, vec2(0.7071)) - 0.16 * d * d;
+			}
+		}
+	}
+	return best;
+}
+
+vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
+	if (b == 0) {
+		// Море: медленные волны и блики
+		float slow = fbm(q * 0.12 + vec2(TIME * 0.01, 0.0));
+		col *= 0.96 + 0.08 * slow;
+		float wv = vn(vec2(q.x * 0.55 + TIME * 0.18, q.y * 1.9 - TIME * 0.05) + slow * 3.0);
+		float crest = smoothstep(0.7, 0.78, wv) * (1.0 - smoothstep(0.8, 0.9, wv));
+		return mix(col, col + vec3(0.1, 0.13, 0.14), crest * k);
+	}
+	float m = 1.0;
+	vec3 add = vec3(0.0);
+	if (b == 1) {
+		// Равнина: трава пятнами и поля полосами
+		m += 0.12 * (fbm(q * 0.9) - 0.5) + 0.07 * (vn(q * 3.1) - 0.5);
+		float farm = smoothstep(0.58, 0.66, vn(q * 0.22 + 11.0));
+		float strip = sin((q.x * 0.62 + q.y * 0.31) * 6.2832 * 1.2);
+		add += farm * vec3(0.05, 0.035, -0.01) * strip;
+	} else if (b == 2) {
+		// Лес
+		m *= crowns(q, 1.7, 0.62, 0.72, 0.55 + 0.4 * vn(q * 0.2));
+		add += vec3(-0.02, 0.01, -0.02);
+	} else if (b == 3) {
+		// Холмы: мягкие бугры с тенью
+		float h = vn(q * 0.7);
+		float sh = (h - vn(q * 0.7 + vec2(0.2))) * 1.6;
+		m += sh * 0.35 + 0.06 * (vn(q * 2.5) - 0.5);
+	} else if (b == 4) {
+		// Горы: острые гребни и скалы
+		float r = 1.0 - abs(2.0 * vn(q * 1.1) - 1.0);
+		float r2 = 1.0 - abs(2.0 * vn(q * 2.3 + 5.0) - 1.0);
+		float sh = (vn(q * 1.1) - vn(q * 1.1 + vec2(0.18))) * 1.8;
+		m = 0.84 + 0.22 * r * r + 0.08 * r2 + sh * 0.3;
+	} else if (b == 5) {
+		// Пустыня: барханы
+		float t = q.x * 0.55 + q.y * 0.3 + 2.4 * vn(q * 0.25);
+		float band = fract(t * 0.5);
+		m = 0.93 + 0.14 * smoothstep(0.0, 0.85, band) - 0.2 * smoothstep(0.85, 1.0, band);
+		m += 0.04 * (vn(q * 4.0) - 0.5);
+	} else if (b == 6) {
+		// Степь: сухая трава ветром
+		m += 0.11 * (vn(vec2(q.x * 0.5, q.y * 2.6)) - 0.5) + 0.06 * (vn(q * 3.3) - 0.5);
+		add += vec3(0.02, 0.015, -0.01);
+	} else if (b == 7) {
+		// Тундра: снег пятнами, мох, блёстки
+		float snow = smoothstep(0.45, 0.62, fbm(q * 0.6));
+		col = mix(col, vec3(0.93, 0.95, 0.98), snow * 0.5 * k);
+		m += 0.06 * (vn(q * 2.8) - 0.5);
+		if (snow > 0.5 && h21(floor(q * 3.0)) > 0.97) {
+			add += vec3(0.12);
+		}
+	} else if (b == 8) {
+		// Тайга: мелкие тёмные ели и снежная пыль
+		m *= crowns(q, 1.2, 0.5, 0.72, 0.6 + 0.35 * vn(q * 0.25));
+		add += vec3(0.02, 0.03, 0.04) * smoothstep(0.55, 0.7, vn(q * 0.5));
+	} else if (b == 9) {
+		// Джунгли: крупные сочные кроны, глубокая тень
+		m *= crowns(q, 2.0, 0.7, 0.66, 0.9);
+		add += vec3(-0.02, 0.03, -0.02);
+	}
+	return mix(col, col * m + add, k);
+}
+
+int biome_at(vec2 q) {
+	vec2 j = vec2(vn(q * 0.9), vn(q * 0.9 + 17.0)) - 0.5;
+	ivec2 c = clamp(ivec2(floor(q + j * 0.9)), ivec2(0), ivec2(cells) - 1);
+	return int(round(texelFetch(biome, c, 0).r * 255.0));
+}
+
+vec3 with_detail(vec3 col, vec2 uv) {
+	if (!detail_on) return col;
+	vec2 q = uv * cells;
+	int b = biome_at(q);
+	float k = smoothstep(1.3, 2.6, zoom);
+	if (b == 0) {
+		return terrain_detail(col, q, 0, smoothstep(1.0, 2.2, zoom));
+	}
+	if (k <= 0.0) return col;
+	return terrain_detail(col, q, b, k);
+}
+
 void fragment() {
 	vec2 p = UV * cells - 0.5;
 	ivec2 c0 = ivec2(floor(p)) - ivec2(1);
@@ -101,7 +231,7 @@ void fragment() {
 		}
 	}
 	if (same) {
-		vec3 col0 = texture(TEXTURE, UV).rgb;
+		vec3 col0 = with_detail(texture(TEXTURE, UV).rgb, UV);
 		vec4 info0 = palv(1, r0);
 		if (r0 >= 0) {
 			vec4 tint0 = palv(0, r0);
@@ -170,7 +300,7 @@ void fragment() {
 	float dn = px_dist(om);
 	float ds = px_dist(sm);
 
-	vec3 col = texture(TEXTURE, UV).rgb;
+	vec3 col = with_detail(texture(TEXTURE, UV).rgb, UV);
 	if (rb >= 0) {
 		// Цвет хозяина
 		vec4 tint = palv(0, rb);
