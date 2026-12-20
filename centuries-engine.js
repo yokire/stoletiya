@@ -1360,7 +1360,8 @@
     const SIZES = {
         small: { name: "Малый", w: 1000, h: 620, provinces: 100, nations: 9, continents: 3 },
         medium: { name: "Средний", w: 1220, h: 760, provinces: 150, nations: 14, continents: 4 },
-        large: { name: "Большой", w: 1440, h: 900, provinces: 220, nations: 20, continents: 5 }
+        large: { name: "Большой", w: 1440, h: 900, provinces: 220, nations: 20, continents: 5 },
+        global: { name: "Глобальный", w: 1900, h: 1180, provinces: 360, nations: 30, continents: 7 }
     };
 
     /* =====================================================
@@ -1369,7 +1370,8 @@
 
     // geoVer 2: острова. Старые сохранения (geoVer 1) строят карту по-старому
     function generateGeography(seed, sizeKey, geoVer) {
-        const isles = (geoVer || 2) >= 2;
+        const isles = (geoVer || 3) >= 2;
+        const ragged = (geoVer || 3) >= 3;
         const size = SIZES[sizeKey] || SIZES.medium;
         const rng = makeRng(seed);
         const W = size.w;
@@ -1537,7 +1539,19 @@
                 const cx = ct.x + Math.cos(ang) * far * ct.sx;
                 const cy = ct.y + Math.sin(ang) * far * ct.sy;
                 if (waterAround(cx, cy, r * 1.2 + s0 * 0.55)) {
-                    stampIsland(cx, cy, r, 0.4);
+                    if (ragged) {
+                        // Неровный остров из нескольких наплывов
+                        const parts = 2 + Math.floor(rng() * 2);
+                        const a0 = rng() * Math.PI * 2;
+                        stampIsland(cx, cy, r * 0.8, 1.0);
+                        for (let q = 1; q < parts; q++) {
+                            const a = a0 + q * (Math.PI * 2 / parts) + (rng() - 0.5);
+                            stampIsland(cx + Math.cos(a) * r * 0.55, cy + Math.sin(a) * r * 0.55, r * (0.45 + rng() * 0.25), 1.0);
+                            islands.pop();
+                        }
+                    } else {
+                        stampIsland(cx, cy, r, 0.4);
+                    }
                     made++;
                 }
             }
@@ -2224,12 +2238,12 @@
 
     // Новая игра: мир, страны, отношения
     function createGame(seed, sizeKey, startYear) {
-        const geo = generateGeography(seed, sizeKey, 2);
+        const geo = generateGeography(seed, sizeKey, 3);
         const size = SIZES[sizeKey] || SIZES.medium;
         const rng = geo.rng;
         const G = {
             version: 1,
-            geoVer: 2,
+            geoVer: 3,
             seed: seed,
             size: sizeKey,
             geo: geo,

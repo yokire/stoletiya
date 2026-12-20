@@ -372,7 +372,7 @@
        ===================================================== */
 
     const SETTINGS_KEY = "centuriesSettings";
-    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45, peaceVolume: 0.8, warVolume: 1, songStart: 0 };
+    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45, peaceVolume: 0.8, warVolume: 1, songStart: 0, paper: true };
     try {
         Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     } catch (e) {}
@@ -2898,6 +2898,223 @@
         $("miniToggle").textContent = settings.miniHidden ? "▣" : "−";
     }
 
+    /* ---------- Бумажная карта: пергамент, сетка, рамка, роза ветров ---------- */
+    let paperPat = null;
+
+    function paperPattern() {
+        if (paperPat) {
+            return paperPat;
+        }
+        const S = 256;
+        const c = document.createElement("canvas");
+        c.width = S;
+        c.height = S;
+        const g = c.getContext("2d");
+        g.fillStyle = "#efdfb6";
+        g.fillRect(0, 0, S, S);
+        // Пятна и разводы старой бумаги
+        let seed = 7;
+        const rnd = function () {
+            seed = (seed * 16807) % 2147483647;
+            return seed / 2147483647;
+        };
+        for (let i = 0; i < 70; i++) {
+            const x = rnd() * S;
+            const y = rnd() * S;
+            const r = 8 + rnd() * 40;
+            const gr = g.createRadialGradient(x, y, 0, x, y, r);
+            const dark = rnd() < 0.6;
+            gr.addColorStop(0, dark ? "rgba(150,110,60,0.10)" : "rgba(255,248,225,0.18)");
+            gr.addColorStop(1, "rgba(0,0,0,0)");
+            g.fillStyle = gr;
+            for (let ox = -S; ox <= S; ox += S) {
+                for (let oy = -S; oy <= S; oy += S) {
+                    g.beginPath();
+                    g.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+                    g.fill();
+                }
+            }
+        }
+        // Волокна
+        const img = g.getImageData(0, 0, S, S);
+        for (let i = 0; i < img.data.length; i += 4) {
+            const n = (rnd() - 0.5) * 14;
+            img.data[i] += n;
+            img.data[i + 1] += n;
+            img.data[i + 2] += n * 0.8;
+        }
+        g.putImageData(img, 0, 0);
+        paperPat = ctx.createPattern(c, "repeat");
+        return paperPat;
+    }
+
+    // Самый «морской» угол карты для розы ветров
+    function roseSpot() {
+        if (G.geo._rose) {
+            return G.geo._rose;
+        }
+        const W = G.geo.W;
+        const H = G.geo.H;
+        const R = Math.round(Math.min(W, H) * 0.075);
+        const m = R + 14;
+        const spots = [[m, m], [W - m, m], [m, H - m], [W - m, H - m]];
+        let best = spots[0];
+        let bestLand = Infinity;
+        spots.forEach(function (sp) {
+            let landN = 0;
+            for (let y = sp[1] - R; y <= sp[1] + R; y += 4) {
+                for (let x = sp[0] - R; x <= sp[0] + R; x += 4) {
+                    if (G.geo.provOf[y * W + x] >= 0) {
+                        landN++;
+                    }
+                }
+            }
+            if (landN < bestLand) {
+                bestLand = landN;
+                best = sp;
+            }
+        });
+        G.geo._rose = { x: best[0], y: best[1], r: R };
+        return G.geo._rose;
+    }
+
+    function drawRose(x, y, r) {
+        ctx.save();
+        ctx.translate(x, y);
+        const ink = "rgba(70,45,20,0.85)";
+        ctx.lineWidth = r * 0.025;
+        ctx.strokeStyle = ink;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.82, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.74, 0, Math.PI * 2);
+        ctx.stroke();
+        // Деления по кругу
+        for (let i = 0; i < 32; i++) {
+            const a = i / 32 * Math.PI * 2;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a) * r * 0.74, Math.sin(a) * r * 0.74);
+            ctx.lineTo(Math.cos(a) * r * (i % 4 ? 0.78 : 0.82), Math.sin(a) * r * (i % 4 ? 0.78 : 0.82));
+            ctx.stroke();
+        }
+        // Лучи: длинные стороны света и короткие промежуточные
+        [[0, 1], [Math.PI / 4, 0.55]].forEach(function (set) {
+            for (let k = 0; k < 4; k++) {
+                const a = set[0] + k * Math.PI / 2 - Math.PI / 2;
+                const len = r * set[1];
+                const w = r * (set[1] === 1 ? 0.14 : 0.1);
+                const tx = Math.cos(a) * len;
+                const ty = Math.sin(a) * len;
+                const px = Math.cos(a + Math.PI / 2) * w;
+                const py = Math.sin(a + Math.PI / 2) * w;
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.lineTo(tx, ty);
+                ctx.lineTo(px, py);
+                ctx.closePath();
+                ctx.fillStyle = "rgba(70,45,20,0.9)";
+                ctx.fill();
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.lineTo(tx, ty);
+                ctx.lineTo(-px, -py);
+                ctx.closePath();
+                ctx.fillStyle = "rgba(245,230,195,0.95)";
+                ctx.fill();
+                ctx.stroke();
+            }
+        });
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.06, 0, Math.PI * 2);
+        ctx.fillStyle = "#b8862b";
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = ink;
+        ctx.font = "700 " + Math.round(r * 0.2) + "px Georgia, serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("С", 0, -r * 1.0);
+        ctx.font = "600 " + Math.round(r * 0.14) + "px Georgia, serif";
+        ctx.fillText("Ю", 0, r * 0.97);
+        ctx.fillText("З", -r * 0.97, 0);
+        ctx.fillText("В", r * 0.97, 0);
+        ctx.restore();
+    }
+
+    function drawPaper() {
+        const W = G.geo.W;
+        const H = G.geo.H;
+        const px = 1 / view.s;
+        // Пергамент поверх красок: всё становится как нарисованным на старой бумаге
+        ctx.save();
+        ctx.globalCompositeOperation = "multiply";
+        ctx.fillStyle = paperPattern();
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+        // Затемнение к краям листа
+        ctx.save();
+        const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) * 0.56);
+        vg.addColorStop(0, "rgba(90,60,25,0)");
+        vg.addColorStop(1, "rgba(90,60,25,0.35)");
+        ctx.fillStyle = vg;
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+        // Сетка широт и долгот
+        ctx.save();
+        ctx.strokeStyle = "rgba(80,50,20,0.28)";
+        ctx.lineWidth = Math.max(0.5, px * 0.9);
+        ctx.setLineDash([6 * px, 5 * px]);
+        const cols = 12;
+        const rows = Math.round(cols * H / W);
+        ctx.beginPath();
+        for (let i = 1; i < cols; i++) {
+            ctx.moveTo(W * i / cols, 0);
+            ctx.lineTo(W * i / cols, H);
+        }
+        for (let j = 1; j < rows; j++) {
+            ctx.moveTo(0, H * j / rows);
+            ctx.lineTo(W, H * j / rows);
+        }
+        ctx.stroke();
+        // Экватор чуть ярче
+        ctx.setLineDash([]);
+        ctx.strokeStyle = "rgba(140,40,20,0.35)";
+        ctx.beginPath();
+        ctx.moveTo(0, H / 2);
+        ctx.lineTo(W, H / 2);
+        ctx.stroke();
+        ctx.restore();
+        // Роза ветров в самом морском углу
+        const rs = roseSpot();
+        drawRose(rs.x, rs.y, rs.r);
+        // Рамка листа: двойная линия и шкала из чёрно-белых делений
+        ctx.save();
+        const b = 10;
+        ctx.fillStyle = "#e9d6a7";
+        ctx.fillRect(-b - 4, -b - 4, W + 2 * b + 8, b + 4);
+        ctx.fillRect(-b - 4, H, W + 2 * b + 8, b + 4);
+        ctx.fillRect(-b - 4, -b - 4, b + 4, H + 2 * b + 8);
+        ctx.fillRect(W, -b - 4, b + 4, H + 2 * b + 8);
+        const seg = W / 48;
+        ctx.fillStyle = "#3b2a17";
+        for (let i = 0; i * seg < W; i += 2) {
+            ctx.fillRect(i * seg, -b, seg, b * 0.45);
+            ctx.fillRect(i * seg, H + b * 0.55, seg, b * 0.45);
+        }
+        for (let j = 0; j * seg < H; j += 2) {
+            ctx.fillRect(-b, j * seg, b * 0.45, seg);
+            ctx.fillRect(W + b * 0.55, j * seg, b * 0.45, seg);
+        }
+        ctx.strokeStyle = "#3b2a17";
+        ctx.lineWidth = Math.max(0.8, 1.4 * px);
+        ctx.strokeRect(0, 0, W, H);
+        ctx.strokeRect(-b, -b, W + 2 * b, H + 2 * b);
+        ctx.lineWidth = Math.max(1, 2.5 * px);
+        ctx.strokeRect(-b - 4, -b - 4, W + 2 * b + 8, H + 2 * b + 8);
+        ctx.restore();
+    }
+
     function drawNow() {
         needDraw = false;
         if (!G || !mapCanvas) {
@@ -2908,7 +3125,12 @@
         const cw = els.canvas.width / dpr;
         const ch = els.canvas.height / dpr;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = visible ? "#4b5666" : "#5086ac";
+        if (settings.paper) {
+            // Стол под картой: тёмное дерево
+            ctx.fillStyle = "#1d1711";
+        } else {
+            ctx.fillStyle = visible ? "#4b5666" : "#5086ac";
+        }
         ctx.fillRect(0, 0, cw, ch);
         tokens = [];
 
@@ -2920,6 +3142,9 @@
         ctx.drawImage(mapCanvas, 0, 0);
         if (visible && fogCanvas) {
             ctx.drawImage(fogCanvas, 0, 0, fogCanvas.width * FOG_K, fogCanvas.height * FOG_K);
+        }
+        if (settings.paper) {
+            drawPaper();
         }
         drawBorders();
         ctx.drawImage(hlCanvas, 0, 0);
@@ -6629,6 +6854,7 @@
         }
         html += '<p class="g-note">Выберите аудиофайл (mp3 и другие) у себя на устройстве. Он хранится только в этом браузере, никуда не отправляется и играет только у вас — в главном меню. В самой игре звучит музыка игры.</p>';
         html += '<div class="g-group">Карта</div>';
+        html += '<label class="g-check"><input type="checkbox" id="stPaper"' + (settings.paper ? " checked" : "") + "> Бумажная карта (пергамент, сетка, роза ветров)</label>";
         html += '<label class="g-check"><input type="checkbox" id="stContours"' + (settings.contours ? " checked" : "") + "> Линии высот (как на контурной карте)</label>";
         html += '<p class="g-note">Без линий области чище и лучше видны.</p>';
         html += '<div class="g-group">Экран</div><div class="g-actions">';
@@ -6646,6 +6872,11 @@
             settings.volume = Number(e.target.value) / 100;
             $("stVolTxt").textContent = e.target.value + "%";
             saveSettings();
+        });
+        $("stPaper").addEventListener("change", function (e) {
+            settings.paper = e.target.checked;
+            saveSettings();
+            draw();
         });
         $("stContours").addEventListener("change", function (e) {
             settings.contours = e.target.checked;
