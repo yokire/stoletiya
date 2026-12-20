@@ -2242,3 +2242,227 @@ body.game-page,
         display: none;
     }
 }
+
+/* =====================================================
+   ПАНЕЛИ ПО ПОЛОЧКАМ: шапка с флагом, плитки, карточки
+   ===================================================== */
+
+.g-i {
+    width: 1.15em;
+    height: 1.15em;
+    vertical-align: -0.2em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex: none;
+}
+
+.g-i.fill {
+    fill: currentColor;
+    stroke: none;
+}
+
+.g-i.ok {
+    color: #7fd38a;
+}
+
+.g-i.res-luxury {
+    color: #e8c34a;
+}
+
+.g-i.res-strategic {
+    color: #d8d2c4;
+}
+
+.g-i.res-food {
+    color: #7cc6e8;
+}
+
+.g-flag-svg {
+    display: inline-block;
+    flex: none;
+    vertical-align: middle;
+    border-radius: 1px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.g-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 0 12px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--line-strong);
+}
+
+.g-head-txt {
+    flex: 1;
+    min-width: 0;
+}
+
+.g-head-txt b {
+    display: block;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.g-head-txt small {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.35;
+}
+
+.g-head .g-rel {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.g-tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin: 10px 0 12px;
+}
+
+.g-tile {
+    padding: 7px 8px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: rgba(255, 210, 60, 0.025);
+}
+
+.g-tile small {
+    display: block;
+    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.g-tile b {
+    display: block;
+    margin-top: 2px;
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.g-tile.good b {
+    color: #7fd38a;
+}
+
+.g-tile.bad b {
+    color: #ff8a7a;
+}
+
+.g-tile.warn b {
+    color: #f0c050;
+}
+
+.g-card {
+    margin: 10px 0;
+    padding: 4px 12px 10px;
+    border: 1px solid var(--line);
+    border-left: 2px solid rgba(245, 197, 24, 0.55);
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.015);
+}
+
+.g-card-h {
+    margin: 6px 0 6px;
+    color: #d9b84a;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.g-card .g-row:last-child {
+    border-bottom: none;
+}
+
+.g-card .g-group:first-child {
+    margin-top: 6px;
+}
+
+.g-card-tabs {
+    padding-top: 10px;
+}
+
+.g-card-tabs .g-tabs {
+    margin-top: 0;
+}
+
+/* Флаг в шапке старых панелей (провинция, флот, выбор страны) */
+.g-owner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 10px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--line-strong);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.g-owner .g-flag-svg {
+    width: 36px;
+    height: 24px;
+}
+
+.g-nation-row .g-flag-svg {
+    width: 27px;
+    height: 18px;
+}
+
+.g-news-ico .g-i {
+    width: 17px;
+    height: 17px;
+    color: var(--muted);
+}
+
+.g-log.war .g-news-ico .g-i {
+    color: #ff8a7a;
+}
+
+.g-log.ruler .g-news-ico .g-i {
+    color: #c3a2ff;
+}
+
+.g-log.culture .g-news-ico .g-i {
+    color: #6fd0ea;
+}
+
+.g-log.disaster .g-news-ico .g-i {
+    color: #ff9a55;
+}
+
+.g-log.economy .g-news-ico .g-i {
+    color: #ffd84a;
+}
+
+.g-army-title .g-i {
+    color: #ffd84a;
+}
+
+.g-nr-name small .g-i {
+    width: 1em;
+    height: 1em;
+    margin-right: 1px;
+}
+
+@media (max-width: 420px) {
+    .g-tiles {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
