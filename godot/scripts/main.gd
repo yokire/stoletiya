@@ -66,6 +66,12 @@ func _run_test() -> void:
 func _self_test() -> void:
 	await get_tree().create_timer(0.5).timeout
 	size_key = OS.get_environment("STOLETIYA_TEST")
+	if OS.get_environment("STOLETIYA_PANEL") == "menu":
+		_show_menu()
+		return
+	if OS.get_environment("STOLETIYA_PANEL") == "random":
+		_show_random_menu()
+		return
 	await _create_world()
 	if OS.get_environment("STOLETIYA_PANEL") == "pick":
 		pick_nation = int(OS.get_environment("STOLETIYA_ID")) if OS.has_environment("STOLETIYA_ID") else 0
@@ -451,17 +457,28 @@ func _show_menu() -> void:
 	var has_save := FileAccess.file_exists(SAVE_PATH)
 	if has_save:
 		menu_box.add_child(_btn("Продолжить игру", _load_game, true))
-	menu_box.add_child(UiTheme.group("Новая игра"))
-	var wb := Button.new()
-	wb.text = "Мир Столетий\nТри материка, 17 стран со своей историей"
-	wb.custom_minimum_size = Vector2(0, 60)
-	wb.pressed.connect(func():
+	var camp := Button.new()
+	camp.text = "Начать кампанию\nМир Столетий: три материка, 17 стран со своей историей"
+	camp.custom_minimum_size = Vector2(0, 68)
+	camp.pressed.connect(func():
 		size_key = WorldPreset.KEY
-		_show_menu())
-	if size_key == WorldPreset.KEY:
-		UiTheme.primary(wb)
-	menu_box.add_child(wb)
-	menu_box.add_child(UiTheme.group("Или случайный мир"))
+		_create_world())
+	if not has_save:
+		UiTheme.primary(camp)
+	menu_box.add_child(camp)
+	menu_box.add_child(_btn("Случайный мир", _show_random_menu))
+	menu_box.add_child(_btn("Выйти", func(): get_tree().quit()))
+
+
+## Случайный мир: выбор размера, игра начинается сразу
+func _show_random_menu() -> void:
+	_clear(menu_box)
+	var title := UiTheme.label("Случайный мир", 30, Color("#f5c518"))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_box.add_child(title)
+	var sub := _note("Каждый раз новый мир. Выберите размер.")
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_box.add_child(sub)
 	var grid := _grid2()
 	menu_box.add_child(grid)
 	for k in WorldGen.SIZE_ORDER:
@@ -472,12 +489,9 @@ func _show_menu() -> void:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(func():
 			size_key = k
-			_show_menu())
-		if k == size_key:
-			UiTheme.primary(b)
+			_create_world())
 		grid.add_child(b)
-	menu_box.add_child(_btn("Создать новый мир", _create_world, not has_save))
-	menu_box.add_child(_btn("Выйти", func(): get_tree().quit()))
+	menu_box.add_child(_btn("← Назад", _show_menu))
 
 
 func _create_world() -> void:
@@ -553,7 +567,10 @@ func _show_pick_panel() -> void:
 		pick_nation = randi() % world["nations"].size()
 		map.select(world["nations"][pick_nation]["capital"])
 		_show_pick_panel()))
-	side_body.add_child(_btn("Другой мир", _create_world))
+	if size_key == WorldPreset.KEY:
+		side_body.add_child(_btn("В главное меню", _show_menu))
+	else:
+		side_body.add_child(_btn("Другой мир", _create_world))
 
 
 func _begin_play() -> void:
