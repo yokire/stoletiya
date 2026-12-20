@@ -1783,3 +1783,8 @@ body.game-page,
     border-color: transparent;
     background: linear-gradient(135deg, #f5c518, #ffdf5e);
 }
+
+.game .g-file {
+    cursor: pointer;
+    text-align: center;
+}

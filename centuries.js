@@ -238,7 +238,7 @@
 
     let toastTimer = 0;
     function toast(text) {
-        if (mode === "demo" && els.overlay.classList.contains("g-menu-bg") && !/Сохран|Игра|повреж/.test(text)) {
+        if (mode === "demo" && els.overlay.classList.contains("g-menu-bg") && !/Сохран|Игра|повреж|Песня|Файл/.test(text)) {
             return;
         }
         els.toast.textContent = text;
@@ -904,10 +904,113 @@
         }
     }
 
+    /* ---------- Своя песня для главного меню ---------- */
+    // Игрок выбирает аудиофайл со своего устройства. Файл хранится только в этом браузере
+    // (IndexedDB) и никуда не отправляется. В главном меню играет он, в игре — музыка игры
+    const songEl = new Audio();
+    songEl.loop = true;
+    let menuSong = null;   // { name, url }
+    let songWanted = false;
+
+    function songDb(fn) {
+        try {
+            const req = indexedDB.open("stoletiya", 1);
+            req.onupgradeneeded = function () {
+                req.result.createObjectStore("files");
+            };
+            req.onsuccess = function () {
+                fn(req.result);
+            };
+        } catch (e) {}
+    }
+
+    function loadMenuSong(done) {
+        songDb(function (db) {
+            const tx = db.transaction("files", "readonly").objectStore("files").get("menuSong");
+            tx.onsuccess = function () {
+                const v = tx.result;
+                if (v && v.blob) {
+                    if (menuSong) {
+                        URL.revokeObjectURL(menuSong.url);
+                    }
+                    menuSong = { name: v.name, url: URL.createObjectURL(v.blob) };
+                    songEl.src = menuSong.url;
+                }
+                if (done) {
+                    done();
+                }
+            };
+        });
+    }
+
+    function saveMenuSong(file, done) {
+        songDb(function (db) {
+            const tx = db.transaction("files", "readwrite");
+            tx.objectStore("files").put({ name: file.name, blob: file }, "menuSong");
+            tx.oncomplete = function () {
+                loadMenuSong(done);
+            };
+        });
+    }
+
+    function removeMenuSong(done) {
+        songDb(function (db) {
+            const tx = db.transaction("files", "readwrite");
+            tx.objectStore("files").delete("menuSong");
+            tx.oncomplete = function () {
+                songEl.pause();
+                if (menuSong) {
+                    URL.revokeObjectURL(menuSong.url);
+                }
+                menuSong = null;
+                songEl.removeAttribute("src");
+                musicDuck(false);
+                if (done) {
+                    done();
+                }
+            };
+        });
+    }
+
+    // Пока играет своя песня, музыка игры молчит
+    function musicDuck(on) {
+        if (music.gain && audio) {
+            music.gain.gain.cancelScheduledValues(audio.currentTime);
+            music.gain.gain.setTargetAtTime(on ? 0.0001 : settings.musicVolume, audio.currentTime, 0.4);
+        }
+    }
+
+    function menuSongEnter() {
+        songWanted = true;
+        if (!menuSong || !settings.music) {
+            return;
+        }
+        songEl.volume = Math.min(1, settings.musicVolume * 1.6);
+        const pr = songEl.play();
+        if (pr && pr.then) {
+            pr.then(function () {
+                musicDuck(true);
+            }).catch(function () {});
+        }
+    }
+
+    function menuSongLeave() {
+        songWanted = false;
+        if (!songEl.paused) {
+            songEl.pause();
+        }
+        musicDuck(false);
+    }
+
+    loadMenuSong();
+
     // Браузер разрешает звук только после первого нажатия
     document.addEventListener("pointerdown", function () {
         if (settings.music) {
             startMusic();
+            if (songWanted && menuSong && songEl.paused) {
+                menuSongEnter();
+            }
         }
     }, { once: false, capture: true });
 
@@ -5836,6 +5939,7 @@
         html += "</div>";
         openDialog(html);
         els.overlay.classList.add("g-menu-bg");
+        menuSongEnter();
         els.game.classList.add("in-menu");
         if (saved) {
             $("mmContinue").addEventListener("click", function () {
@@ -5969,6 +6073,11 @@
         html += '<label class="g-range-label" for="stWVol">Военная тема (барабаны, медь, скрипки): <b id="stWVolTxt">' + Math.round(settings.warVolume * 100) + "%</b></label>" +
             '<input class="g-range" type="range" id="stWVol" min="0" max="100" value="' + Math.round(settings.warVolume * 100) + '">';
         html += '<p class="g-note">В мирное время играют скрипка и пианино. Когда начинается война, музыка плавно переходит в эпическую военную тему.</p>';
+        html += '<div class="g-group">Своя песня для главного меню</div>';
+        html += row("Сейчас", menuSong ? esc(menuSong.name) : "нет, играет музыка игры");
+        html += '<div class="g-actions"><label class="g-btn g-primary g-file">Выбрать песню<input type="file" id="stSong" accept="audio/*" hidden></label>' +
+            (menuSong ? '<button class="g-btn" id="stSongDel">Убрать песню</button>' : "") + "</div>";
+        html += '<p class="g-note">Выберите аудиофайл (mp3 и другие) у себя на устройстве. Он хранится только в этом браузере, никуда не отправляется и играет только у вас — в главном меню. В самой игре звучит музыка игры.</p>';
         html += '<div class="g-group">Карта</div>';
         html += '<label class="g-check"><input type="checkbox" id="stContours"' + (settings.contours ? " checked" : "") + "> Линии высот (как на контурной карте)</label>";
         html += '<p class="g-note">Без линий области чище и лучше видны.</p>';
@@ -6002,10 +6111,36 @@
             saveSettings();
             if (settings.music) {
                 startMusic();
+                if (mode === "demo") {
+                    menuSongEnter();
+                }
             } else {
                 stopMusic();
+                songEl.pause();
             }
         });
+        $("stSong").addEventListener("change", function (e) {
+            const file = e.target.files && e.target.files[0];
+            if (!file) {
+                return;
+            }
+            if (file.size > 40 * 1024 * 1024) {
+                toast("Файл слишком большой: нужен меньше 40 МБ.");
+                return;
+            }
+            saveMenuSong(file, function () {
+                toast("Песня для меню: " + file.name);
+                if (mode === "demo") {
+                    menuSongEnter();
+                }
+                showSettings();
+            });
+        });
+        if ($("stSongDel")) {
+            $("stSongDel").addEventListener("click", function () {
+                removeMenuSong(showSettings);
+            });
+        }
         $("stPVol").addEventListener("input", function (e) {
             setThemeVolume("peace", Number(e.target.value) / 100);
             $("stPVolTxt").textContent = e.target.value + "%";
@@ -6018,6 +6153,10 @@
         });
         $("stMVol").addEventListener("input", function (e) {
             setMusicVolume(Number(e.target.value) / 100);
+            songEl.volume = Math.min(1, settings.musicVolume * 1.6);
+            if (!songEl.paused) {
+                musicDuck(true);
+            }
             $("stMVolTxt").textContent = e.target.value + "%";
             saveSettings();
         });
@@ -6249,6 +6388,7 @@
     }
 
     function beginPlay(g, fresh) {
+        menuSongLeave();
         G = g;
         fogEnabled = true;
         visible = null;
