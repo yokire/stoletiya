@@ -68,6 +68,7 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	if _font is FontFile:
 		_font.multichannel_signed_distance_field = true
 	_build_texture()
+	_build_fog()
 	_build_sub_borders()
 	_build_borders()
 	_build_labels()
@@ -137,20 +138,71 @@ var _base := PackedColorArray()
 
 
 func _cell_color(i: int, p: int) -> Color:
-	var pr: Dictionary = world["provinces"][p]
 	var c: Color = _base[i]
-	if pr.owner >= 0:
-		c = c.lerp(world["nations"][pr.owner]["color"], 0.62)
-	else:
+	var o := _owner_of(p)
+	if o >= 0:
+		c = c.lerp(world["nations"][o]["color"], 0.62)
+	elif o == -1:
 		c = c.lerp(FREE_TINT, 0.35)
 	var so: PackedInt32Array = world["sub_of"]
 	var sb: int = so[i]
-	if sb >= 0:
+	if sb >= 0 and _vis(p):
 		var occ: int = world["subs"][sb].occ
 		var W: int = world["W"]
 		if occ >= 0 and ((i % W + i / W) % 6) < 3:
 			c = c.lerp(world["nations"][occ]["color"], 0.75)
 	return c
+
+
+func _owner_of(pid: int) -> int:
+	return game.sim.shown_owner(pid) if game and world.has("vis") else world["provinces"][pid].owner
+
+
+func _vis(pid: int) -> bool:
+	return not game or not world.has("vis") or game.sim.region_visible(pid)
+
+
+func _explored(pid: int) -> bool:
+	return not game or not world.has("vis") or game.sim.region_explored(pid)
+
+
+# ---------- Туман войны: серый, как в Crusader Kings; контуры видны ----------
+var _fog_img: Image
+var _fog_tex: ImageTexture
+
+
+func _fog_color(pid: int) -> Color:
+	if _vis(pid):
+		return Color(0, 0, 0, 0)
+	if _explored(pid):
+		return Color(0.33, 0.33, 0.33, 0.58)
+	return Color(0.27, 0.27, 0.27, 0.72)
+
+
+func _build_fog() -> void:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	_fog_img = Image.create(W, H, false, Image.FORMAT_RGBA8)
+	_fog_img.fill(Color(0, 0, 0, 0))
+	for p in world["provinces"]:
+		var c := _fog_color(p.id)
+		for i in world["cells_of"][p.id]:
+			_fog_img.set_pixel(i % W, i / W, c)
+	_fog_tex = ImageTexture.create_from_image(_fog_img)
+
+
+## Изменилась видимость областей: перекрасить их и туман
+func update_fog(regions: Array) -> void:
+	var W: int = world["W"]
+	for pid in regions:
+		var c := _fog_color(pid)
+		for i in world["cells_of"][pid]:
+			_fog_img.set_pixel(i % W, i / W, c)
+			_img.set_pixel(i % W, i / W, _cell_color(i, pid))
+	_fog_tex.update(_fog_img)
+	_tex.update(_img)
+	_borders_dirty = true
+	_redraw()
 
 
 ## Перекрасить провинцию после захвата или занятия деревень
@@ -372,7 +424,7 @@ func _edge(a: int, b: int, p1: Vector2, p2: Vector2, P: Array) -> void:
 	if a < 0 or b < 0:
 		_coast.append(v1)
 		_coast.append(v2)
-	elif P[a].owner != P[b].owner:
+	elif _owner_of(a) != _owner_of(b):
 		_nation_b.append(v1)
 		_nation_b.append(v2)
 	else:
@@ -417,13 +469,14 @@ func _build_labels() -> void:
 	_labels.clear()
 	var sums := {}
 	for p in world["provinces"]:
-		if p.owner < 0:
+		var o := _owner_of(p.id)
+		if o < 0:
 			continue
-		if not sums.has(p.owner):
-			sums[p.owner] = [0.0, 0.0, 0]
-		sums[p.owner][0] += p.x * p.cells
-		sums[p.owner][1] += p.y * p.cells
-		sums[p.owner][2] += p.cells
+		if not sums.has(o):
+			sums[o] = [0.0, 0.0, 0]
+		sums[o][0] += p.x * p.cells
+		sums[o][1] += p.y * p.cells
+		sums[o][2] += p.cells
 	for id in sums.keys():
 		var s: Array = sums[id]
 		var c := Vector2(s[0] / s[2], s[1] / s[2]) * CELL + Vector2(CELL, CELL) * 0.5
@@ -443,6 +496,8 @@ func _draw() -> void:
 	if not _tex:
 		return
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, map_size()), false)
+	if _fog_tex:
+		draw_texture_rect(_fog_tex, Rect2(Vector2.ZERO, map_size()), false)
 
 
 func _zoom() -> float:
@@ -498,7 +553,7 @@ func _draw_top(ci: CanvasItem) -> void:
 	# Ресурсы областей: значок в кружке
 	if z >= 1.15:
 		for p in P:
-			if p.get("res", "") == "":
+			if p.get("res", "") == "" or not _explored(p.id):
 				continue
 			var cs0: Dictionary = S[p.city]
 			var rp := Vector2(p.x + 0.5, p.y + 0.5) * CELL
@@ -519,13 +574,13 @@ func _draw_top(ci: CanvasItem) -> void:
 	if z >= 1.5:
 		for p in P:
 			var rp2 := Vector2(p.x + 0.5, p.y + 0.5) * CELL
-			if not view.has_point(rp2) or z >= 4.2:
+			if not view.has_point(rp2) or z >= 4.2 or not _explored(p.id):
 				continue
 			_label(ci, rp2 + Vector2(0, -22) * k, p.name.to_upper(), 11, k, Color(0.2, 0.14, 0.08, 0.85), true)
 	if z >= 3.0:
 		for sb0 in S:
 			var sp0 := Vector2(sb0.x + 0.5, sb0.y + 0.5) * CELL
-			if not view.has_point(sp0):
+			if not view.has_point(sp0) or not _explored(sb0.region):
 				continue
 			_label(ci, sp0 + Vector2(0, 13) * k, sb0.name, 10, k, Color(0.15, 0.1, 0.06, 0.9), false)
 	# Поселения: дома у стран, юрты и типи у вольных племён
@@ -534,7 +589,12 @@ func _draw_top(ci: CanvasItem) -> void:
 			var pos := Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
 			if not view.has_point(pos):
 				continue
+			var spied: bool = sb.kind == "city" and game.sim.spied_city(sb.region)
+			if not _explored(sb.region) and not spied:
+				continue
 			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 2.2, 1.2, 2.2))
+			if spied and not _vis(sb.region):
+				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Путь выбранных войск и предпросмотр пути
@@ -563,6 +623,8 @@ func _draw_top(ci: CanvasItem) -> void:
 			var pos := Vector2(cs.x + 0.5, cs.y + 0.5) * CELL + Vector2(0, 12 * k)
 			if not view.has_point(pos):
 				continue
+			if not _vis(p.id) and not game.sim.spied_city(p.id):
+				continue
 			var is_cap: bool = p.owner >= 0 and world["nations"][p.owner]["capital"] == p.id
 			var txt := ("★ " if is_cap else "") + "%dк" % p.army
 			var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
@@ -578,6 +640,8 @@ func _draw_top(ci: CanvasItem) -> void:
 	for a in world.get("armies", []):
 		var pos := army_pos(a)
 		if not view.grow(40 * k).has_point(pos):
+			continue
+		if a.owner != game.player and not _vis(world["subs"][a.at].region):
 			continue
 		var n: Dictionary = world["nations"][a.owner]
 		var picked: bool = sel_armies.has(a.id)
@@ -873,7 +937,9 @@ func _draw_pawn(ci: CanvasItem, col: Color, picked: bool) -> void:
 
 
 func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
-	var owner: int = p.owner
+	var owner: int = _owner_of(p.id)
+	if owner == Sim.UNKNOWN:
+		owner = p.owner
 	if owner < 0:
 		var yurt: bool = p.terrain == "plains"
 		var n := 3 if sb.kind == "city" else (2 if sb.kind == "town" else 1)

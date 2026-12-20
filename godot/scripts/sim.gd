@@ -6,6 +6,12 @@ extends RefCounted
 signal changed_owner(pid: int)
 signal changed_sub(sid: int)
 signal event(kind: String, data: Dictionary)
+signal vis_changed(regions: Array)
+
+const AGENT_COST := 30.0
+const AGENT_MAX := 4
+const SPY_MONTHS := 12
+const UNKNOWN := -2
 
 const UNIT_COST := 12.0          # монет за отряд (1000 воинов)
 const GIFT := 60.0
@@ -64,12 +70,15 @@ func init_state() -> void:
 	w["log"] = []
 	w["log_total"] = 0
 	w["turn"] = 0
+	w["spy_ops"] = []
+	_init_fog()
 	for n in w["nations"]:
 		n.manpower = 20.0
 		n.weary = 0.0
 		n.aggr = randf_range(0.2, 0.9)
 		n.caution = randf_range(0.2, 0.9)
 		n.ruler = make_ruler(n, 20, 50)
+		n.agents = 1
 	# Соседи настороженнее
 	for a in w["nations"]:
 		for b in w["nations"]:
@@ -101,6 +110,156 @@ static func plural(n: int, one: String, few: String, many: String) -> String:
 
 static func person() -> String:
 	return PERSON_A[randi() % PERSON_A.size()] + PERSON_B[randi() % PERSON_B.size()]
+
+
+# ---------- Туман войны ----------
+
+func _init_fog() -> void:
+	var n: int = w["provinces"].size()
+	var vis := PackedByteArray()
+	vis.resize(n)
+	var exp := PackedByteArray()
+	exp.resize(n)
+	var known := PackedInt32Array()
+	known.resize(n)
+	known.fill(UNKNOWN)
+	w["vis"] = vis
+	w["explored"] = exp
+	w["known"] = known
+
+
+func fog_on() -> bool:
+	return game.player >= 0 and game.player < w["nations"].size()
+
+
+## Видно: свои земли и соседние с ними, земли союзников, места, где стоят свои войска, и рядом с ними
+func update_vis() -> void:
+	if not fog_on():
+		return
+	var me: int = game.player
+	var P: Array = w["provinces"]
+	var nv := PackedByteArray()
+	nv.resize(P.size())
+	for p in P:
+		if p.owner == me or (p.owner >= 0 and allied(me, p.owner)):
+			nv[p.id] = 1
+			if p.owner == me:
+				for q in p.nb:
+					nv[q] = 1
+	for a in w["armies"]:
+		if a.owner == me:
+			var r: int = w["subs"][a.at].region
+			nv[r] = 1
+			for q in P[r].nb:
+				nv[q] = 1
+	var changed: Array = []
+	var vis: PackedByteArray = w["vis"]
+	var exp: PackedByteArray = w["explored"]
+	var known: PackedInt32Array = w["known"]
+	for p in P:
+		var i: int = p.id
+		var was_vis := vis[i]
+		var was_known := known[i]
+		if nv[i] == 1:
+			exp[i] = 1
+			known[i] = p.owner
+		if nv[i] != was_vis or known[i] != was_known:
+			changed.append(i)
+	w["vis"] = nv
+	w["explored"] = exp
+	w["known"] = known
+	if changed.size() > 0:
+		vis_changed.emit(changed)
+
+
+func region_visible(pid: int) -> bool:
+	return not fog_on() or w["vis"][pid] == 1
+
+
+func region_explored(pid: int) -> bool:
+	return not fog_on() or w["explored"][pid] == 1
+
+
+## Владелец области, каким его знает игрок: в тумане — последний увиденный
+func shown_owner(pid: int) -> int:
+	var p: Dictionary = w["provinces"][pid]
+	if not fog_on() or w["vis"][pid] == 1:
+		return p.owner
+	return w["known"][pid] if w["explored"][pid] == 1 else UNKNOWN
+
+
+func spied_targets(me: int) -> Array:
+	var out: Array = []
+	for op in w["spy_ops"]:
+		if int(op.owner) == me and int(op.until) > int(w["turn"]):
+			out.append(int(op.target))
+	return out
+
+
+## Города, которые открыли шпионы: видно только сами города и их войско
+func spied_city(pid: int) -> bool:
+	if not fog_on():
+		return false
+	var o: int = w["provinces"][pid].owner
+	return o >= 0 and spied_targets(game.player).has(o)
+
+
+## Знает ли игрок дела страны: соседи, союзники и те, где есть шпионы
+func knows_nation(id: int) -> bool:
+	if not fog_on() or id == game.player or allied(game.player, id):
+		return true
+	if spied_targets(game.player).has(id):
+		return true
+	for p in w["provinces"]:
+		if p.owner == id and w["vis"][p.id] == 1:
+			return true
+	return false
+
+
+# ---------- Шпионы ----------
+
+func agents_busy(id: int) -> int:
+	var k := 0
+	for op in w["spy_ops"]:
+		if int(op.owner) == id and int(op.until) > int(w["turn"]):
+			k += 1
+	return k
+
+
+func hire_agent(id: int) -> Dictionary:
+	var n := nation(id)
+	if int(n.get("agents", 0)) + agents_busy(id) >= AGENT_MAX:
+		return {"ok": false, "why": "Больше %d шпионов держать нельзя." % AGENT_MAX}
+	if n.gold < AGENT_COST:
+		return {"ok": false, "why": "Не хватает монет."}
+	n.gold -= AGENT_COST
+	n.agents = int(n.get("agents", 0)) + 1
+	return {"ok": true}
+
+
+func send_spy(id: int, target: int) -> Dictionary:
+	var n := nation(id)
+	if int(n.get("agents", 0)) <= 0:
+		return {"ok": false, "why": "Свободных шпионов нет. Наймите нового в разделе «Страна»."}
+	if spied_targets(id).has(target):
+		return {"ok": false, "why": "Наш шпион уже там."}
+	n.agents = int(n.agents) - 1
+	w["spy_ops"].append({"owner": id, "target": target, "until": int(w["turn"]) + SPY_MONTHS})
+	return {"ok": true}
+
+
+func _spies_month() -> void:
+	var keep: Array = []
+	for op in w["spy_ops"]:
+		if int(op.until) > int(w["turn"]) and nation(int(op.target)).get("alive", false):
+			keep.append(op)
+		else:
+			var n := nation(int(op.owner))
+			if not n.is_empty():
+				n.agents = int(n.get("agents", 0)) + 1
+			if int(op.owner) == game.player:
+				event.emit("toast", {"text": "Шпион вернулся из страны %s." % nation(int(op.target)).get("name", "")})
+	w["spy_ops"] = keep
 
 
 # ---------- Справки ----------
@@ -534,6 +693,11 @@ func order_move(a: Dictionary, dest: int) -> Dictionary:
 
 
 func hour() -> void:
+	_move_armies()
+	update_vis()
+
+
+func _move_armies() -> void:
 	for a in w["armies"].duplicate():
 		if a.path.is_empty() or not w["armies"].has(a):
 			continue
@@ -863,6 +1027,7 @@ func end_trade(a: int, b: int) -> void:
 
 func month() -> void:
 	w["turn"] = int(w["turn"]) + 1
+	_spies_month()
 	for n in w["nations"]:
 		if not n.alive:
 			continue
@@ -1261,6 +1426,7 @@ func to_save() -> Dictionary:
 		"nations": nations, "provinces": provs, "occ": occ, "armies": w["armies"], "next_army": w["next_army"],
 		"rel": w["rel"], "wars": w["wars"], "allies": w["allies"], "naps": w["naps"], "truces": w["truces"],
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
+		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
 	}
 
 
@@ -1302,3 +1468,15 @@ func apply_save(s: Dictionary) -> void:
 		w[k] = s[k]
 	for r in w["pending"]:
 		r.from = int(r.from)
+	_init_fog()
+	if s.has("explored"):
+		var exp := PackedByteArray()
+		for v in s.explored:
+			exp.append(int(v))
+		var known := PackedInt32Array()
+		for v in s.known:
+			known.append(int(v))
+		if exp.size() == w["provinces"].size():
+			w["explored"] = exp
+			w["known"] = known
+	w["spy_ops"] = s.get("spy_ops", [])

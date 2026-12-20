@@ -68,6 +68,21 @@ func _self_test() -> void:
 	if r.ok:
 		_select_armies([r.army.id])
 	var what := OS.get_environment("STOLETIYA_PANEL")
+	if what == "fog":
+		_select_armies([])
+		var far := -1
+		var far_d := -1.0
+		for n in world["nations"]:
+			if n.id != 0 and n.alive:
+				var d := Vector2(world["provinces"][n.capital].x - world["provinces"][cap].x, world["provinces"][n.capital].y - world["provinces"][cap].y).length()
+				if d > far_d:
+					far_d = d
+					far = n.id
+		game.sim.send_spy(0, far)
+		map.fit_view()
+		map._redraw()
+		_open_panel("diplomacy")
+		return
 	if what == "province":
 		_select_armies([])
 		_on_province_clicked(cap, world["provinces"][cap].subs[1], false)
@@ -99,11 +114,13 @@ func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 		game.month = int(save.date[1])
 		game.day = int(save.date[2])
 		game.hour = int(save.date[3])
+		game.sim.update_vis()
 	game.hour_passed.connect(_on_hour)
 	game.month_passed.connect(_on_month)
 	game.sim.changed_owner.connect(func(pid): map.update_province(pid, true))
 	game.sim.changed_sub.connect(func(sid): map.update_province(world["subs"][sid].region))
 	game.sim.event.connect(_on_sim_event)
+	game.sim.vis_changed.connect(func(list): map.update_fog(list))
 	if map:
 		map.queue_free()
 	map = MapView.new()
@@ -495,6 +512,13 @@ func _enter_play() -> void:
 	map.select(-1)
 	_close_side()
 	top_flag.setup(world, game.player, Vector2(30, 20))
+	# Включаем туман войны для выбранной страны
+	game.sim.update_vis()
+	map._build_texture()
+	map._build_fog()
+	map._build_borders()
+	map._build_labels()
+	map._redraw()
 	var cap: int = world["nations"][game.player]["capital"]
 	if cap >= 0:
 		camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
@@ -636,6 +660,11 @@ func _ruler_block(id: int) -> void:
 func _nation_tiles(id: int, simple := false) -> void:
 	var eco := game.economy(id)
 	var n: Dictionary = world["nations"][id]
+	if mode == "play" and not game.sim.knows_nation(id):
+		var r0 := game.sim.rel(game.player, id)
+		side_body.add_child(UiTheme.tiles([["Области", "?"], ["Войско", "?"], ["Казна", "?"], ["Порядок", "?"], ["За год", "?"], ["Отношения", "%+d" % r0, _rel_color(r0)]]))
+		side_body.add_child(_note("Страна в тумане: её войско, казну и земли видно, если она рядом, если это ваш союзник или если там ваши шпионы."))
+		return
 	var list: Array = [
 		["Области", eco.provinces],
 		["Войско", "%d тыс." % game.sim.strength(id)],
@@ -674,6 +703,24 @@ func _res_row(c: VBoxContainer, r: String, value: String) -> void:
 func _panel_province(pid: int) -> void:
 	var p: Dictionary = world["provinces"][pid]
 	side_title.text = "Область " + p.name
+	if not game.sim.region_visible(pid):
+		var so := game.sim.shown_owner(pid)
+		var hh := HBoxContainer.new()
+		hh.add_theme_constant_override("separation", 10)
+		if so != Sim.UNKNOWN:
+			hh.add_child(FlagRect.new().setup(world, so, Vector2(36, 24)))
+		hh.add_child(UiTheme.label("Неизвестно" if so == Sim.UNKNOWN else (world["nations"][so]["name"] if so >= 0 else "Вольные племена"), 15))
+		side_body.add_child(hh)
+		side_body.add_child(HSeparator.new())
+		if game.sim.spied_city(pid):
+			side_body.add_child(UiTheme.tiles([["Город", p.dev], ["Войско", "%d тыс." % p.army], ["Стены", p.fort]]))
+			side_body.add_child(_note("Сведения от нашего шпиона: виден только город.", Color("#7fd38a")))
+		else:
+			side_body.add_child(_note("Эта земля в тумане войны. Видно то, что рядом с вашими землями и войсками, а также земли союзников. Города дальних стран откроет шпион." + ("" if so == Sim.UNKNOWN else " Здесь показано, что видели в последний раз.")))
+		if p.owner >= 0 and p.owner != game.player and so != Sim.UNKNOWN:
+			var ow: int = p.owner
+			side_body.add_child(_btn("Дипломатия: " + world["nations"][ow]["name"], func(): _open_panel("nation", ow, true)))
+		return
 	var owner: int = p.owner
 	var me := game.player
 	var h := HBoxContainer.new()
@@ -972,6 +1019,16 @@ func _panel_realm() -> void:
 	bar.custom_minimum_size = Vector2(0, 8)
 	c.add_child(bar)
 	c.add_child(_note("Войны и слишком большая держава снижают порядок, мирные годы повышают. От порядка зависит доход."))
+	var sc := _card("Шпионы")
+	sc.add_child(UiTheme.row("Свободны", str(int(n.get("agents", 0)))))
+	sc.add_child(UiTheme.row("На заданиях", str(game.sim.agents_busy(me))))
+	for t in game.sim.spied_targets(me):
+		sc.add_child(UiTheme.row("Шпион в стране", world["nations"][t]["base"]))
+	sc.add_child(_btn("Нанять шпиона · %d мон." % int(Sim.AGENT_COST), func():
+		var r := game.sim.hire_agent(me)
+		toast("Шпион нанят." if r.ok else r.why)
+		_after_action(), false, n.gold < Sim.AGENT_COST))
+	sc.add_child(_note("Отправить шпиона можно в «Дипломатии», во вкладке «Шпионы» нужной страны."))
 	_mood_card(me)
 
 
@@ -1112,8 +1169,16 @@ func _panel_diplomacy() -> void:
 	side_body.add_child(UiTheme.tiles([["Войны", game.sim.enemies_of(me).size()], ["Союзники", game.sim.allies_of(me).size()], ["Договоры", game.sim.partners_of(me).size()]]))
 	side_body.add_child(_note("Нажмите на страну в списке или прямо на карте."))
 	var groups := [["Война", []], ["Союзники", []], ["Соседи", []], ["Остальные", []]]
+	var seen := {}
+	for p in world["provinces"]:
+		var so := game.sim.shown_owner(p.id)
+		if so >= 0:
+			seen[so] = true
 	for n in world["nations"]:
 		if not n.alive or n.id == me:
+			continue
+		# В списке только страны, которые мы видели, союзники, враги и те, где наши шпионы
+		if not seen.has(n.id) and not game.sim.at_war(me, n.id) and not game.sim.allied(me, n.id) and not game.sim.spied_targets(me).has(n.id):
 			continue
 		var gi := 3
 		if game.sim.at_war(me, n.id):
@@ -1141,7 +1206,8 @@ func _panel_diplomacy() -> void:
 			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			h.add_child(fr)
-			var nm := UiTheme.label("%s\n%d обл. · войско %d тыс." % [n.name, game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)], 13)
+			var info := "%d обл. · войско %d тыс." % [game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)] if game.sim.knows_nation(n.id) else "в тумане"
+			var nm := UiTheme.label("%s\n%s" % [n.name, info], 13)
 			nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			nm.clip_text = true
@@ -1202,6 +1268,8 @@ func _panel_nation(id: int) -> void:
 		var pc := _card("Мирные переговоры")
 		pc.add_child(_note("Идёт война. Пока она не кончится, возможен только мир."))
 		pc.add_child(_btn("Предложить мир", func(): _propose("peace", id), true))
+		var sc := _card("Шпионы на войне")
+		_spy_box(sc, id)
 		var price := sim.peace_price(me, id)
 		pc.add_child(_btn("Мир за выкуп · %s мон." % _fmt(price), func():
 			var res := sim.peace_with_payment(me, id)
@@ -1212,7 +1280,7 @@ func _panel_nation(id: int) -> void:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 2)
 	side_body.add_child(tabs)
-	for t in [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["war", "Война"]]:
+	for t in [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["spy", "Шпионы"], ["war", "Война"]]:
 		var b := Button.new()
 		b.text = t[1]
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1252,14 +1320,38 @@ func _panel_nation(id: int) -> void:
 				box.add_child(_btn("Предложить союз", func(): _propose("alliance", id), true))
 				if sim.nap_left(me, id) <= 0:
 					box.add_child(_btn("Пакт о ненападении", func(): _propose("nap", id)))
+		"spy":
+			_spy_box(box, id)
 		"war":
-			box.add_child(UiTheme.row("Их войско", "%d тыс." % sim.strength(id)))
+			box.add_child(UiTheme.row("Их войско", ("%d тыс." % sim.strength(id)) if sim.knows_nation(id) else "неизвестно"))
 			box.add_child(UiTheme.row("Ваше войско", "%d тыс." % sim.strength(me)))
 			box.add_child(_note("Война разорвёт торговлю с ними, их союзники вступят в войну. Войско на войне на 30% дороже, народ устаёт, а земли, куда придёт враг, разоряются."))
 			var cd := sim.can_declare(me, id)
 			if not cd.ok:
 				box.add_child(_note(cd.why, Color("#f0c050")))
 			box.add_child(_danger(_btn("Объявить войну", func(): _confirm_war(id), false, not cd.ok)))
+
+
+func _spy_box(box: VBoxContainer, id: int) -> void:
+	var me := game.player
+	var sim := game.sim
+	var free := int(world["nations"][me].get("agents", 0))
+	if sim.spied_targets(me).has(id):
+		var left := 0
+		for op in world["spy_ops"]:
+			if int(op.owner) == me and int(op.target) == id:
+				left = int(op.until) - int(world["turn"])
+		box.add_child(_note("Наш шпион там ещё %d мес. Видны их города и войско в городах, казна и сила страны." % left, Color("#7fd38a")))
+	else:
+		box.add_child(_note("Шпион на год открывает города этой страны и войско в них, а также её казну и силу. Сами земли остаются в тумане."))
+		box.add_child(_btn("Отправить шпиона (свободных: %d)" % free, func():
+			var r := sim.send_spy(me, id)
+			toast("Шпион отправлен." if r.ok else r.why)
+			_after_action(), true, free <= 0))
+	box.add_child(_btn("Нанять шпиона · %d мон." % int(Sim.AGENT_COST), func():
+		var r := sim.hire_agent(me)
+		toast("Шпион нанят." if r.ok else r.why)
+		_after_action(), false, world["nations"][me].gold < Sim.AGENT_COST))
 
 
 func _propose(kind: String, id: int) -> void:
@@ -1367,7 +1459,7 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 		return
 	map.select(pid)
 	map.select_sub(sub)
-	var o2: int = world["provinces"][pid].owner
+	var o2: int = game.sim.shown_owner(pid)
 	if panel in ["diplomacy", "nation"] and o2 >= 0 and o2 != game.player:
 		_open_panel("nation", o2, true)
 	else:
