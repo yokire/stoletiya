@@ -1823,3 +1823,96 @@ body.game-page,
 .game .g-btn.g-back[hidden] {
     display: none;
 }
+
+/* Новости мира */
+.g-news-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.g-log {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    line-height: 1.4;
+}
+
+.g-log small {
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+    margin-bottom: 1px;
+}
+
+.g-news-ico {
+    flex: none;
+    width: 22px;
+    text-align: center;
+    font-size: 15px;
+    line-height: 1.3;
+}
+
+.g-log.mine {
+    background: rgba(255, 216, 74, 0.06);
+}
+
+.g-log.ruler {
+    border-left: 3px solid #b48cff;
+    padding-left: 8px;
+}
+
+.g-log.culture {
+    border-left: 3px solid #4ac8e8;
+    padding-left: 8px;
+}
+
+.g-log.disaster {
+    border-left: 3px solid #ff8a3d;
+    padding-left: 8px;
+}
+
+.g-log.economy {
+    border-left: 3px solid #ffd84a;
+    padding-left: 8px;
+}
+
+.g-nav {
+    position: relative;
+}
+
+.g-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: #e05a4a;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 17px;
+    text-align: center;
+    pointer-events: none;
+}
+
+.g-badge[hidden] {
+    display: none;
+}
+
+/* Пока войско ждёт приказа, на телефоне панель меньше: карта видна для выбора цели */
+@media (max-width: 760px) and (orientation: portrait) {
+    main.game.g-moving .g-side {
+        max-height: 28%;
+    }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+    main.game.g-moving .g-side {
+        width: min(260px, 32vw);
+        opacity: 0.92;
+    }
+}

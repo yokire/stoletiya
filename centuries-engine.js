@@ -404,6 +404,10 @@
         if (Math.random() < 0.35) {
             G.generals.splice(G.generals.indexOf(g), 1);
             G.events.push({ type: "gendied", owner: g.owner, name: g.name });
+            const on = G.nations[g.owner];
+            if (on) {
+                addLog(G, on.name + ": полководец " + g.name + (g.level ? " (" + g.level + " ур.)" : "") + " пал в бою вместе со своим войском.", "ruler", [g.owner]);
+            }
         }
     }
 
@@ -700,6 +704,11 @@
             t -= 12 * wars;
         }
         const eco = economy(G, id);
+        if (n.weary >= 5) {
+            const v = -Math.round(n.weary * 0.4);
+            parts.push(["Усталость от войны", v]);
+            t += v;
+        }
         if (n.food <= 0 && eco.food < 0) {
             parts.push(["Голод", -40]);
             t -= 40;
@@ -2391,7 +2400,8 @@
             trades: G.trades || {},
             sandbox: G.sandbox,
             player: G.player,
-            log: G.log.slice(-80),
+            log: G.log.slice(-200),
+            logTotal: G.logTotal || G.log.length,
             pending: G.pending,
             ended: G.ended,
             century: G.century,
@@ -2437,6 +2447,7 @@
             sandbox: Boolean(s.sandbox),
             player: s.player,
             log: s.log || [],
+            logTotal: s.logTotal || (s.log || []).length,
             pending: s.pending || [],
             ended: s.ended || null,
             century: Boolean(s.century),
@@ -2682,9 +2693,10 @@
     }
 
     function addLog(G, text, kind, about) {
-        G.log.push({ year: G.year, text: text, kind: kind || "info", about: about || [] });
-        if (G.log.length > 200) {
-            G.log.splice(0, G.log.length - 200);
+        G.logTotal = (G.logTotal || G.log.length) + 1;
+        G.log.push({ year: G.year, month: G.month, text: text, kind: kind || "info", about: about || [] });
+        if (G.log.length > 400) {
+            G.log.splice(0, G.log.length - 400);
         }
     }
 
@@ -2785,11 +2797,16 @@
             mult *= 1.1;
         }
         mult *= 0.7 + n.stability * 0.006;
+        // Усталость от войны: доход падает до −40%
+        const weary = n.weary || 0;
+        mult *= 1 - weary * 0.004;
         const mines = minesOf(G, id);
         const trade = tradeIncome(G, id) + tradeDealIncome(G, id);
         const income = (dev * 1.4 + pop / 1000 * 0.12 + mines.income + trade) * mult;
-        const upkeep = army * 0.22;
-        let mpGain = dev * 1.2;
+        // На войне войско обходится дороже: походы, обозы, жалованье
+        const atWarNow = enemiesOf(G, id).length > 0;
+        const upkeep = army * 0.22 * (atWarNow ? 1.3 : 1);
+        let mpGain = dev * 1.2 * (1 - weary * 0.005);
         if (n.gov === "tribes") {
             mpGain *= 1.3;
         }
@@ -3347,6 +3364,9 @@
         const score = warScore(G, b, a);
         if (score < -10) {
             return { yes: true, why: "Они проигрывают и рады миру." };
+        }
+        if ((B.weary || 0) > 55) {
+            return { yes: true, why: "Их народ устал от войны и требует мира." };
         }
         if (years > 6 + Math.round(B.aggr * 8)) {
             return { yes: true, why: "Они устали от долгой войны." };
@@ -4519,6 +4539,7 @@
             }
         }
         G.events.push({ type: "battle", pid: region, sub: p.city, attacker: a.owner, defender: defOwner, won: res.won, attLoss: res.attLoss, defLoss: res.defLoss });
+        warStrain(G, res.won ? defOwner : a.owner, res.won ? a.owner : defOwner, region, (res.attLoss || 0) + (res.defLoss || 0));
         return res;
     }
 
@@ -4549,6 +4570,7 @@
         const F = G.nations[f.owner];
         addLog(G, "Битва у " + sbName + ": " + (won ? A.name + " разбивает войско " + F.name : F.name + " отбивается от " + A.name) + ".", "war", [a.owner, f.owner]);
         G.events.push({ type: "field", sub: q, attacker: a.owner, defender: f.owner, won: won });
+        warStrain(G, won ? f.owner : a.owner, won ? a.owner : f.owner, G.geo.subs[q].region, 0);
     }
 
     // Куда идут войска страны (чтобы ИИ не слал два отряда в одно место)
@@ -4668,8 +4690,239 @@
         }
     }
 
+    /* =====================================================
+       ЦЕНА ВОЙНЫ
+       ===================================================== */
+
+    // Битва: проигравший устаёт сильнее, край разорён, люди гибнут
+    function warStrain(G, loser, winner, region, losses) {
+        const L = G.nations[loser];
+        const W = G.nations[winner];
+        if (L && loser >= 0) {
+            L.weary = Math.min(100, (L.weary || 0) + 3 + Math.min(4, losses * 0.05));
+        }
+        if (W && winner >= 0) {
+            W.weary = Math.min(100, (W.weary || 0) + 0.7);
+        }
+        const p = G.provinces[region];
+        if (p) {
+            p.pop = Math.max(200, Math.round(p.pop * 0.95));
+        }
+    }
+
+    function wearyMonth(G) {
+        G.nations.forEach(function (n) {
+            if (!n.alive) {
+                return;
+            }
+            const wars = enemiesOf(G, n.id).length;
+            const before = n.weary || 0;
+            let w = before;
+            if (wars) {
+                let occupied = 0;
+                ownedBy(G, n.id).forEach(function (p) {
+                    const f = occFrac(G, p);
+                    if (f > 0) {
+                        occupied++;
+                        // Враг на земле: деревни грабят, люди бегут
+                        p.pop = Math.max(200, Math.round(p.pop * (1 - 0.025 * f)));
+                        if (f >= 0.5 && p.dev > 1 && Math.random() < 0.05) {
+                            p.dev--;
+                            addLog(G, "Враг разорил " + p.name + " (" + n.name + "): сожжены деревни, земля обеднела.", "bad", [n.id]);
+                        }
+                    }
+                });
+                w += 1.2 + (wars - 1) * 0.8 + occupied * 0.6;
+            } else {
+                w -= 3;
+            }
+            w = Math.max(0, Math.min(100, w));
+            n.weary = Math.round(w * 10) / 10;
+            if (w > 30) {
+                n.stability = Math.max(0, n.stability - w / 80);
+            }
+            // Народ требует мира: войско разбегается
+            if (w >= 85) {
+                G.armies.forEach(function (a) {
+                    if (a.owner === n.id && a.units > 2 && Math.random() < 0.3) {
+                        a.units = Math.max(1, a.units - Math.ceil(a.units * 0.02));
+                    }
+                });
+            }
+            [[40, "Народ устал от войны: доход и новобранцы убывают, недовольство растёт."],
+                [70, "Страна истощена войной: люди бегут, казна пустеет. Пора искать мир."],
+                [85, "Народ требует мира! Воины дезертируют из войск."]].forEach(function (th) {
+                if (before < th[0] && w >= th[0]) {
+                    addLog(G, n.name + ": " + th[1], "bad", [n.id]);
+                    if (n.id === G.player) {
+                        G.events.push({ type: "weary", level: th[0], text: th[1] });
+                    }
+                }
+            });
+        });
+    }
+
+    /* =====================================================
+       НОВОСТИ МИРА: люди, беды, открытия
+       ===================================================== */
+
+    function plural(n, one, few, many) {
+        const a = Math.abs(n) % 100;
+        const b = a % 10;
+        if (a > 10 && a < 20) {
+            return many;
+        }
+        return b === 1 ? one : b >= 2 && b <= 4 ? few : many;
+    }
+
+    function pickR(arr) {
+        return arr[Math.floor(Math.random() * arr.length)];
+    }
+
+    const DEATH_TRAGIC = ["упал с коня на охоте и разбился", "отравлен на пиру", "утонул при переправе через реку",
+        "погиб от руки заговорщиков", "сгорел от лихорадки за три дня", "погиб, когда обрушился мост", "убит на поединке",
+        "пропал в горах во время охоты"];
+    const DEATH_OLD = ["скончался в преклонных годах", "умер во сне", "умер после долгой болезни"];
+    const GEN_DEATH = ["упал с коня на учениях и разбился", "убит на поединке чести", "умер от лихорадки в лагере",
+        "погиб от стрелы на разведке", "отравлен соперником", "утонул, переправляясь через реку"];
+    const ARTS = ["художник", "скульптор", "поэт", "музыкант", "зодчий", "летописец"];
+
+    function personName() {
+        return PERSON_A[Math.floor(Math.random() * PERSON_A.length)] + PERSON_B[Math.floor(Math.random() * PERSON_B.length)];
+    }
+
+    const WORLD_NEWS = [
+        { w: 5, fn: function (G, n, p) {
+            const who = pickR(ARTS);
+            n.mood = Math.min(100, (n.mood || 20) + 6);
+            return ["Талантливый " + who + " " + personName() + " прибыл в город " + p.name + " (" + n.name + "). Горожане в восторге, настроение народа выросло.", "culture"];
+        } },
+        { w: 3, fn: function (G, n, p) {
+            p.dev++;
+            return ["Учёный " + personName() + " из города " + p.name + " (" + n.name + ") придумал новый плуг. Край стал богаче.", "culture"];
+        } },
+        { w: 3, fn: function (G, n, p) {
+            n.stability = Math.min(100, n.stability + 4);
+            return ["В городе " + p.name + " (" + n.name + ") зодчий " + personName() + " достроил великий храм. В стране стало спокойнее.", "culture"];
+        } },
+        { w: 3, fn: function (G, n, p) {
+            n.mood = Math.min(100, (n.mood || 20) + 4);
+            return [n.name + ": в городе " + p.name + " прошёл большой турнир. Победил рыцарь " + personName() + ".", "culture"];
+        } },
+        { w: 3, fn: function (G, n, p) {
+            const g = Math.round(15 + Math.random() * 25);
+            n.gold += g;
+            return ["Близ города " + p.name + " (" + n.name + ") нашли богатую жилу. Казна выросла на " + g + " " + plural(g, "монету", "монеты", "монет") + ".", "economy"];
+        } },
+        { w: 3, fn: function (G, n, p) {
+            n.food += 40;
+            return [n.name + ": небывалый урожай в землях " + p.name + ". Амбары полны.", "economy"];
+        } },
+        { w: 2, fn: function (G, n, p) {
+            n.gold += 10;
+            return ["В город " + p.name + " (" + n.name + ") пришёл большой караван купца " + personName() + " с заморскими товарами.", "economy"];
+        } },
+        { w: 3, fn: function (G, n, p) {
+            p.pop = Math.max(200, Math.round(p.pop * 0.9));
+            if (p.dev > 1 && Math.random() < 0.4) {
+                p.dev--;
+            }
+            return ["Большой пожар в городе " + p.name + " (" + n.name + "): сгорели целые улицы, много погибших.", "disaster"];
+        } },
+        { w: 2, fn: function (G, n, p) {
+            p.pop = Math.max(200, Math.round(p.pop * 0.82));
+            n.mood = Math.max(-100, (n.mood || 20) - 8);
+            return ["Моровое поветрие в городе " + p.name + " (" + n.name + "): болезнь унесла много жизней.", "disaster"];
+        } },
+        { w: 2, fn: function (G, n, p) {
+            n.food = Math.max(0, n.food - 30);
+            return ["Наводнение в землях " + p.name + " (" + n.name + "): река смыла поля и амбары.", "disaster"];
+        } },
+        { w: 2, fn: function (G, n, p) {
+            n.stability = Math.max(0, n.stability - 6);
+            return [n.name + ": в городе " + p.name + " восстали крестьяне, их вожак — " + personName() + ". Порядок пошатнулся.", "disaster"];
+        } },
+        { w: 2, fn: function (G, n) {
+            const gs = (G.generals || []).filter(function (g) { return g.owner === n.id; });
+            if (!gs.length) {
+                return null;
+            }
+            const g = pickR(gs);
+            const a = G.armies.find(function (x) { return x.gen === g.id; });
+            if (a) {
+                a.gen = null;
+            }
+            G.generals.splice(G.generals.indexOf(g), 1);
+            G.events.push({ type: "gendied", owner: n.id, name: g.name });
+            return [n.name + ": полководец " + g.name + (g.level ? " (" + g.level + " ур.)" : "") + " " + pickR(GEN_DEATH) + ".", "ruler"];
+        } },
+        { w: 2, fn: function (G, n) {
+            const others = G.nations.filter(function (m) { return m.alive && m.id !== n.id && !atWar(G, m.id, n.id); });
+            if (!others.length) {
+                return null;
+            }
+            const m = pickR(others);
+            addRel(G, n.id, m.id, 20);
+            return ["Свадьба: наследник " + n.name + " " + personName() + " женился на принцессе из " + m.name + ". Страны сблизились.", "ruler", [n.id, m.id]];
+        } },
+        { w: 2, fn: function (G, n, p) {
+            if (!p.coastal) {
+                return null;
+            }
+            const g = Math.min(n.gold, Math.round(10 + Math.random() * 20));
+            n.gold -= g;
+            return ["Пираты напали на побережье у " + p.name + " (" + n.name + ") и унесли " + g + " " + plural(g, "монету", "монеты", "монет") + ".", "disaster"];
+        } },
+        { w: 2, fn: function (G, n, p) {
+            const en = enemiesOf(G, n.id);
+            if (!en.length) {
+                return null;
+            }
+            n.mood = Math.min(100, (n.mood || 20) + 3);
+            return [n.name + ": воин " + personName() + " прославился в войне с " + pickR(en).name + ". О нём поют песни.", "war"];
+        } }
+    ];
+
+    function worldNewsMonth(G) {
+        const alive = G.nations.filter(function (n) { return n.alive; });
+        if (!alive.length) {
+            return;
+        }
+        let k = Math.random() < 0.55 ? 1 : 0;
+        if (Math.random() < 0.15) {
+            k++;
+        }
+        const total = WORLD_NEWS.reduce(function (s, e) { return s + e.w; }, 0);
+        for (let i = 0; i < k; i++) {
+            const n = pickR(alive);
+            const own = ownedBy(G, n.id);
+            if (!own.length) {
+                continue;
+            }
+            const p = pickR(own);
+            let r = Math.random() * total;
+            let ev = WORLD_NEWS[0];
+            for (let j = 0; j < WORLD_NEWS.length; j++) {
+                r -= WORLD_NEWS[j].w;
+                if (r <= 0) {
+                    ev = WORLD_NEWS[j];
+                    break;
+                }
+            }
+            const res = ev.fn(G, n, p);
+            if (res) {
+                addLog(G, res[0], res[1], res[2] || [n.id]);
+                if (n.id === G.player) {
+                    G.events.push({ type: "news", text: res[0], kind: res[1] });
+                }
+            }
+        }
+    }
+
     function monthTick(G) {
         agentsBack(G);
+        wearyMonth(G);
+        worldNewsMonth(G);
         guardMonth(G);
         moodMonth(G);
         G.nations.forEach(function (n) {
@@ -4803,15 +5056,12 @@
                 if (n.gov !== "republic") {
                     n.stability = Math.max(0, n.stability - (n.gov === "tribes" ? 8 : 5));
                 }
-                if (watch) {
-                    addLog(G, n.name + ": умер правитель (" + title.toLowerCase() + ") " + old.name + ". Теперь правит " + n.ruler.name + ".", "info", [n.id]);
-                }
+                const how = age >= 60 ? pickR(DEATH_OLD) : pickR(DEATH_TRAGIC);
+                addLog(G, n.name + ": " + title.toLowerCase() + " " + old.name + " " + how + " в " + age + " " + plural(age, "год", "года", "лет") + ". Теперь правит " + n.ruler.name + ".", "ruler", [n.id]);
                 G.events.push({ type: "ruler", nation: n.id });
             } else if (n.gov === "republic" && G.year - old.since >= 8) {
                 n.ruler = makeRuler(G, n, Math.random, 35, 60);
-                if (watch) {
-                    addLog(G, n.name + ": выборы. Новый консул: " + n.ruler.name + ".", "info", [n.id]);
-                }
+                addLog(G, n.name + ": выборы. Новый консул: " + n.ruler.name + ".", "ruler", [n.id]);
                 G.events.push({ type: "ruler", nation: n.id });
             }
         });

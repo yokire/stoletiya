@@ -2952,7 +2952,7 @@
             const army = lead.kind === "army" ? armyById(lead.id) : null;
             const start = lead.kind === "garrison" ? [G.provinces[lead.pid].x, G.provinces[lead.pid].y] : (army ? armyPos(army) : null);
             if (start) {
-                const path = army ? [army.path[0]].concat(hoverRoute.path) : hoverRoute.path;
+                const path = army && army.path.length ? [army.path[0]].concat(hoverRoute.path) : hoverRoute.path;
                 drawRouteLine(routePoints(start, path), hoverRoute.bad ? "rgba(255,120,120,0.9)" : "rgba(170,255,190,0.95)", 2.5, [6, 5]);
                 drawDestMarker(hoverPid, hoverRoute.label, hoverRoute.bad ? "#ff8a8a" : "#aaffbe");
             }
@@ -3314,7 +3314,10 @@
         return { prov: G.geo.provOf[i], sea: G.geo.seaOf[i], sub: G.geo.subOf[i] };
     }
 
-    function tokenAt(clientX, clientY) {
+    // Пальцем трудно попасть в маленькую фигурку, поэтому вокруг неё есть запас
+    let touchInput = false;
+
+    function tokenAt(clientX, clientY, pad) {
         const rect = els.canvas.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
@@ -3325,8 +3328,38 @@
                 return t;
             }
         }
-        return null;
+        const m = pad === undefined ? (touchInput ? 18 : 8) : pad;
+        if (!m) {
+            return null;
+        }
+        let best = null;
+        let bd = m;
+        for (let i = tokens.length - 1; i >= 0; i--) {
+            const t = tokens[i];
+            const dx = Math.max(t.x - x, 0, x - (t.x + t.w));
+            const dy = Math.max(t.y - y, 0, y - (t.y + t.h));
+            const d = Math.hypot(dx, dy);
+            if (d < bd) {
+                bd = d;
+                best = t;
+            }
+        }
+        return best;
     }
+
+    function ownToken(t) {
+        if (!t || mode !== "play") {
+            return false;
+        }
+        if (t.kind === "army") {
+            const a = armyById(t.id);
+            return Boolean(a && a.owner === G.player);
+        }
+        return t.kind === "garrison" && G.provinces[t.pid].owner === G.player && G.provinces[t.pid].army > 0;
+    }
+
+    // Перетаскивание: зажать своё войско и вести к цели, отпустить — войско идёт туда
+    let armDrag = null;
 
     const pointers = new Map();
     let dragMoved = false;
@@ -3340,16 +3373,30 @@
     });
 
     els.canvas.addEventListener("pointerdown", function (e) {
-        els.canvas.setPointerCapture(e.pointerId);
+        try {
+            els.canvas.setPointerCapture(e.pointerId);
+        } catch (err) {}
+        touchInput = e.pointerType !== "mouse";
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button });
+        armDrag = null;
         if (pointers.size === 1) {
             dragMoved = false;
             downAt = { x: e.clientX, y: e.clientY, button: e.button };
+            if (G && mode === "play" && !buildView && e.button === 0 && !e.shiftKey) {
+                const t = tokenAt(e.clientX, e.clientY);
+                if (ownToken(t)) {
+                    armDrag = { tok: t, active: false };
+                }
+            }
             // На ПК левая кнопка тянет рамку выделения, карту двигает правая или средняя
             box = e.pointerType === "mouse" && e.button === 0 && mode === "play" ?
                 { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, active: false } : null;
         } else if (pointers.size === 2) {
             box = null;
+            if (armDrag && armDrag.active) {
+                clearSel();
+            }
+            armDrag = null;
             const pts = Array.from(pointers.values());
             pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
             dragMoved = true;
@@ -3370,8 +3417,22 @@
         const cur = { x: e.clientX, y: e.clientY, button: prev.button };
         pointers.set(e.pointerId, cur);
         if (pointers.size === 1) {
-            if (downAt && Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > 6) {
+            if (downAt && Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > (touchInput ? 10 : 6)) {
                 dragMoved = true;
+            }
+            if (armDrag) {
+                if (dragMoved && !armDrag.active) {
+                    armDrag.active = true;
+                    box = null;
+                    beginArmDrag(armDrag.tok);
+                }
+                if (armDrag.active) {
+                    hoverThrottle = 0;
+                    updateHover(cur.x, cur.y);
+                    dragPoint = { x: cur.x, y: cur.y };
+                    draw();
+                }
+                return;
             }
             if (box) {
                 box.x1 = cur.x;
@@ -3406,6 +3467,21 @@
         pointers.delete(e.pointerId);
         if (pointers.size === 0) {
             shiftClick = Boolean(e.shiftKey);
+            if (armDrag && armDrag.active) {
+                const d = armDrag;
+                armDrag = null;
+                dragPoint = null;
+                if (e.type === "pointerup" && G) {
+                    finishArmDrag(d, e.clientX, e.clientY);
+                } else {
+                    draw();
+                }
+                box = null;
+                pinchDist = 0;
+                downAt = null;
+                return;
+            }
+            armDrag = null;
             if (box && box.active && G && e.type === "pointerup") {
                 finishBox(e.shiftKey);
             } else if (!dragMoved && G && e.type === "pointerup") {
@@ -3623,7 +3699,46 @@
         showArmy(id);
     }
 
+    let dragPoint = null;
+
+    function beginArmDrag(tok) {
+        // Тянем войско из выбранной группы: идёт вся группа
+        if (tok.kind === "army" && sel && sel.kind === "group" && sel.armies.indexOf(tok.id) >= 0) {
+            return;
+        }
+        if (tok.kind === "army") {
+            if (!(sel && sel.kind === "army" && sel.id === tok.id)) {
+                selectArmy(tok.id);
+            }
+        } else {
+            selectGarrison(tok.pid);
+        }
+        els.hint.hidden = false;
+        els.hint.textContent = "Ведите к цели и отпустите.";
+    }
+
+    function finishArmDrag(d, cx, cy) {
+        if (!sel) {
+            draw();
+            return;
+        }
+        const tok = tokenAt(cx, cy, 0);
+        const hit = provinceAt(cx, cy);
+        const dest = tok && tok.kind === "garrison" ? G.provinces[tok.pid].city : hit.sub;
+        const from = d.tok.kind === "garrison" ? G.provinces[d.tok.pid].city : -1;
+        if (dest >= 0 && dest !== from) {
+            orderTo(dest);
+            if (sel) {
+                showMoveHint();
+            }
+        } else {
+            showMoveHint();
+            draw();
+        }
+    }
+
     function clearSel() {
+        els.game.classList.remove("g-moving");
         sel = null;
         hoverRoute = null;
         hoverPid = -1;
@@ -3632,7 +3747,8 @@
     }
 
     function showMoveHint() {
-        els.hint.innerHTML = (isPhone() ? "Нажмите, куда идти." : "Нажмите на карту, куда идти (или правой кнопкой мыши).") +
+        els.game.classList.add("g-moving");
+        els.hint.innerHTML = (isPhone() ? "Нажмите, куда идти, или перетащите войско пальцем." : "Нажмите на карту, куда идти (или правой кнопкой мыши). Войско можно и перетащить мышью.") +
             " <button class='g-btn' id='cancelMoveBtn' type='button'>Отмена</button>";
         els.hint.hidden = false;
         $("cancelMoveBtn").addEventListener("click", function () {
@@ -4728,7 +4844,7 @@
                 if (ally) {
                     html += '<p class="g-note">С союзником воевать нельзя: сначала разорвите союз.</p>';
                 } else {
-                    html += '<p class="g-note">Война разорвёт торговлю с ними. Их союзники могут вступить в войну.</p>';
+                    html += '<p class="g-note">Война разорвёт торговлю с ними. Их союзники могут вступить в войну. Война дорого стоит: войско на 30% дороже, народ устаёт, доход и новобранцы убывают, а земли, куда придёт враг, разоряются.</p>';
                     html += '<button class="g-btn g-danger" data-act="war" data-arg="' + id + '">Объявить войну</button>';
                 }
             }
@@ -4982,6 +5098,15 @@
         mt.parts.forEach(function (pt) {
             html += row(pt[0], (pt[1] > 0 ? "+" : "") + pt[1]);
         });
+        const w = Math.round(n.weary || 0);
+        html += '<div class="g-group">Усталость от войны</div>';
+        html += row("Сейчас", '<span class="g-rel ' + (w < 20 ? "good" : w < 40 ? "ok" : w < 70 ? "warn" : "bad") + '">' + w + "%</span>");
+        html += '<div class="g-sup"><i style="width:' + w + '%;background:' + (w < 40 ? "#e8c34a" : "#e05a4a") + '"></i></div>';
+        if (w > 0) {
+            html += row("Доход", "−" + Math.round(w * 0.4) + "%");
+            html += row("Новобранцы", "−" + Math.round(w * 0.5) + "%");
+        }
+        html += '<p class="g-note">Каждый месяц войны народ устаёт, особенно после проигранных битв и когда враг стоит на вашей земле: деревни грабят, люди гибнут и бегут, края беднеют. На войне войско стоит на 30% дороже. От 85% воины начинают дезертировать. В мирное время усталость проходит.</p>';
         html += '<p class="g-note">Довольный народ (выше +50) приносит больше монет. Ниже −50 доход падает и порядок слабеет. Если настроение дойдёт до −100, начнётся гражданская война: около 40% страны и войска перейдут к мятежникам.</p>';
         return html;
     }
@@ -5052,19 +5177,90 @@
         return html;
     }
 
+    // Новости: разделы, значки, дата; непрочитанные считаются на кнопке «Новости»
+    const NEWS_TABS = [
+        ["all", "Все"],
+        ["mine", "Моя страна"],
+        ["war", "Войны"],
+        ["ruler", "Правители"],
+        ["culture", "Культура"],
+        ["disaster", "Беды"],
+        ["economy", "Богатство"]
+    ];
+    const NEWS_KIND = {
+        war: ["war", "⚔"], expand: ["war", "⚑"], bad: ["disaster", "⚠"], disaster: ["disaster", "🔥"],
+        ruler: ["ruler", "♛"], culture: ["culture", "🎨"], economy: ["economy", "💰"],
+        peace: ["dip", "🕊"], dip: ["dip", "✉"], info: ["dip", "•"]
+    };
+    const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+    let newsTab = "all";
+    let newsSeen = 0;
+
+    function newsGroup(l) {
+        return (NEWS_KIND[l.kind] || NEWS_KIND.info)[0];
+    }
+
+    function unreadNews() {
+        if (!G || !G.log) {
+            return 0;
+        }
+        const total = G.logTotal || G.log.length;
+        return Math.max(0, total - newsSeen);
+    }
+
+    function updateNewsBadge() {
+        const b = document.querySelector('[data-panel="chronicle"]');
+        if (!b) {
+            return;
+        }
+        let badge = b.querySelector(".g-badge");
+        const k = sidePanel === "chronicle" ? 0 : unreadNews();
+        if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "g-badge";
+            b.appendChild(badge);
+        }
+        badge.hidden = !k;
+        badge.textContent = k > 99 ? "99+" : String(k);
+    }
+
     function renderChronicle() {
+        newsSeen = G.logTotal || G.log.length;
+        setTimeout(updateNewsBadge, 0);
         const list = G.log.filter(function (l) {
-            return !chronicleMine || (l.about || []).indexOf(G.player) >= 0;
-        }).slice(-120).reverse();
-        let html = '<label class="g-check"><input type="checkbox" id="chronMine"' + (chronicleMine ? " checked" : "") + "> Только о моей стране</label>";
+            if (newsTab === "mine" || chronicleMine) {
+                return (l.about || []).indexOf(G.player) >= 0;
+            }
+            if (newsTab === "all") {
+                return true;
+            }
+            return newsGroup(l) === newsTab;
+        }).slice(-150).reverse();
+        let html = '<div class="g-chips g-news-tabs">';
+        NEWS_TABS.forEach(function (t) {
+            html += '<button class="g-chip-btn' + (newsTab === t[0] ? " active" : "") + '" data-news="' + t[0] + '">' + t[1] + "</button>";
+        });
+        html += "</div>";
         if (!list.length) {
             html += '<p class="g-note">Пока ничего не произошло.</p>';
         }
         list.forEach(function (l) {
-            html += '<div class="g-log ' + esc(l.kind) + '"><b>' + l.year + "</b> " + esc(l.text) + "</div>";
+            const k = NEWS_KIND[l.kind] || NEWS_KIND.info;
+            const mine = (l.about || []).indexOf(G.player) >= 0;
+            const date = (l.month !== undefined ? MONTHS_GEN[l.month] + " " : "") + l.year;
+            html += '<div class="g-log ' + esc(l.kind) + (mine ? " mine" : "") + '"><span class="g-news-ico">' + k[1] + "</span><div><small>" + date + "</small>" + esc(l.text) + "</div></div>";
         });
         return html;
     }
+
+    els.sideBody.addEventListener("click", function (e) {
+        const t = e.target.closest("[data-news]");
+        if (t) {
+            newsTab = t.getAttribute("data-news");
+            chronicleMine = false;
+            openSide("chronicle", "Новости мира", renderChronicle());
+        }
+    });
 
     // Раз в игровой месяц обновляем открытую панель
     els.side.addEventListener("pointerdown", function () {
@@ -5563,6 +5759,7 @@
             chronicleMine = e.target.checked;
             openSide("chronicle", "Новости мира", renderChronicle());
         }
+        return;
     });
 
     /* =====================================================
@@ -5691,6 +5888,9 @@
 
     // События из движка: сражения, занятые деревни, стройки, урожай, правители
     function processEvents() {
+        if (mode === "play") {
+            updateNewsBadge();
+        }
         const ev = G.events.splice(0, G.events.length);
         const meId = G.player;
         const S = G.geo.subs;
@@ -5738,6 +5938,11 @@
                 toast("Шпион вернулся домой из страны " + nation(e.target).name + ".");
             } else if (e.type === "genup" && e.owner === meId) {
                 toast("Полководец " + e.name + " получил уровень " + e.level + ".");
+            } else if (e.type === "weary") {
+                toast(e.text);
+                sfx("alert");
+            } else if (e.type === "news") {
+                toast(e.text);
             } else if (e.type === "gendied" && e.owner === meId) {
                 toast("Полководец " + e.name + " погиб в бою.");
             } else if (e.type === "lowsupply" && e.owner === meId) {
@@ -6576,6 +6781,7 @@
     function beginPlay(g, fresh) {
         menuSongLeave();
         G = g;
+        newsSeen = G.logTotal || G.log.length;
         fogEnabled = true;
         visible = null;
         if (!fresh) {
