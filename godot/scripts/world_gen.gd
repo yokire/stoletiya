@@ -543,9 +543,14 @@ func _make_subs(world: Dictionary) -> void:
 	var seeds_of: Array = []
 	for p in P:
 		var cl: PackedInt32Array = cells_of[p.id]
-		var k := clampi(int(round(p.cells / (avg / 3.0))), 2, 5)
-		if p.cells < 40:
-			k = 1
+		# В области 5–7 провинций, смотря по её размеру; на малых островах меньше
+		var k := 5
+		if p.cells > avg * 1.35:
+			k = 7
+		elif p.cells > avg * 0.95:
+			k = 6
+		if p.cells < avg * 0.35:
+			k = clampi(int(p.cells / 22), 1, 4)
 		var chosen: Array = [p.y * W + p.x]
 		var stepc := maxi(1, cl.size() / 300)
 		while chosen.size() < k:
@@ -567,7 +572,7 @@ func _make_subs(world: Dictionary) -> void:
 					best_d = dmin
 					best = c
 				ci += stepc
-			if best < 0 or best_d < 16:
+			if best < 0 or best_d < 9:
 				break
 			chosen.append(best)
 		p.subs = []
@@ -577,7 +582,7 @@ func _make_subs(world: Dictionary) -> void:
 			var sid := subs.size()
 			var c: int = chosen[j]
 			subs.append({"id": sid, "region": p.id, "kind": kind, "x": c % W, "y": c / W,
-				"name": p.name if j == 0 else make_name(), "occ": -1, "nb": []})
+				"name": make_name(), "occ": -1, "nb": []})
 			p.subs.append(sid)
 			seed_ids.append(sid)
 		p.city = p.subs[0]
@@ -625,3 +630,35 @@ func _make_subs(world: Dictionary) -> void:
 	world["subs"] = subs
 	world["sub_of"] = sub_of
 	world["cells_of"] = cells_of
+	_assign_resources(P)
+
+
+## Ресурс области зависит от местности: в горах руда и камень, в лесах лес и меха,
+## на равнинах лошади, вино, соль и редкие шёлк с пряностями, у моря рыба
+func _assign_resources(P: Array) -> void:
+	for p in P:
+		p.res = ""
+		p.mine = 0
+		if rng.randf() >= 0.68:
+			continue
+		var table: Array
+		match p.terrain:
+			"mountains":
+				table = [["iron", 5], ["stone", 4], ["silver", 3], ["gold", 2], ["diamond", 1.2]]
+			"hills":
+				table = [["iron", 5], ["stone", 4], ["silver", 2], ["gold", 1.5], ["wine", 2], ["horses", 1.5], ["diamond", 0.5]]
+			"forest":
+				table = [["wood", 6], ["furs", 4], ["iron", 1.5], ["horses", 1]]
+			_:
+				table = [["horses", 5], ["wine", 3], ["salt", 2.5], ["wood", 1.5], ["stone", 1], ["spices", 1], ["silk", 0.8]]
+		if p.coastal:
+			table = table + [["fish", 4], ["salt", 1.5]]
+		var sum := 0.0
+		for t in table:
+			sum += t[1]
+		var v := rng.randf() * sum
+		for t in table:
+			v -= t[1]
+			if v <= 0:
+				p.res = t[0]
+				break

@@ -8,6 +8,7 @@ signal army_clicked(aid: int)
 signal army_dragged(aid: int, sub: int)
 signal garrison_clicked(pid: int)
 signal garrison_dragged(pid: int, sub: int)
+signal armies_boxed(ids: Array, add: bool)
 
 const CELL := WorldGen.CELL
 const SEA_SHALLOW := Color("#5f93ab")
@@ -30,6 +31,11 @@ var _borders_dirty := false
 var _borders_at := 0.0
 var _drag_tok: Dictionary = {}
 var _drag_now := Vector2.ZERO
+var sel_sub := -1
+var _sub_sel_l: Array = []
+var _box_from := Vector2.ZERO
+var _box_to := Vector2.ZERO
+var _boxing := false
 
 var _tex: ImageTexture
 var _paper: Sprite2D
@@ -467,14 +473,21 @@ func _draw_top(ci: CanvasItem) -> void:
 	for r in range(1, rows):
 		ci.draw_dashed_line(Vector2(0, ms.y * r / rows), Vector2(ms.x, ms.y * r / rows), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
 	# Границы: провинции тонко, берега темнее, страны со светлой каймой
+	# Провинции внутри области: тонкая линия всегда
+	var pa := clampf((z - 0.6) / 1.2, 0.25, 0.6)
+	for l in _sub_l:
+		ci.draw_polyline(l, Color(0.2, 0.15, 0.1, pa), 0.7 * k, true)
+	# Области: светлая кайма и тёмная линия
 	for l in _prov_l:
-		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.28), 2.2 * k, true)
-		ci.draw_polyline(l, Color(0.18, 0.13, 0.09, 0.6), 0.9 * k, true)
+		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.3), 2.6 * k, true)
+		ci.draw_polyline(l, Color(0.16, 0.11, 0.07, 0.75), 1.25 * k, true)
 	for l in _coast_l:
 		ci.draw_polyline(l, Color(0.24, 0.17, 0.1, 0.85), 1.4 * k, true)
 	for l in _nation_l:
 		ci.draw_polyline(l, Color(1, 0.97, 0.89, 0.5), 3.8 * k, true)
 		ci.draw_polyline(l, Color(0.16, 0.12, 0.1, 0.95), 1.8 * k, true)
+	for l in _sub_sel_l:
+		ci.draw_polyline(l, Color(1, 1, 1, 0.9), 1.8 * k, true)
 	for l in _sel_l:
 		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
 		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
@@ -482,10 +495,39 @@ func _draw_top(ci: CanvasItem) -> void:
 	var P: Array = world["provinces"]
 	var S: Array = world["subs"]
 	var view := _view_rect()
-	# Границы деревень и посёлков внутри провинций
-	if z >= 2.0:
-		for l in _sub_l:
-			ci.draw_polyline(l, Color(0.2, 0.15, 0.1, 0.28), 0.7 * k, true)
+	# Ресурсы областей: значок в кружке
+	if z >= 1.15:
+		for p in P:
+			if p.get("res", "") == "":
+				continue
+			var cs0: Dictionary = S[p.city]
+			var rp := Vector2(p.x + 0.5, p.y + 0.5) * CELL
+			if not view.has_point(rp):
+				continue
+			ci.draw_set_transform(rp + Vector2(16, -16) * k, 0, Vector2(k, k))
+			var R: Dictionary = Sim.RESOURCES[p.res]
+			var bg := Color(1, 0.96, 0.84, 0.95) if R.kind == "luxury" else (Color(0.88, 0.95, 1, 0.95) if R.kind == "food" else Color(0.93, 0.94, 0.96, 0.95))
+			ci.draw_circle(Vector2.ZERO, 9, bg)
+			ci.draw_arc(Vector2.ZERO, 9, 0, TAU, 24, Color("#d9a520") if p.get("mine", 0) > 0 else Color(0.16, 0.12, 0.08, 0.6), 2.0 if p.get("mine", 0) > 0 else 1.0, true)
+			var it := Icons.tex(p.res, 32, 2.4)
+			if it:
+				var tint := Color("#7a4f0e") if R.kind == "luxury" else (Color("#1d5a7a") if R.kind == "food" else Color("#2e2a26"))
+				ci.draw_texture_rect(it, Rect2(Vector2(-6.5, -6.5), Vector2(13, 13)), false, tint)
+			var _unused = cs0
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Названия областей и провинций
+	if z >= 1.5:
+		for p in P:
+			var rp2 := Vector2(p.x + 0.5, p.y + 0.5) * CELL
+			if not view.has_point(rp2) or z >= 4.2:
+				continue
+			_label(ci, rp2 + Vector2(0, -22) * k, p.name.to_upper(), 11, k, Color(0.2, 0.14, 0.08, 0.85), true)
+	if z >= 3.0:
+		for sb0 in S:
+			var sp0 := Vector2(sb0.x + 0.5, sb0.y + 0.5) * CELL
+			if not view.has_point(sp0):
+				continue
+			_label(ci, sp0 + Vector2(0, 13) * k, sb0.name, 10, k, Color(0.15, 0.1, 0.06, 0.9), false)
 	# Поселения: дома у стран, юрты и типи у вольных племён
 	if z >= 2.4:
 		for sb in S:
@@ -552,12 +594,16 @@ func _draw_top(ci: CanvasItem) -> void:
 	if not _drag_tok.is_empty():
 		var start: Vector2 = _drag_tok.pos
 		ci.draw_line(start, _drag_now, Color(1, 0.85, 0.3, 0.8), 2 * k, true)
+	if _boxing:
+		var r0 := Rect2(_screen_to_world(_box_from), Vector2.ZERO).expand(_screen_to_world(_box_to))
+		ci.draw_rect(r0, Color(1, 0.85, 0.3, 0.12))
+		ci.draw_rect(r0, Color(1, 0.85, 0.3, 0.9), false, 1.2 * k)
 	# Названия стран с флагами
 	for l in _labels:
 		var n: Dictionary = world["nations"][l.id]
 		var size: float = l.size
 		var screen_size := size * z
-		if screen_size < 8 or (z >= 2.2 and screen_size > 70):
+		if screen_size < 8 or z >= 1.6:
 			continue
 		var fsz := int(size)
 		var text: String = " ".join(n.base.to_upper().split(""))
@@ -652,16 +698,37 @@ func _unhandled_input(event: InputEvent) -> void:
 				_moved = false
 				_press_pos = event.position
 				_drag_tok = {}
+				_boxing = false
 				if event.button_index == MOUSE_BUTTON_LEFT:
 					var t := token_at(event.position)
-					if _own_token(t):
+					if _own_token(t) and not event.shift_pressed:
 						_drag_tok = t
+					elif event.shift_pressed or event.ctrl_pressed:
+						_boxing = true
+						_box_from = event.position
+						_box_to = event.position
 			else:
 				_dragging = false
 				var tok := _drag_tok
 				_drag_tok = {}
 				if _touches.size() >= 2:
 					return
+				if _boxing:
+					_boxing = false
+					if _moved:
+						var rr := Rect2(_screen_to_world(_box_from), Vector2.ZERO).expand(_screen_to_world(_box_to))
+						var ids: Array = []
+						for a in world.get("armies", []):
+							if a.owner == game.player and rr.has_point(army_pos(a)):
+								ids.append(a.id)
+						armies_boxed.emit(ids, event.shift_pressed)
+						_redraw()
+						return
+				if not _moved and event.shift_pressed:
+					var ts := token_at(event.position)
+					if not ts.is_empty() and ts.kind == "army" and _own_token(ts):
+						armies_boxed.emit([ts.id], true)
+						return
 				if not tok.is_empty() and _moved:
 					var sub := sub_at_screen(event.position)
 					preview = []
@@ -684,7 +751,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _dragging and _touches.size() < 2:
 			if event.position.distance_to(_press_pos) > 8:
 				_moved = true
-			if _moved:
+			if _moved and _boxing:
+				_box_to = event.position
+				_redraw()
+			elif _moved:
 				if not _drag_tok.is_empty():
 					_drag_now = _screen_to_world(event.position)
 					_update_preview_from_token(_drag_tok, sub_at_screen(event.position))
@@ -729,6 +799,42 @@ func _set_preview(owner: int, from: int, sub: int) -> void:
 	var path: Array = game.sim.find_path(owner, from, sub)
 	preview_bad = path.is_empty()
 	preview = path if not path.is_empty() else [sub]
+	_redraw()
+
+
+func _label(ci: CanvasItem, pos: Vector2, text: String, fs: int, k: float, col: Color, spaced: bool) -> void:
+	var t := " ".join(text.split("")) if spaced else text
+	var tw := _font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	ci.draw_set_transform(pos, 0, Vector2(k, k))
+	ci.draw_string_outline(_font, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, Color(1, 0.97, 0.9, 0.6))
+	ci.draw_string(_font, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+
+## Выделить одну провинцию внутри области
+func select_sub(sid: int) -> void:
+	sel_sub = sid
+	_sub_sel_l = []
+	if sid >= 0:
+		var W: int = world["W"]
+		var H: int = world["H"]
+		var so: PackedInt32Array = world["sub_of"]
+		var sb: Dictionary = world["subs"][sid]
+		var segs := PackedVector2Array()
+		var r := 40
+		for y in range(maxi(0, sb.y - r), mini(H, sb.y + r)):
+			for x in range(maxi(0, sb.x - r), mini(W, sb.x + r)):
+				if so[y * W + x] != sid:
+					continue
+				if x == 0 or so[y * W + x - 1] != sid:
+					segs.append_array([Vector2(x, y) * CELL, Vector2(x, y + 1) * CELL])
+				if x == W - 1 or so[y * W + x + 1] != sid:
+					segs.append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
+				if y == 0 or so[(y - 1) * W + x] != sid:
+					segs.append_array([Vector2(x, y) * CELL, Vector2(x + 1, y) * CELL])
+				if y == H - 1 or so[(y + 1) * W + x] != sid:
+					segs.append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
+		_sub_sel_l = _smooth_chains(segs)
 	_redraw()
 
 

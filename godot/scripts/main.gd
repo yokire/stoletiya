@@ -1,7 +1,7 @@
 extends Node
 ## Столетия: главное меню, выбор страны, игра. Интерфейс собирается из кода.
 
-const SAVE_PATH := "user://autosave.json"
+const SAVE_PATH := "user://autosave2.json"
 
 var world: Dictionary
 var game: Game
@@ -68,7 +68,10 @@ func _self_test() -> void:
 	if r.ok:
 		_select_armies([r.army.id])
 	var what := OS.get_environment("STOLETIYA_PANEL")
-	if what != "":
+	if what == "province":
+		_select_armies([])
+		_on_province_clicked(cap, world["provinces"][cap].subs[1], false)
+	elif what != "":
 		_open_panel(what)
 
 
@@ -112,6 +115,7 @@ func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 	map.army_dragged.connect(_on_army_dragged)
 	map.garrison_clicked.connect(_on_garrison_clicked)
 	map.garrison_dragged.connect(_on_garrison_dragged)
+	map.armies_boxed.connect(_on_armies_boxed)
 
 
 # ---------- Интерфейс: каркас ----------
@@ -143,7 +147,7 @@ func _build_ui() -> void:
 	hb.add_child(lbl_nation)
 	lbl_date = UiTheme.label("", 14, UiTheme.MUTED)
 	hb.add_child(lbl_date)
-	lbl_stats = UiTheme.label("", 13)
+	lbl_stats = UiTheme.label("", 12)
 	lbl_stats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_stats.clip_text = true
 	hb.add_child(lbl_stats)
@@ -168,7 +172,14 @@ func _build_ui() -> void:
 	for it in [["build", "Стройки"], ["economy", "Экономика"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.custom_minimum_size = Vector2(96, 30)
+		b.icon = Icons.tex(it[0], 44, 1.6)
+		b.expand_icon = false
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		b.add_theme_constant_override("icon_max_width", 22)
+		b.add_theme_font_size_override("font_size", 12)
+		b.custom_minimum_size = Vector2(80, 50)
+		_nav_style(b, false)
 		if it[0] == "menu":
 			b.pressed.connect(_show_game_menu)
 		else:
@@ -181,7 +192,7 @@ func _build_ui() -> void:
 	side.anchor_right = 1.0
 	side.anchor_bottom = 1.0
 	side.offset_left = -372
-	side.offset_top = 86
+	side.offset_top = 122
 	side.offset_right = -8
 	side.offset_bottom = -8
 	side.visible = false
@@ -216,7 +227,7 @@ func _build_ui() -> void:
 
 	hint_lbl = UiTheme.label("", 15, Color("#ffd84a"))
 	hint_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	hint_lbl.offset_top = 96
+	hint_lbl.offset_top = 128
 	hint_lbl.offset_left = -330
 	hint_lbl.offset_right = 330
 	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -329,6 +340,27 @@ func _grid2() -> GridContainer:
 func _fit(b: Button) -> Button:
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return b
+
+
+## Кнопка раздела: без рамки, выбранная подчёркнута золотой линией
+func _nav_style(b: Button, active: bool) -> void:
+	var n := StyleBoxFlat.new()
+	n.bg_color = Color(0, 0, 0, 0)
+	n.content_margin_top = 4
+	n.content_margin_bottom = 4
+	n.content_margin_left = 6
+	n.content_margin_right = 6
+	if active:
+		n.border_color = UiTheme.GOLD
+		n.border_width_bottom = 2
+	var h := n.duplicate()
+	h.border_color = UiTheme.GOLD if active else UiTheme.GOLD_SOFT
+	h.border_width_bottom = 2 if active else 1
+	b.add_theme_stylebox_override("normal", n)
+	b.add_theme_stylebox_override("hover", h)
+	b.add_theme_stylebox_override("pressed", n)
+	b.add_theme_color_override("font_color", Color("#ffd84a") if active else UiTheme.MUTED)
+	b.add_theme_color_override("icon_normal_color", Color("#ffe27a") if active else Color.WHITE)
 
 
 func _plain(b: Button) -> void:
@@ -502,15 +534,14 @@ func _render_panel(keep_scroll := false) -> void:
 	side_back.visible = _history.size() > 0
 	_clear(side_body)
 	for k in nav_btns:
-		if k == panel:
-			UiTheme.primary(nav_btns[k])
-		else:
-			_plain(nav_btns[k])
+		_nav_style(nav_btns[k], k == panel)
 	match panel:
 		"province":
 			_panel_province(panel_arg)
 		"army_one":
 			_panel_army_one(panel_arg)
+		"army_group":
+			_panel_army_group()
 		"nation":
 			_panel_nation(panel_arg)
 		"realm":
@@ -537,7 +568,7 @@ func _close_side() -> void:
 	if map:
 		map.select(-1)
 	for k in nav_btns:
-		_plain(nav_btns[k])
+		_nav_style(nav_btns[k], false)
 
 
 func _refresh_panel() -> void:
@@ -606,7 +637,7 @@ func _nation_tiles(id: int, simple := false) -> void:
 	var eco := game.economy(id)
 	var n: Dictionary = world["nations"][id]
 	var list: Array = [
-		["Провинции", eco.provinces],
+		["Области", eco.provinces],
 		["Войско", "%d тыс." % game.sim.strength(id)],
 		["Казна", _fmt(n.gold)],
 		["Порядок", int(n.stability)],
@@ -622,9 +653,27 @@ func _nation_tiles(id: int, simple := false) -> void:
 
 # ---------- Провинция ----------
 
+func _res_row(c: VBoxContainer, r: String, value: String) -> void:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	var ic := TextureRect.new()
+	ic.texture = Icons.tex(r, 36, 2.0)
+	ic.custom_minimum_size = Vector2(18, 18)
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	var kind: String = Sim.RESOURCES[r]["kind"]
+	ic.modulate = Color("#e8c34a") if kind == "luxury" else (Color("#7cc6e8") if kind == "food" else Color("#d8d2c4"))
+	h.add_child(ic)
+	var a := UiTheme.label(Sim.RESOURCES[r]["name"], 14)
+	a.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(a)
+	h.add_child(UiTheme.label(value, 13, UiTheme.MUTED))
+	c.add_child(h)
+
+
 func _panel_province(pid: int) -> void:
 	var p: Dictionary = world["provinces"][pid]
-	side_title.text = p.name
+	side_title.text = "Область " + p.name
 	var owner: int = p.owner
 	var me := game.player
 	var h := HBoxContainer.new()
@@ -647,18 +696,50 @@ func _panel_province(pid: int) -> void:
 	for sid in p.subs:
 		if world["subs"][sid].occ >= 0:
 			occ += 1
-	c.add_child(UiTheme.row("Поселения", ("%d, занято врагом %d" % [p.subs.size(), occ]) if occ > 0 else str(p.subs.size())))
+	c.add_child(UiTheme.row("Провинций", ("%d, занято врагом %d" % [p.subs.size(), occ]) if occ > 0 else str(p.subs.size())))
+	# Провинции области
+	var pc := _card("Провинции области")
+	var kinds := {"city": "главный город", "town": "посёлок", "village": "деревня"}
+	for sid in p.subs:
+		var sb: Dictionary = world["subs"][sid]
+		var state: String = kinds[sb.kind]
+		if sb.occ >= 0:
+			state += ", занята: " + world["nations"][sb.occ]["base"]
+		var rowb := Button.new()
+		rowb.text = "%s — %s" % [sb.name, state]
+		rowb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		rowb.clip_text = true
+		if sid == map.sel_sub:
+			UiTheme.primary(rowb)
+		var s2: int = sid
+		rowb.pressed.connect(func():
+			map.select_sub(s2)
+			_refresh_panel())
+		pc.add_child(rowb)
+	# Ресурс области
+	if p.get("res", "") != "":
+		var R: Dictionary = Sim.RESOURCES[p.res]
+		var resc := _card("Ресурс")
+		_res_row(resc, p.res, "добывается" if p.get("mine", 0) > 0 else "не добывается")
+		resc.add_child(_note(R.note))
+		if owner == me and p.get("mine", 0) == 0 and not p.get("build"):
+			var cbm := game.sim.can_build(me, p, "mine")
+			resc.add_child(_btn("%s · %d мон. · %d мес." % [R.mine, int(game.sim.build_cost(p, "mine")), game.sim.build_months(p, "mine")], func():
+				var r := game.sim.start_build(me, pid, "mine")
+				toast("Стройка началась." if r.ok else r.why)
+				_after_action(), true, not cbm.ok))
 	if owner == me:
 		var n: Dictionary = world["nations"][me]
 		var rc := _card("Нанять войско")
-		rc.add_child(_note("Отряд — 1000 воинов, %d монет. Людей для найма: %d тыс." % [int(Sim.UNIT_COST), int(n.manpower)]))
+		var uc := game.sim.unit_cost(me)
+		rc.add_child(_note("Отряд — 1000 воинов, %d монет%s. Людей для найма: %d тыс." % [int(uc), "" if uc <= Sim.UNIT_COST else " (без лошадей дороже)", int(n.manpower)]))
 		var g := _grid2()
 		rc.add_child(g)
 		for k in [1, 5, 10, 25]:
-			g.add_child(_fit(_btn("+%d тыс. · %d мон." % [k, int(k * Sim.UNIT_COST)], func():
+			g.add_child(_fit(_btn("+%d тыс. · %d мон." % [k, int(k * uc)], func():
 				var r := game.sim.recruit(me, pid, k)
 				toast(("Нанято: %s." % _men(r.count)) if r.ok else r.why)
-				_after_action(), false, n.gold < Sim.UNIT_COST)))
+				_after_action(), false, n.gold < uc)))
 		if p.army > 0:
 			var mc := _card("Войско в городе: " + _men(p.army))
 			var g2 := _grid2()
@@ -672,7 +753,7 @@ func _panel_province(pid: int) -> void:
 		else:
 			for kind in ["dev", "fort", "farm"]:
 				var cb := game.sim.can_build(me, p, kind)
-				var label := "%s · %d мон. · %d мес." % [Sim.BUILDS[kind]["name"], int(game.sim.build_cost(p, kind)), int(Sim.BUILDS[kind]["months"])]
+				var label := "%s · %d мон. · %d мес." % [Sim.BUILDS[kind]["name"], int(game.sim.build_cost(p, kind)), game.sim.build_months(p, kind)]
 				bc.add_child(_btn(label, func():
 					var r := game.sim.start_build(me, pid, kind)
 					toast("Стройка началась." if r.ok else r.why)
@@ -707,10 +788,49 @@ func _select_armies(ids: Array) -> void:
 	if ids.is_empty():
 		hint_lbl.text = ""
 	else:
-		hint_lbl.text = "Нажмите, куда идти (или правой кнопкой). Войско можно и перетащить."
+		hint_lbl.text = "Нажмите, куда идти (или правой кнопкой). Войско можно и перетащить. Shift — добавить к выбору."
 		if ids.size() == 1:
 			_open_panel("army_one", ids[0])
+		else:
+			_open_panel("army_group")
 	map._redraw()
+
+
+func _on_armies_boxed(ids: Array, add: bool) -> void:
+	var cur: Array = map.sel_armies.duplicate() if add else []
+	for i in ids:
+		if cur.has(i):
+			if add and ids.size() == 1:
+				cur.erase(i)
+		else:
+			cur.append(i)
+	_select_armies(cur)
+
+
+func _panel_army_group() -> void:
+	var ids: Array = map.sel_armies.filter(func(i): return not game.sim.army_by_id(i).is_empty())
+	side_title.text = "Выбрано армий: %d" % ids.size()
+	var total := 0
+	for i in ids:
+		total += game.sim.army_by_id(i).units
+	side_body.add_child(UiTheme.tiles([["Армий", ids.size()], ["Воинов", "%d тыс." % total]], 2))
+	side_body.add_child(_note("Нажмите на карту, и все выбранные войска пойдут туда. Или соберите их в одну армию: остальные придут к самой большой."))
+	var g := _grid2()
+	side_body.add_child(g)
+	g.add_child(_fit(_btn("Объединить в одну армию", func():
+		var r := game.sim.gather(ids)
+		if r.ok:
+			toast("Армии объединяются." if r.moving > 0 else "Армии объединены: %s." % _men(r.leader.units))
+			_select_armies([r.leader.id])
+		else:
+			toast(r.why), true, ids.size() < 2)))
+	g.add_child(_fit(_btn("Снять выбор", func():
+		_select_armies([])
+		_close_side())))
+	var c := _card("Выбранные")
+	for i in ids:
+		var a: Dictionary = game.sim.army_by_id(i)
+		c.add_child(UiTheme.row(_men(a.units), "у " + world["subs"][a.at].name))
 
 
 func _on_army_clicked(aid: int) -> void:
@@ -886,6 +1006,25 @@ func _panel_economy() -> void:
 	c.add_child(UiTheme.row("Новобранцы", "%d из %d тыс." % [int(n.manpower), int(eco.mp_cap)]))
 	var partners: Array = game.sim.partners_of(me).map(func(m): return m.base)
 	c.add_child(UiTheme.row("Договоры", ", ".join(partners) if partners.size() > 0 else "нет"))
+	c.add_child(UiTheme.row("Добыча", "+" + _fmt(eco.mines)))
+	var rc := _card("Ресурсы")
+	var mines := game.sim.mines_of(me)
+	var any := false
+	for r in Sim.RESOURCES:
+		if mines.has(r):
+			_res_row(rc, r, "свой" + (" ×%d" % mines[r] if mines[r] > 1 else ""))
+			any = true
+		elif game.sim.has_res(me, r):
+			_res_row(rc, r, "по договору")
+			any = true
+	if not any:
+		rc.add_child(_note("Ресурсов пока нет. Постройте добычу в области с ресурсом или заключите торговый договор."))
+	var miss: Array = []
+	for r in ["iron", "horses", "wood", "stone"]:
+		if not game.sim.has_res(me, r):
+			miss.append(Sim.RESOURCES[r]["name"].to_lower() + " (" + Sim.RESOURCES[r]["note"] + ")")
+	if miss.size() > 0:
+		rc.add_child(_note("Не хватает: " + "; ".join(miss) + ".", Color("#f0a090")))
 	_mood_card(me)
 
 
@@ -1002,7 +1141,7 @@ func _panel_diplomacy() -> void:
 			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			h.add_child(fr)
-			var nm := UiTheme.label("%s\n%d пров. · войско %d тыс." % [n.name, game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)], 13)
+			var nm := UiTheme.label("%s\n%d обл. · войско %d тыс." % [n.name, game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)], 13)
 			nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			nm.clip_text = true
@@ -1224,8 +1363,10 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 		return
 	if pid < 0:
 		_close_side()
+		map.select_sub(-1)
 		return
 	map.select(pid)
+	map.select_sub(sub)
 	var o2: int = world["provinces"][pid].owner
 	if panel in ["diplomacy", "nation"] and o2 >= 0 and o2 != game.player:
 		_open_panel("nation", o2, true)
@@ -1296,7 +1437,7 @@ func _update_hud() -> void:
 	var eco := game.economy(me)
 	lbl_nation.text = n.name
 	lbl_date.text = game.date_text() + (" · пауза" if game.paused else "")
-	lbl_stats.text = "Монеты %s (%s%s)   Войско %d тыс.   Порядок %d   Настроение %+d   Усталость %d%%" % [_fmt(n.gold), "+" if eco.net >= 0 else "", _fmt(eco.net), game.sim.strength(me), int(n.stability), int(n.mood), int(n.weary)]
+	lbl_stats.text = "Монеты %s %s%s  ·  Народ %.1f млн  ·  Войско %d тыс.  ·  Порядок %d  ·  Настроение %+d" % [_fmt(n.gold), "+" if eco.net >= 0 else "", _fmt(eco.net), eco.pop * 100 / 1000000.0, game.sim.strength(me), int(n.stability), int(n.mood)]
 	pause_btn.text = "Пуск" if game.paused else "Пауза"
 	for s in speed_btns:
 		if s == game.speed and not game.paused:

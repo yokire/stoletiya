@@ -15,6 +15,23 @@ const BUILDS := {
 	"dev": {"name": "Расширить город", "months": 4},
 	"fort": {"name": "Стены", "months": 5, "max": 3},
 	"farm": {"name": "Фермы", "months": 3, "max": 3},
+	"mine": {"name": "Добыча ресурса", "months": 4},
+}
+## Ресурсы: стратегические (войско и стройки), ценные (монеты и довольство) и еда
+const RESOURCES := {
+	"iron": {"name": "Железная руда", "mine": "Железный рудник", "kind": "strategic", "income": 30, "cost": 80, "note": "войско сильнее на 6% за рудник (до 30%)"},
+	"horses": {"name": "Лошади", "mine": "Конные пастбища", "kind": "strategic", "income": 20, "cost": 70, "note": "без лошадей наём дороже на четверть"},
+	"wood": {"name": "Лес", "mine": "Лесопилка", "kind": "strategic", "income": 20, "cost": 50, "note": "стройки идут на месяц быстрее"},
+	"stone": {"name": "Камень", "mine": "Каменоломня", "kind": "strategic", "income": 20, "cost": 60, "note": "город и стены дешевле на четверть"},
+	"gold": {"name": "Золото", "mine": "Золотой прииск", "kind": "luxury", "income": 70, "cost": 140, "note": "большой доход"},
+	"silver": {"name": "Серебро", "mine": "Серебряный рудник", "kind": "luxury", "income": 50, "cost": 110, "note": "доход"},
+	"diamond": {"name": "Алмазы", "mine": "Алмазные копи", "kind": "luxury", "income": 130, "cost": 220, "note": "очень большой доход"},
+	"salt": {"name": "Соль", "mine": "Солеварня", "kind": "luxury", "income": 40, "cost": 70, "note": "доход, народ доволен"},
+	"spices": {"name": "Пряности", "mine": "Плантации пряностей", "kind": "luxury", "income": 80, "cost": 140, "note": "большой доход, народ доволен"},
+	"silk": {"name": "Шёлк", "mine": "Шелковичные сады", "kind": "luxury", "income": 90, "cost": 160, "note": "большой доход, народ доволен"},
+	"wine": {"name": "Вино", "mine": "Виноградники", "kind": "luxury", "income": 40, "cost": 80, "note": "доход, народ доволен"},
+	"furs": {"name": "Меха", "mine": "Охотничьи угодья", "kind": "luxury", "income": 40, "cost": 70, "note": "доход, народ доволен"},
+	"fish": {"name": "Рыба", "mine": "Рыбацкая деревня", "kind": "food", "income": 20, "cost": 40, "note": "народ растёт быстрее"},
 }
 const RULER_TITLE := {"monarchy": "Монарх", "republic": "Консул", "tribes": "Вождь", "theocracy": "Первосвященник"}
 const PERSON_A := ["Ар", "Бо", "Ве", "Да", "Ел", "За", "Ил", "Ка", "Ле", "Ми", "Но", "Ор", "Ра", "Се", "Та",
@@ -164,6 +181,40 @@ func army_by_id(aid: int) -> Dictionary:
 	return {}
 
 
+## Свои рудники по ресурсам
+func mines_of(id: int) -> Dictionary:
+	var m := {}
+	for p in w["provinces"]:
+		if p.owner == id and p.get("mine", 0) > 0 and p.get("res", "") != "":
+			m[p.res] = int(m.get(p.res, 0)) + 1
+	return m
+
+
+## Есть ли доступ к ресурсу: свой рудник или торговый договор со страной, где его добывают
+func has_res(id: int, r: String) -> bool:
+	if id < 0:
+		return false
+	if mines_of(id).has(r):
+		return true
+	for m in partners_of(id):
+		if mines_of(m.id).has(r):
+			return true
+	return false
+
+
+func army_bonus(id: int) -> float:
+	if id < 0:
+		return 1.0
+	var iron: int = mines_of(id).get("iron", 0)
+	if iron == 0 and has_res(id, "iron"):
+		iron = 1
+	return 1.0 + minf(0.3, iron * 0.06)
+
+
+func unit_cost(id: int) -> float:
+	return UNIT_COST * (1.0 if has_res(id, "horses") else 1.25)
+
+
 func strength(id: int) -> int:
 	var s := 0
 	for p in w["provinces"]:
@@ -208,11 +259,15 @@ func economy(id: int) -> Dictionary:
 	if tr == 0:
 		mult *= 0.85
 	var trade := tr * (8.0 + dev * 0.4)
-	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade) * mult
+	var mine_inc := 0.0
+	var mm := mines_of(id)
+	for r in mm:
+		mine_inc += float(RESOURCES[r]["income"]) * mm[r]
+	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc) * mult
 	var at_war_now := enemies_of(id).size() > 0
 	var upkeep := army * 2.2 * (1.3 if at_war_now else 1.0)
 	var mp_gain := dev * 1.2 * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
-	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult,
+	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0}
 
 
@@ -232,24 +287,35 @@ func recruit(id: int, pid: int, count: int) -> Dictionary:
 	var n := nation(id)
 	if p.owner != id:
 		return {"ok": false, "why": "Это не ваша провинция."}
-	var can := mini(count, int(floor(n.gold / UNIT_COST)))
+	var uc := unit_cost(id)
+	var can := mini(count, int(floor(n.gold / uc)))
 	can = mini(can, int(n.manpower))
 	if can <= 0:
-		return {"ok": false, "why": "Не хватает монет." if n.gold < UNIT_COST else "Не хватает людей: подождите новобранцев."}
-	n.gold -= can * UNIT_COST
+		return {"ok": false, "why": "Не хватает монет." if n.gold < uc else "Не хватает людей: подождите новобранцев."}
+	n.gold -= can * uc
 	n.manpower -= can
 	p.army += can
-	return {"ok": true, "count": can, "cost": can * UNIT_COST}
+	return {"ok": true, "count": can, "cost": can * uc}
 
 
 func build_cost(p: Dictionary, kind: String) -> float:
+	var stone := 0.75 if p.owner >= 0 and has_res(p.owner, "stone") else 1.0
 	match kind:
 		"dev":
-			return 50.0 + p.dev * 35.0
+			return (50.0 + p.dev * 35.0) * stone
 		"fort":
-			return 80.0 + p.fort * 60.0
+			return (80.0 + p.fort * 60.0) * stone
+		"mine":
+			return float(RESOURCES[p.res]["cost"]) if p.get("res", "") != "" else 0.0
 		_:
 			return 40.0 + p.get("farm", 0) * 30.0
+
+
+func build_months(p: Dictionary, kind: String) -> int:
+	var m: int = BUILDS[kind]["months"]
+	if p.owner >= 0 and has_res(p.owner, "wood"):
+		m = maxi(2, m - 1)
+	return m
 
 
 func can_build(id: int, p: Dictionary, kind: String) -> Dictionary:
@@ -263,6 +329,8 @@ func can_build(id: int, p: Dictionary, kind: String) -> Dictionary:
 		return {"ok": false, "why": "Стены уже самые крепкие."}
 	if kind == "farm" and p.get("farm", 0) >= 3:
 		return {"ok": false, "why": "Ферм уже три."}
+	if kind == "mine" and (p.get("res", "") == "" or p.get("mine", 0) > 0):
+		return {"ok": false, "why": "Здесь нечего добывать." if p.get("res", "") == "" else "Добыча уже идёт."}
 	if nation(id).gold < build_cost(p, kind):
 		return {"ok": false, "why": "Не хватает монет."}
 	return {"ok": true}
@@ -274,7 +342,8 @@ func start_build(id: int, pid: int, kind: String) -> Dictionary:
 	if not c.ok:
 		return c
 	nation(id).gold -= build_cost(p, kind)
-	p.build = {"t": kind, "left": BUILDS[kind]["months"], "total": BUILDS[kind]["months"]}
+	var months := build_months(p, kind)
+	p.build = {"t": kind, "left": months, "total": months}
 	return {"ok": true}
 
 
@@ -285,6 +354,8 @@ func _finish_build(p: Dictionary) -> void:
 		p.dev += 1
 	elif t == "fort":
 		p.fort += 1
+	elif t == "mine":
+		p.mine = 1
 	else:
 		p.farm = p.get("farm", 0) + 1
 	if p.owner == game.player:
@@ -342,6 +413,30 @@ func merge(ids: Array) -> Dictionary:
 	return main
 
 
+## Собрать выбранные войска в одну армию: остальные идут к самой большой и сливаются с ней
+func gather(ids: Array) -> Dictionary:
+	var list: Array = []
+	for i in ids:
+		var a := army_by_id(i)
+		if not a.is_empty():
+			list.append(a)
+	if list.size() < 2:
+		return {"ok": false, "why": "Выберите хотя бы две армии."}
+	list.sort_custom(func(x, y): return x.units > y.units)
+	var leader: Dictionary = list[0]
+	leader.path = []
+	var moving := 0
+	for b in list.slice(1):
+		if b.at == leader.at:
+			leader.units += b.units
+			w["armies"].erase(b)
+		else:
+			var r := order_move(b, leader.at)
+			if r.ok:
+				moving += 1
+	return {"ok": true, "leader": leader, "moving": moving}
+
+
 ## Можно ли войску этой страны войти в поселение
 func can_enter(owner: int, sid: int) -> bool:
 	var sb: Dictionary = w["subs"][sid]
@@ -356,7 +451,7 @@ func _sub_dist(a: int, b: int) -> float:
 
 
 func edge_hours(a: int, b: int) -> float:
-	var hours := maxf(3.0, _sub_dist(a, b) * 0.55)
+	var hours := maxf(1.0, _sub_dist(a, b) * 0.22)
 	var t: String = w["provinces"][w["subs"][b].region].terrain
 	if t == "mountains":
 		hours *= 1.5
@@ -453,6 +548,13 @@ func hour() -> void:
 					a.path = []
 				else:
 					a.edge = edge_hours(a.at, a.path[0])
+			# Дошли: свои войска в одном месте сливаются в одну армию
+			if w["armies"].has(a) and a.path.is_empty():
+				for b in w["armies"].duplicate():
+					if b != a and b.owner == a.owner and b.at == a.at and b.path.is_empty():
+						a.units += b.units
+						w["armies"].erase(b)
+						event.emit("merged", {"into": a.id, "from": b.id})
 
 
 func _arrive(a: Dictionary, sid: int) -> void:
@@ -481,8 +583,8 @@ func _arrive(a: Dictionary, sid: int) -> void:
 
 func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
 	var td: float = TERRAIN_DEF[p.terrain]
-	var att := float(a.units)
-	var def := float(f.units) * (1.0 + td * 0.5)
+	var att := float(a.units) * army_bonus(a.owner)
+	var def := float(f.units) * (1.0 + td * 0.5) * army_bonus(f.owner)
 	var won := att > def
 	if won:
 		a.units = maxi(1, a.units - int(round(a.units * (def / att) * 0.5)))
@@ -501,8 +603,8 @@ func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
 
 func _assault(a: Dictionary, p: Dictionary) -> void:
 	var o: int = p.owner
-	var def = float(p.army) * (1.0 + p.fort * 0.3 + TERRAIN_DEF[p.terrain]) + (1.0 if o < 0 else 0.0)
-	var att := float(a.units)
+	var def: float = float(p.army) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) + (1.0 if o < 0 else 0.0)
+	var att := float(a.units) * army_bonus(a.owner)
 	var name_def = nation(o).name if o >= 0 else "вольные племена"
 	if att > def:
 		a.units = maxi(1, a.units - int(round(a.units * (def / maxf(att, 1.0)) * 0.5)))
@@ -779,7 +881,8 @@ func month() -> void:
 				_finish_build(p)
 		var cap: int = p.dev * 2600 + p.cells * 6 + p.get("farm", 0) * 1500
 		if p.pop < cap:
-			p.pop = mini(cap, int(p.pop * 1.002 + 5))
+			var fish: bool = p.owner >= 0 and has_res(p.owner, "fish")
+			p.pop = mini(cap, int(p.pop * (1.004 if fish else 1.002) + 5))
 		# Вольные племена понемногу собирают воинов
 		if p.owner < 0 and p.army < 1 + p.dev and randf() < 0.08:
 			p.army += 1
@@ -894,6 +997,13 @@ func mood_target(id: int) -> Dictionary:
 		var v = -round(float(n.weary) * 0.4)
 		parts.append(["Усталость от войны", v])
 		t += v
+	var lux := 0
+	for r in RESOURCES:
+		if RESOURCES[r]["kind"] == "luxury" and has_res(id, r):
+			lux += 1
+	if lux > 0:
+		parts.append(["Ценные товары (%d)" % lux, mini(25, lux * 5)])
+		t += mini(25, lux * 5)
 	var tr := partners_of(id).size()
 	if tr > 0:
 		parts.append(["Торговля", mini(15, tr * 5)])
@@ -1026,7 +1136,9 @@ func _ai_economy(id: int) -> void:
 		var own := provinces_of(id).filter(func(q): return not q.get("build"))
 		if own.size() > 0:
 			var p2: Dictionary = own.pick_random()
-			var kind: String = ["dev", "dev", "farm", "fort"].pick_random()
+			var kind: String = ["dev", "dev", "farm", "fort", "mine", "mine"].pick_random()
+			if kind == "mine" and (p2.get("res", "") == "" or p2.get("mine", 0) > 0):
+				kind = "dev"
 			start_build(id, p2.id, kind)
 
 
@@ -1138,7 +1250,7 @@ func to_save() -> Dictionary:
 		nations.append(c)
 	var provs: Array = []
 	for p in w["provinces"]:
-		provs.append([p.owner, p.army, p.dev, p.fort, p.get("farm", 0), p.pop, p.get("build")])
+		provs.append([p.owner, p.army, p.dev, p.fort, p.get("farm", 0), p.pop, p.get("build"), p.get("mine", 0)])
 	var occ: Array = []
 	for sb in w["subs"]:
 		if sb.occ >= 0:
@@ -1169,6 +1281,7 @@ func apply_save(s: Dictionary) -> void:
 		p.farm = int(d[4])
 		p.pop = int(d[5])
 		p.build = d[6]
+		p.mine = int(d[7]) if d.size() > 7 else 0
 	for sb in w["subs"]:
 		sb.occ = -1
 	for o in s.occ:
