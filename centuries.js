@@ -372,7 +372,7 @@
        ===================================================== */
 
     const SETTINGS_KEY = "centuriesSettings";
-    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45 };
+    const settings = { sound: true, volume: 0.5, quality: "high", contours: false, music: true, musicVolume: 0.45, peaceVolume: 0.8, warVolume: 1 };
     try {
         Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     } catch (e) {}
@@ -479,7 +479,23 @@
         [48, 74, 1], [49, 72, 1], [50, 70, 1], [51, 67, 1], [52, 70, 2], [54, 74, 2],
         [56, 73, 2], [58, 76, 2], [60, 73, 2], [62, 69, 2]
     ];
-    const music = { on: false, gain: null, reverb: null, timer: null, next: 0, beat: 0, loops: 0 };
+    const music = { on: false, gain: null, reverb: null, timer: null, next: 0, beat: 0, loops: 0, theme: "peace", out: null, peace: null, war: null };
+
+    // Мирная тема: пианино и скрипка. Фа мажор, 70 ударов в минуту.
+    // Аккорды по 2 такта: F — Dm — B♭ — C — F — Am — B♭ — C
+    const PEACE_BPM = 70;
+    const PEACE_CHORDS = [
+        [41, [65, 69, 72]], [38, [62, 65, 69]], [34, [62, 65, 70]], [36, [64, 67, 72]],
+        [41, [65, 69, 72]], [33, [64, 69, 72]], [34, [62, 65, 70]], [36, [64, 67, 72]]
+    ];
+    const PEACE_MELODY = [
+        [16, 74, 2], [18, 72, 1], [19, 70, 1], [20, 74, 3], [23, 77, 1],
+        [24, 76, 2], [26, 74, 1], [27, 72, 1], [28, 67, 3], [31, 72, 1],
+        [32, 77, 2], [34, 76, 1], [35, 74, 1], [36, 72, 3], [39, 69, 1],
+        [40, 72, 2], [42, 76, 2], [44, 69, 3], [47, 72, 1],
+        [48, 74, 2], [50, 72, 1], [51, 70, 1], [52, 74, 2], [54, 77, 2],
+        [56, 76, 3], [59, 74, 1], [60, 72, 4]
+    ];
 
     function midiHz(m) {
         return 440 * Math.pow(2, (m - 69) / 12);
@@ -506,6 +522,13 @@
             music.reverb.connect(wet);
             wet.connect(music.gain);
             music.gain.connect(audio.destination);
+            music.peace = audio.createGain();
+            music.war = audio.createGain();
+            music.peace.gain.value = settings.peaceVolume;
+            music.war.gain.value = 0.0001;
+            music.peace.connect(music.gain);
+            music.war.connect(music.gain);
+            music.out = music.peace;
         }
         return audio;
     }
@@ -545,7 +568,7 @@
             o.stop(t + dur + rel + 0.1);
         });
         f.connect(g);
-        g.connect(music.gain);
+        g.connect(music.out);
         g.connect(music.reverb);
         if (opt.sweep) {
             f.frequency.setValueAtTime(opt.cutoff * 0.5, t);
@@ -563,7 +586,7 @@
         g.gain.setValueAtTime(vol, t);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
         o.connect(g);
-        g.connect(music.gain);
+        g.connect(music.out);
         g.connect(music.reverb);
         o.start(t);
         o.stop(t + 0.75);
@@ -582,7 +605,7 @@
         ng.gain.value = vol * 0.5;
         n.connect(nf);
         nf.connect(ng);
-        ng.connect(music.gain);
+        ng.connect(music.out);
         n.start(t);
     }
 
@@ -603,9 +626,104 @@
         g.gain.value = vol;
         n.connect(f);
         f.connect(g);
-        g.connect(music.gain);
+        g.connect(music.out);
         g.connect(music.reverb);
         n.start(t);
+    }
+
+    // Пианино: удар молоточка и долгое затухание
+    function piano(t, freq, vol) {
+        const g = audio.createGain();
+        const f = audio.createBiquadFilter();
+        f.type = "lowpass";
+        f.frequency.setValueAtTime(Math.min(6000, freq * 6), t);
+        f.frequency.exponentialRampToValueAtTime(Math.max(300, freq * 1.5), t + 1.6);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(vol, t + 0.006);
+        g.gain.exponentialRampToValueAtTime(vol * 0.35, t + 0.4);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 2.4);
+        [[1, "triangle", 1], [2, "sine", 0.35], [3, "sine", 0.12]].forEach(function (h) {
+            const o = audio.createOscillator();
+            const og = audio.createGain();
+            o.type = h[1];
+            o.frequency.value = freq * h[0];
+            og.gain.value = h[2];
+            o.connect(og);
+            og.connect(f);
+            o.start(t);
+            o.stop(t + 2.5);
+        });
+        f.connect(g);
+        g.connect(music.out);
+        g.connect(music.reverb);
+    }
+
+    // Скрипка: смычок — плавная атака, яркий тембр и вибрато, которое приходит не сразу
+    function violin(t, freq, dur, vol, staccato) {
+        const g = audio.createGain();
+        const f = audio.createBiquadFilter();
+        f.type = "lowpass";
+        f.frequency.value = 3200;
+        f.Q.value = 1.1;
+        const body = audio.createBiquadFilter();
+        body.type = "peaking";
+        body.frequency.value = 2800;
+        body.gain.value = 5;
+        const att = staccato ? 0.02 : 0.22;
+        const rel = staccato ? 0.08 : 0.5;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(vol, t + att);
+        g.gain.setValueAtTime(vol * (staccato ? 0.6 : 0.85), t + Math.max(att, dur * 0.6));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur + rel);
+        [-4, 5].forEach(function (dt) {
+            const o = audio.createOscillator();
+            o.type = "sawtooth";
+            o.frequency.value = freq;
+            o.detune.value = dt;
+            if (!staccato) {
+                const lfo = audio.createOscillator();
+                const lg = audio.createGain();
+                lfo.frequency.value = 5.6;
+                lg.gain.setValueAtTime(0, t);
+                lg.gain.linearRampToValueAtTime(16, t + Math.min(0.6, dur));
+                lfo.connect(lg);
+                lg.connect(o.detune);
+                lfo.start(t);
+                lfo.stop(t + dur + rel + 0.1);
+            }
+            o.connect(f);
+            o.start(t);
+            o.stop(t + dur + rel + 0.1);
+        });
+        f.connect(body);
+        body.connect(g);
+        g.connect(music.out);
+        g.connect(music.reverb);
+    }
+
+    function schedulePeace(b, t) {
+        const spb = 60 / PEACE_BPM;
+        const bar = Math.floor(b / 4);
+        const chord = PEACE_CHORDS[Math.floor(bar / 2) % PEACE_CHORDS.length];
+        const tones = chord[1];
+        // Пианино: перебор восьмыми — бас, квинта, терция
+        const pattern = [chord[0] + 12, tones[2] - 12, tones[1], tones[2] - 12];
+        for (let k = 0; k < 2; k++) {
+            const m = pattern[(b % 2) * 2 + k];
+            piano(t + k * spb / 2, midiHz(m), k === 0 && b % 4 === 0 ? 0.26 : 0.17);
+        }
+        // Тихие струнные под скрипкой
+        if (b % 8 === 0) {
+            tones.forEach(function (m) {
+                voice(t, midiHz(m - 12), spb * 8, { wave: "sawtooth", detune: [-7, 7], cutoff: 700, vol: 0.018, attack: 1.4, release: 1.6 });
+            });
+        }
+        // Скрипка ведёт мелодию
+        PEACE_MELODY.forEach(function (n) {
+            if (n[0] >= b && n[0] < b + 1) {
+                violin(t + (n[0] - b) * spb, midiHz(n[1]), n[2] * spb * 0.95, 0.12, false);
+            }
+        });
     }
 
     function musicAtWar() {
@@ -613,9 +731,9 @@
     }
 
     // Один удар: ставим в очередь всё, что звучит на этой доле
-    function scheduleBeat(b, t) {
+    function scheduleWar(b, t) {
         const spb = 60 / MUSIC_BPM;
-        const war = musicAtWar();
+        const war = true;
         const bar = Math.floor(b / 4);
         const inBar = b % 4;
         const chord = CHORDS[Math.floor(bar / 2) % CHORDS.length];
@@ -666,6 +784,17 @@
         if (b === 0 || (b === 32 && war)) {
             cymbal(t, 2.2, 0.06);
         }
+        // Скрипки: быстрое тревожное остинато восьмыми, пианино бьёт низкие октавы
+        if (b >= 8) {
+            const ost = [chord[1][0], chord[1][2], chord[1][1], chord[1][2]];
+            for (let k = 0; k < 2; k++) {
+                violin(t + k * spb / 2, midiHz(ost[(b % 2) * 2 + k]), spb * 0.3, 0.04, true);
+            }
+        }
+        if (inBar === 0) {
+            piano(t, midiHz(chord[0]), 0.2);
+            piano(t, midiHz(chord[0] + 12), 0.14);
+        }
         // Медь: мелодия
         MELODY.forEach(function (n) {
             if (n[0] >= b && n[0] < b + 1) {
@@ -676,14 +805,42 @@
         });
     }
 
+    // Тема меняется на начале такта: началась война — плавный переход к военной музыке
+    function switchTheme(next, at) {
+        music.theme = next;
+        music.beat = 0;
+        music.loops = 0;
+        const fadeIn = next === "war" ? music.war : music.peace;
+        const fadeOut = next === "war" ? music.peace : music.war;
+        const v = next === "war" ? settings.warVolume : settings.peaceVolume;
+        fadeOut.gain.cancelScheduledValues(at);
+        fadeOut.gain.setTargetAtTime(0.0001, at, 0.8);
+        fadeIn.gain.cancelScheduledValues(at);
+        fadeIn.gain.setTargetAtTime(Math.max(0.0001, v), at, 0.6);
+        if (next === "war") {
+            music.out = music.war;
+            cymbal(at, 2.5, 0.08);
+            music.out = music.peace;
+        }
+    }
+
     function musicTick() {
         if (!music.on || !audio) {
             return;
         }
-        const spb = 60 / MUSIC_BPM;
         while (music.next < audio.currentTime + 0.6) {
-            scheduleBeat(music.beat, music.next);
-            music.next += spb;
+            const want = musicAtWar() ? "war" : "peace";
+            if (want !== music.theme && music.beat % 4 === 0) {
+                switchTheme(want, music.next);
+            }
+            const war = music.theme === "war";
+            music.out = war ? music.war : music.peace;
+            if (war) {
+                scheduleWar(music.beat, music.next);
+            } else {
+                schedulePeace(music.beat, music.next);
+            }
+            music.next += 60 / (war ? MUSIC_BPM : PEACE_BPM);
             music.beat++;
             if (music.beat >= MUSIC_BEATS) {
                 music.beat = 0;
@@ -707,6 +864,9 @@
             music.gain.gain.linearRampToValueAtTime(settings.musicVolume, audio.currentTime + 2);
             music.next = audio.currentTime + 0.1;
             music.beat = 0;
+            music.theme = musicAtWar() ? "war" : "peace";
+            music.peace.gain.setValueAtTime(music.theme === "peace" ? settings.peaceVolume : 0.0001, audio.currentTime);
+            music.war.gain.setValueAtTime(music.theme === "war" ? settings.warVolume : 0.0001, audio.currentTime);
             music.timer = setInterval(musicTick, 120);
         } catch (e) {
             music.on = false;
@@ -724,6 +884,17 @@
             music.gain.gain.setValueAtTime(music.gain.gain.value, audio.currentTime);
             music.gain.gain.linearRampToValueAtTime(0.0001, audio.currentTime + 1);
         } catch (e) {}
+    }
+
+    function setThemeVolume(theme, v) {
+        if (theme === "war") {
+            settings.warVolume = v;
+        } else {
+            settings.peaceVolume = v;
+        }
+        if (music.on && audio && music.theme === theme) {
+            (theme === "war" ? music.war : music.peace).gain.setTargetAtTime(Math.max(0.0001, v), audio.currentTime, 0.1);
+        }
     }
 
     function setMusicVolume(v) {
@@ -5790,9 +5961,14 @@
         });
         html += "</div>";
         html += '<div class="g-group">Музыка</div>';
-        html += '<label class="g-check"><input type="checkbox" id="stMusic"' + (settings.music ? " checked" : "") + "> Эпическая музыка</label>";
-        html += '<label class="g-range-label" for="stMVol">Громкость музыки: <b id="stMVolTxt">' + Math.round(settings.musicVolume * 100) + "%</b></label>" +
+        html += '<label class="g-check"><input type="checkbox" id="stMusic"' + (settings.music ? " checked" : "") + "> Музыка</label>";
+        html += '<label class="g-range-label" for="stMVol">Вся музыка: <b id="stMVolTxt">' + Math.round(settings.musicVolume * 100) + "%</b></label>" +
             '<input class="g-range" type="range" id="stMVol" min="0" max="100" value="' + Math.round(settings.musicVolume * 100) + '">';
+        html += '<label class="g-range-label" for="stPVol">Мирная тема (скрипка и пианино): <b id="stPVolTxt">' + Math.round(settings.peaceVolume * 100) + "%</b></label>" +
+            '<input class="g-range" type="range" id="stPVol" min="0" max="100" value="' + Math.round(settings.peaceVolume * 100) + '">';
+        html += '<label class="g-range-label" for="stWVol">Военная тема (барабаны, медь, скрипки): <b id="stWVolTxt">' + Math.round(settings.warVolume * 100) + "%</b></label>" +
+            '<input class="g-range" type="range" id="stWVol" min="0" max="100" value="' + Math.round(settings.warVolume * 100) + '">';
+        html += '<p class="g-note">В мирное время играют скрипка и пианино. Когда начинается война, музыка плавно переходит в эпическую военную тему.</p>';
         html += '<div class="g-group">Карта</div>';
         html += '<label class="g-check"><input type="checkbox" id="stContours"' + (settings.contours ? " checked" : "") + "> Линии высот (как на контурной карте)</label>";
         html += '<p class="g-note">Без линий области чище и лучше видны.</p>';
@@ -5829,6 +6005,16 @@
             } else {
                 stopMusic();
             }
+        });
+        $("stPVol").addEventListener("input", function (e) {
+            setThemeVolume("peace", Number(e.target.value) / 100);
+            $("stPVolTxt").textContent = e.target.value + "%";
+            saveSettings();
+        });
+        $("stWVol").addEventListener("input", function (e) {
+            setThemeVolume("war", Number(e.target.value) / 100);
+            $("stWVolTxt").textContent = e.target.value + "%";
+            saveSettings();
         });
         $("stMVol").addEventListener("input", function (e) {
             setMusicVolume(Number(e.target.value) / 100);
