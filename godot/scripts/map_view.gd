@@ -79,7 +79,6 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 		_font.multichannel_signed_distance_field = true
 	_build_texture()
 	_build_fog()
-	_build_sub_borders()
 	_build_borders()
 	_build_labels()
 	_build_paper()
@@ -94,6 +93,10 @@ func map_size() -> Vector2:
 # ---------- Окраска ----------
 
 func _build_texture() -> void:
+	# Местность не зависит от хозяев земли: строим её один раз, а цвета стран — палитрой
+	if _tex:
+		_build_palette()
+		return
 	var W: int = world["W"]
 	var H: int = world["H"]
 	var N := W * H
@@ -152,16 +155,77 @@ func _build_texture() -> void:
 			c = WorldGen.TERRAIN[pr.terrain]["color"]
 			c = c.darkened(tint.get_noise_2d(i % W, i / W) * 0.08)
 		_base[i] = c
-		if p >= 0:
-			c = _cell_color(i, p)
 		data[i * 3] = int(clampf(c.r, 0, 1) * 255)
 		data[i * 3 + 1] = int(clampf(c.g, 0, 1) * 255)
 		data[i * 3 + 2] = int(clampf(c.b, 0, 1) * 255)
 	_img = Image.create_from_data(W, H, false, Image.FORMAT_RGB8, data)
 	_tex = ImageTexture.create_from_image(_img)
+	# Номера областей и провинций каждой клетки — для шейдера
+	var so: PackedInt32Array = world["sub_of"]
+	var idd := PackedByteArray()
+	idd.resize(N * 4)
+	for i in N:
+		var r := po[i] + 1
+		var sb := so[i] + 1
+		idd[i * 4] = r & 255
+		idd[i * 4 + 1] = r >> 8
+		idd[i * 4 + 2] = sb & 255
+		idd[i * 4 + 3] = sb >> 8
+	_ids_tex = ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, idd))
+	var sm := ShaderMaterial.new()
+	sm.shader = load("res://scripts/map.gdshader")
+	sm.set_shader_parameter("ids", _ids_tex)
+	sm.set_shader_parameter("cells", Vector2(W, H))
+	material = sm
+	_build_palette()
 
 
 var _base := PackedColorArray()
+var _ids_tex: ImageTexture
+var _pal_img: Image
+var _pal_tex: ImageTexture
+var _roles := PackedByteArray()
+
+
+## Палитра для шейдера: строка 0 — цвет хозяина, 1 — код хозяина, туман и роль подсветки, 2 — занятые провинции
+func _build_palette() -> void:
+	var n := maxi(world["provinces"].size(), world["subs"].size())
+	_pal_img = Image.create(n, 3, false, Image.FORMAT_RGBA8)
+	_pal_img.fill(Color(0, 0, 0, 0))
+	for p in world["provinces"]:
+		_write_region(p.id)
+	if _pal_tex:
+		_pal_tex.update(_pal_img)
+	else:
+		_pal_tex = ImageTexture.create_from_image(_pal_img)
+	(material as ShaderMaterial).set_shader_parameter("pal", _pal_tex)
+
+
+func _write_region(pid: int) -> void:
+	var o := _owner_of(pid)
+	var relief_map := world.has("biome")
+	var tint := Color(0, 0, 0, 0)
+	if o >= 0:
+		tint = world["nations"][o]["color"]
+		tint.a = 0.46 if relief_map else 0.62
+	elif o == -1:
+		tint = FREE_TINT
+		tint.a = 0.18 if relief_map else 0.35
+	_pal_img.set_pixel(pid, 0, tint)
+	var fog := 0.0
+	if not _vis(pid):
+		fog = 0.58 if _explored(pid) else 0.72
+	var role: int = _roles[pid] if _roles.size() > pid else 0
+	_pal_img.set_pixel(pid, 1, Color((o + 3) / 255.0, fog, role / 4.0, 1.0))
+	var vis := _vis(pid)
+	for sid in world["provinces"][pid].subs:
+		var occ: int = world["subs"][sid].occ
+		if occ >= 0 and vis:
+			var c: Color = world["nations"][occ]["color"]
+			c.a = 1.0
+			_pal_img.set_pixel(sid, 2, c)
+		else:
+			_pal_img.set_pixel(sid, 2, Color(0, 0, 0, 0))
 
 
 func _cell_color(i: int, p: int) -> Color:
@@ -208,42 +272,26 @@ func _fog_color(pid: int) -> Color:
 
 
 func _build_fog() -> void:
-	var W: int = world["W"]
-	var H: int = world["H"]
-	_fog_img = Image.create(W, H, false, Image.FORMAT_RGBA8)
-	_fog_img.fill(Color(0, 0, 0, 0))
-	for p in world["provinces"]:
-		var c := _fog_color(p.id)
-		for i in world["cells_of"][p.id]:
-			_fog_img.set_pixel(i % W, i / W, c)
-	_fog_tex = ImageTexture.create_from_image(_fog_img)
+	if _pal_img:
+		_build_palette()
 
 
-## Изменилась видимость областей: перекрасить их и туман
+## Изменилась видимость областей: обновить их в палитре
 func update_fog(regions: Array) -> void:
-	var W: int = world["W"]
 	for pid in regions:
-		var c := _fog_color(pid)
-		for i in world["cells_of"][pid]:
-			_fog_img.set_pixel(i % W, i / W, c)
-			_img.set_pixel(i % W, i / W, _cell_color(i, pid))
-	_fog_tex.update(_fog_img)
-	_tex.update(_img)
+		_write_region(pid)
+	_pal_tex.update(_pal_img)
 	_borders_dirty = true
 	_redraw()
 
 
-## Перекрасить провинцию после захвата или занятия деревень
+## Перекрасить область после захвата или занятия деревень
 func update_province(pid: int, owner_changed := false) -> void:
-	for i in world["cells_of"][pid]:
-		_img.set_pixel(i % int(world["W"]), i / int(world["W"]), _cell_color(i, pid))
-	_tex.update(_img)
+	_write_region(pid)
+	_pal_tex.update(_pal_img)
 	if owner_changed:
 		_borders_dirty = true
 		_light_dirty = true
-	if selected == pid:
-		_sel_b = _province_outline(pid)
-		_sel_l = _smooth_chains(_sel_b)
 	_redraw()
 
 
@@ -401,6 +449,8 @@ func _pair_seg(segs: Dictionary, a: int, b: int, v1: Vector2, v2: Vector2) -> vo
 
 
 func _build_borders() -> void:
+	# Границы теперь рисует шейдер карты; линии больше не нужны
+	return
 	if _pairs.is_empty():
 		_build_pairs()
 	_coast_l = []
@@ -563,8 +613,8 @@ func _province_outline(pid: int) -> PackedVector2Array:
 
 func select(pid: int) -> void:
 	selected = pid
-	_sel_b = _province_outline(pid)
-	_sel_l = _smooth_chains(_sel_b)
+	if material:
+		(material as ShaderMaterial).set_shader_parameter("sel_region", pid)
 	_redraw()
 
 
@@ -608,11 +658,8 @@ func _redraw_dyn() -> void:
 func _draw() -> void:
 	if not _tex:
 		return
+	(material as ShaderMaterial).set_shader_parameter("zoom", _zoom())
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, map_size()), false)
-	if _fog_tex:
-		draw_texture_rect(_fog_tex, Rect2(Vector2.ZERO, map_size()), false)
-	if _light_tex and light_mode != "":
-		draw_texture_rect(_light_tex, Rect2(Vector2.ZERO, map_size()), false)
 
 
 func _zoom() -> float:
@@ -661,37 +708,7 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		ci.draw_dashed_line(Vector2(ms.x * c / cols, 0), Vector2(ms.x * c / cols, ms.y), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
 	for r in range(1, rows):
 		ci.draw_dashed_line(Vector2(0, ms.y * r / rows), Vector2(ms.x, ms.y * r / rows), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
-	# Границы: провинции тонко, берега темнее, страны со светлой каймой
-	# Провинции внутри области: тонкая линия всегда
-	var pa := clampf((z - 0.6) / 1.2, 0.25, 0.6)
-	for li in _sub_l.size():
-		if not view.intersects(_sub_r[li]):
-			continue
-		var l: PackedVector2Array = _sub_l[li]
-		ci.draw_polyline(l, Color(0.2, 0.15, 0.1, pa), -1.0, false)
-	# Области: светлая кайма и тёмная линия
-	for li in _prov_l.size():
-		if not view.intersects(_prov_r[li]):
-			continue
-		var l: PackedVector2Array = _prov_l[li]
-		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.3), 2.6 * k, false)
-		ci.draw_polyline(l, Color(0.16, 0.11, 0.07, 0.75), 1.25 * k, true)
-	for li in _coast_l.size():
-		if not view.intersects(_coast_r[li]):
-			continue
-		var l: PackedVector2Array = _coast_l[li]
-		ci.draw_polyline(l, Color(0.24, 0.17, 0.1, 0.85), 1.4 * k, true)
-	for li in _nation_l.size():
-		if not view.intersects(_nation_r[li]):
-			continue
-		var l: PackedVector2Array = _nation_l[li]
-		ci.draw_polyline(l, Color(1, 0.97, 0.89, 0.5), 3.8 * k, true)
-		ci.draw_polyline(l, Color(0.16, 0.12, 0.1, 0.95), 1.8 * k, true)
-	for l in _sub_sel_l:
-		ci.draw_polyline(l, Color(1, 1, 1, 0.9), 1.8 * k, true)
-	for l in _sel_l:
-		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
-		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
+	# Границы и выделение рисует шейдер карты (map.gdshader)
 	_draw_peaks(ci, view, z)
 	if light_mode != "":
 		_draw_light(ci, view, z, k)
@@ -740,7 +757,7 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			var spied: bool = sb.kind == "city" and game.sim.spied_city(sb.region)
 			if not _explored(sb.region) and not spied:
 				continue
-			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 2.2, 1.2, 2.2))
+			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 1.3, 3.2))
 			if spied and not _vis(sb.region):
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
@@ -822,7 +839,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 		var picked: bool = sel_armies.has(a.id)
 		var fsc := clampf(z / 2.2, 1.0, 1.7)
 		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
-		_draw_pawn(ci, n.color, picked, _troop_kind(a))
+		_draw_pawn(ci, n.color, picked, _troop_kind(a), a.owner)
 		ci.draw_set_transform(pos, 0, Vector2(k, k))
 		var txt := "%dк" % a.units
 		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
@@ -1046,27 +1063,8 @@ func _label(ci: CanvasItem, pos: Vector2, text: String, fs: int, k: float, col: 
 ## Выделить одну провинцию внутри области
 func select_sub(sid: int) -> void:
 	sel_sub = sid
-	_sub_sel_l = []
-	if sid >= 0:
-		var W: int = world["W"]
-		var H: int = world["H"]
-		var so: PackedInt32Array = world["sub_of"]
-		var sb: Dictionary = world["subs"][sid]
-		var segs := PackedVector2Array()
-		var r := 40
-		for y in range(maxi(0, sb.y - r), mini(H, sb.y + r)):
-			for x in range(maxi(0, sb.x - r), mini(W, sb.x + r)):
-				if so[y * W + x] != sid:
-					continue
-				if x == 0 or so[y * W + x - 1] != sid:
-					segs.append_array([Vector2(x, y) * CELL, Vector2(x, y + 1) * CELL])
-				if x == W - 1 or so[y * W + x + 1] != sid:
-					segs.append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
-				if y == 0 or so[(y - 1) * W + x] != sid:
-					segs.append_array([Vector2(x, y) * CELL, Vector2(x + 1, y) * CELL])
-				if y == H - 1 or so[(y + 1) * W + x] != sid:
-					segs.append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
-		_sub_sel_l = _smooth_chains(segs)
+	if material:
+		(material as ShaderMaterial).set_shader_parameter("sel_sub", sid)
 	_redraw()
 
 
@@ -1117,7 +1115,106 @@ func _ell(c: Vector2, rx: float, ry: float, n := 20) -> PackedVector2Array:
 	return pts
 
 
-func _draw_pawn(ci: CanvasItem, col: Color, picked: bool, kind := "sword") -> void:
+func _draw_pawn(ci: CanvasItem, col: Color, picked: bool, kind := "sword", owner := -1) -> void:
+	_draw_pawn_body(ci, col, picked, kind)
+	if owner < 0:
+		return
+	var n: Dictionary = world["nations"][owner]
+	var cult: String = n.get("culture", _default_culture(n))
+	if kind != "horse":
+		_troop_headgear(ci, cult, col)
+		_troop_shield(ci, owner, col)
+	else:
+		_rider(ci, cult, col, owner)
+	# Знамя страны за фигуркой: у каждой страны своё
+	ci.draw_line(Vector2(-8.5, 1), Vector2(-8.5, -31), Color("#4a3320"), 1.1)
+	ci.draw_circle(Vector2(-8.5, -31.5), 1.0, Color("#e5b83a"))
+	Flags.draw(ci, world, owner, Rect2(Vector2(-8.0, -30.5), Vector2(10.5, 7)))
+
+
+func _default_culture(n: Dictionary) -> String:
+	match n.gov:
+		"tribes":
+			return "steppe"
+		"theocracy":
+			return "priest"
+		"republic":
+			return "republic"
+	return "west"
+
+
+## Шлем или убор на голове пешки: по народу страны
+func _troop_headgear(ci: CanvasItem, cult: String, col: Color) -> void:
+	var steel := Color("#c9ced6")
+	var dark := Color(0.1, 0.08, 0.05, 0.9)
+	var h := Vector2(0, -16.4)
+	match cult:
+		"west", "republic":
+			# Закрытый шлем рыцаря с прорезью
+			var hp := PackedVector2Array([h + Vector2(-3.9, 2.2), h + Vector2(-3.9, -2.4), h + Vector2(-2.6, -4.2), h + Vector2(2.6, -4.2), h + Vector2(3.9, -2.4), h + Vector2(3.9, 2.2)])
+			ci.draw_polygon(hp, PackedColorArray([steel.lightened(0.3), steel.lightened(0.3), steel, steel, steel.darkened(0.35), steel.darkened(0.35)]))
+			ci.draw_polyline(hp + PackedVector2Array([hp[0]]), dark, 0.7, true)
+			ci.draw_line(h + Vector2(-2.8, -0.6), h + Vector2(2.8, -0.6), dark, 0.9)
+			ci.draw_line(h + Vector2(0, -4.2), h + Vector2(0, -6.5), col, 1.6)
+		"tsar":
+			# Остроконечный шлем
+			var hp2 := PackedVector2Array([h + Vector2(-4.0, 0.5), h + Vector2(0, -7.5), h + Vector2(4.0, 0.5)])
+			ci.draw_polygon(hp2, PackedColorArray([steel.lightened(0.3), steel, steel.darkened(0.35)]))
+			ci.draw_polyline(hp2 + PackedVector2Array([hp2[0]]), dark, 0.7, true)
+			ci.draw_line(h + Vector2(-4.2, 0.6), h + Vector2(4.2, 0.6), Color("#e5b83a"), 1.0)
+		"north", "highland":
+			# Круглый шлем с наносником
+			ci.draw_colored_polygon(_ell(h + Vector2(0, -0.6), 4.2, 3.6, 16).slice(8, 16) + PackedVector2Array([h + Vector2(4.2, -0.6)]), steel)
+			ci.draw_arc(h + Vector2(0, -0.6), 4.2, PI, TAU, 12, dark, 0.7, true)
+			ci.draw_line(h + Vector2(0, -0.6), h + Vector2(0, 2.4), steel.darkened(0.2), 1.1)
+			if cult == "highland":
+				ci.draw_line(h + Vector2(-4.4, 0), h + Vector2(4.4, 0), Color("#2f6b3a"), 1.2)
+		"steppe":
+			# Меховая шапка
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-4.2, 0), h + Vector2(-1.5, -6.5), h + Vector2(1.5, -6.5), h + Vector2(4.2, 0)]), col.darkened(0.25))
+			ci.draw_rect(Rect2(h + Vector2(-4.6, -1.0), Vector2(9.2, 2.4)), Color("#8a6a42"))
+		"sultan":
+			# Чалма
+			ci.draw_colored_polygon(_ell(h + Vector2(0, -2.2), 4.6, 3.2, 16), Color("#f2ece0"))
+			ci.draw_arc(h + Vector2(0, -2.2), 4.6, 0, TAU, 16, dark, 0.6, true)
+			ci.draw_circle(h + Vector2(0, -2.6), 0.9, Color("#c0263a"))
+		"priest", "priest_south":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-3.6, 0), h + Vector2(-2.2, -7), h + Vector2(2.2, -7), h + Vector2(3.6, 0)]), Color("#f4eedc"))
+			ci.draw_line(h + Vector2(-3.6, -0.4), h + Vector2(3.6, -0.4), Color("#e5b83a"), 1.0)
+		"ashur":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-3.8, 0), h + Vector2(-3.0, -7), h + Vector2(3.0, -7), h + Vector2(3.8, 0)]), Color("#d9a520"))
+			for t in 3:
+				ci.draw_line(h + Vector2(-3.3, -1.8 - t * 1.8), h + Vector2(3.3, -1.8 - t * 1.8), Color("#7a5a14"), 0.6)
+		"jungle":
+			for t in 3:
+				var a := -PI / 2 + (t - 1) * 0.45
+				ci.draw_line(h + Vector2(0, -3), h + Vector2(cos(a), sin(a)) * 8.5 + Vector2(0, -3), [Color("#c0263a"), Color("#e5b83a"), Color("#2f8f4a")][t], 1.6)
+
+
+## Щит на пешке: цвета флага страны
+func _troop_shield(ci: CanvasItem, owner: int, col: Color) -> void:
+	var sh: Array = Flags.shapes(world, owner)
+	var c2: Color = sh[1].c if sh.size() > 1 else col.lightened(0.5)
+	var pts := PackedVector2Array([Vector2(-7.2, -11.5), Vector2(-2.6, -11.5), Vector2(-2.6, -7.5), Vector2(-4.9, -4.2), Vector2(-7.2, -7.5)])
+	ci.draw_colored_polygon(pts, col.lightened(0.1))
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(-4.9, -11.5), Vector2(-2.6, -11.5), Vector2(-2.6, -7.5), Vector2(-4.9, -4.2)]), c2)
+	ci.draw_polyline(pts + PackedVector2Array([pts[0]]), Color(0.1, 0.08, 0.05, 0.95), 0.8, true)
+
+
+## Конница: попона в цветах флага, султан на голове коня и копьё
+func _rider(ci: CanvasItem, cult: String, col: Color, owner: int) -> void:
+	var sh: Array = Flags.shapes(world, owner)
+	var c2: Color = sh[1].c if sh.size() > 1 else col.lightened(0.5)
+	var cloth := PackedVector2Array([Vector2(-4.6, -9.5), Vector2(1.9, -10.2), Vector2(3.0, -6.3), Vector2(-4.4, -5.6)])
+	ci.draw_colored_polygon(cloth, c2)
+	ci.draw_polyline(cloth + PackedVector2Array([cloth[0]]), Color(0.1, 0.08, 0.05, 0.9), 0.6, true)
+	var plume := Color("#c0263a") if cult in ["west", "tsar", "republic"] else (Color("#f2ece0") if cult == "sultan" else col.lightened(0.4))
+	ci.draw_line(Vector2(0.5, -22), Vector2(-1.8, -26.5), plume, 1.8)
+	ci.draw_line(Vector2(4.5, -15), Vector2(10, -33), Color("#5a3d22"), 1.0)
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(9.2, -32.5), Vector2(10.6, -36.8), Vector2(11, -32.2)]), Color("#d3d8df"))
+
+
+func _draw_pawn_body(ci: CanvasItem, col: Color, picked: bool, kind := "sword") -> void:
 	var line := Color(0.1, 0.08, 0.05, 0.9)
 	var metal := Color("#d3d8df")
 	var wood := Color("#5a3d22")
@@ -1177,47 +1274,126 @@ func _draw_pawn(ci: CanvasItem, col: Color, picked: bool, kind := "sword") -> vo
 			ci.draw_line(Vector2(2.2, -7.6), Vector2(5.4, -5.8), Color("#7a5a2a"), 1.2)
 
 
+## Объёмный домик: стена спереди, стена сбоку в тени, двускатная крыша цвета страны
+func _house(ci: CanvasItem, o: Vector2, w: float, h: float, roof: Color, wall := Color("#efe4cc")) -> void:
+	var d := w * 0.55                       # глубина дома на виде сверху-сбоку
+	var dv := Vector2(d * 0.7, -d * 0.45)
+	var line := Color(0.15, 0.1, 0.06, 0.85)
+	# тень на земле
+	ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-w / 2 + 1.5, 1.2), o + Vector2(w / 2 + 1.5, 1.2), o + Vector2(w / 2, 0) + dv + Vector2(2, 1), o + Vector2(-w / 2, 0) + dv + Vector2(2, 1)]), Color(0.05, 0.04, 0.02, 0.28))
+	# боковая стена
+	var side := PackedVector2Array([o + Vector2(w / 2, 0), o + Vector2(w / 2, 0) + dv, o + Vector2(w / 2, -h) + dv, o + Vector2(w / 2, -h)])
+	ci.draw_colored_polygon(side, wall.darkened(0.3))
+	# передняя стена с дверью
+	ci.draw_rect(Rect2(o + Vector2(-w / 2, -h), Vector2(w, h)), wall)
+	ci.draw_rect(Rect2(o + Vector2(-w * 0.12, -h * 0.55), Vector2(w * 0.24, h * 0.55)), Color("#6a4a2a"))
+	# крыша: фронтон и скат
+	var top := o + Vector2(0, -h - w * 0.45)
+	var gable := PackedVector2Array([o + Vector2(-w / 2 - 0.6, -h), top, o + Vector2(w / 2 + 0.6, -h)])
+	ci.draw_colored_polygon(gable, roof.lightened(0.12))
+	var slope := PackedVector2Array([top, top + dv, o + Vector2(w / 2 + 0.6, -h) + dv, o + Vector2(w / 2 + 0.6, -h)])
+	ci.draw_colored_polygon(slope, roof.darkened(0.22))
+	ci.draw_polyline(PackedVector2Array([o + Vector2(-w / 2 - 0.6, -h), top, top + dv, o + Vector2(w / 2 + 0.6, -h) + dv]), line, 0.7, true)
+	ci.draw_polyline(PackedVector2Array([o + Vector2(-w / 2, 0), o + Vector2(w / 2, 0), o + Vector2(w / 2, 0) + dv]), line, 0.6, true)
+
+
+## Круглая башня: цилиндр со светом слева и конусная крыша
+func _tower(ci: CanvasItem, o: Vector2, r: float, h: float, roof: Color) -> void:
+	var stone := Color("#e6dccb")
+	ci.draw_colored_polygon(_ell(o + Vector2(1.5, 1), r + 1, r * 0.45, 14), Color(0.05, 0.04, 0.02, 0.3))
+	var body := PackedVector2Array([o + Vector2(-r, 0), o + Vector2(-r, -h), o + Vector2(r, -h), o + Vector2(r, 0)])
+	ci.draw_polygon(body, PackedColorArray([stone.lightened(0.15), stone.lightened(0.15), stone.darkened(0.35), stone.darkened(0.35)]))
+	ci.draw_colored_polygon(_ell(o, r, r * 0.4, 14), stone.darkened(0.2))
+	for t in 3:
+		ci.draw_rect(Rect2(o + Vector2(-r + t * r * 0.8, -h - 1.6), Vector2(r * 0.45, 1.6)), stone)
+	var cone := PackedVector2Array([o + Vector2(-r - 0.8, -h - 1.4), o + Vector2(0, -h - r * 2.6), o + Vector2(r + 0.8, -h - 1.4)])
+	ci.draw_polygon(cone, PackedColorArray([roof.lightened(0.15), roof, roof.darkened(0.3)]))
+	ci.draw_polyline(cone + PackedVector2Array([cone[0]]), Color(0.15, 0.1, 0.06, 0.85), 0.7, true)
+	ci.draw_rect(Rect2(o + Vector2(-0.6, -h * 0.65), Vector2(1.2, 2.2)), Color("#3a2a1a"))
+
+
+## Стена с зубцами вокруг города, полукругом спереди
+func _wall_ring(ci: CanvasItem, r: float, levels: int) -> void:
+	var stone := Color("#d8ccb4")
+	var hw := 2.2 + levels * 0.8
+	var pts_top := PackedVector2Array()
+	var pts_bot := PackedVector2Array()
+	for i in 17:
+		var a := PI * i / 16.0
+		var p := Vector2(cos(a) * r, sin(a) * r * 0.45)
+		pts_bot.append(p)
+		pts_top.append(p + Vector2(0, -hw))
+	var band := pts_top.duplicate()
+	var rev := pts_bot.duplicate()
+	rev.reverse()
+	band.append_array(rev)
+	ci.draw_colored_polygon(band, stone.darkened(0.18))
+	ci.draw_polyline(pts_top, stone.lightened(0.2), 1.0, true)
+	for i in range(0, 17, 2):
+		ci.draw_rect(Rect2(pts_top[i] + Vector2(-0.9, -1.6), Vector2(1.8, 1.6)), stone)
+	ci.draw_polyline(pts_bot, Color(0.15, 0.1, 0.06, 0.8), 0.7, true)
+
+
 func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	var owner: int = _owner_of(p.id)
 	if owner == Sim.UNKNOWN:
 		owner = p.owner
 	if owner < 0:
-		var yurt: bool = p.terrain == "plains"
+		var yurt: bool = p.terrain in ["plains", "steppe", "desert"]
 		var n := 3 if sb.kind == "city" else (2 if sb.kind == "town" else 1)
 		for i in n:
 			var off := Vector2((i - (n - 1) / 2.0) * 9, (i % 2) * 3)
+			ci.draw_colored_polygon(_ell(off + Vector2(1.5, 1), 5, 2, 12), Color(0.05, 0.04, 0.02, 0.28))
 			if yurt:
-				ci.draw_rect(Rect2(off + Vector2(-4, -3), Vector2(8, 4)), Color("#ece0c2"))
-				ci.draw_colored_polygon(PackedVector2Array([off + Vector2(-4, -3), off + Vector2(0, -7), off + Vector2(4, -3)]), Color("#d6c39a"))
+				# Юрта: войлочный цилиндр и купол со светом слева
+				ci.draw_polygon(PackedVector2Array([off + Vector2(-4, 0), off + Vector2(-4, -3), off + Vector2(4, -3), off + Vector2(4, 0)]),
+					PackedColorArray([Color("#f4ead0"), Color("#f4ead0"), Color("#c9b88e"), Color("#c9b88e")]))
+				var dome := _ell(off + Vector2(0, -3), 4.4, 3.6, 16).slice(8, 16) + PackedVector2Array([off + Vector2(4.4, -3)])
+				ci.draw_colored_polygon(dome, Color("#ddcba0"))
+				ci.draw_colored_polygon(_ell(off + Vector2(-1.2, -5), 1.6, 1.0, 10), Color(1, 1, 1, 0.35))
 				ci.draw_line(off + Vector2(-4, -3), off + Vector2(4, -3), Color("#9a3b22"), 1.0)
-				ci.draw_rect(Rect2(off + Vector2(-0.8, -2), Vector2(1.6, 3)), Color("#7a2e1a"))
+				ci.draw_rect(Rect2(off + Vector2(-0.8, -2), Vector2(1.6, 2)), Color("#7a2e1a"))
 			else:
-				ci.draw_colored_polygon(PackedVector2Array([off + Vector2(0, -9), off + Vector2(5, 1), off + Vector2(-5, 1)]), Color("#e2cda2"))
+				# Типи: конус, светлый и тёмный бок
+				ci.draw_colored_polygon(PackedVector2Array([off + Vector2(0, -9), off + Vector2(0, 1), off + Vector2(-5, 1)]), Color("#ead6aa"))
+				ci.draw_colored_polygon(PackedVector2Array([off + Vector2(0, -9), off + Vector2(5, 1), off + Vector2(0, 1)]), Color("#bfa77a"))
 				ci.draw_line(off + Vector2(-3.4, -2), off + Vector2(3.4, -2), Color("#9a3b22"), 1.2)
 				ci.draw_line(off + Vector2(-1.5, -11), off + Vector2(1.5, -7), Color("#5a3a1e"), 0.8)
 				ci.draw_line(off + Vector2(1.5, -11), off + Vector2(-1.5, -7), Color("#5a3a1e"), 0.8)
 		return
 	var roof: Color = world["nations"][owner]["color"]
-	var spots: Array = [Vector2(0, 0)]
 	if sb.kind == "city":
-		spots = [Vector2(-7, 2), Vector2(7, 2), Vector2(-3, -4), Vector2(4, -4), Vector2(0, 6)].slice(0, mini(5, p.dev + 1))
-	elif sb.kind == "town":
-		spots = [Vector2(-4, 0), Vector2(4, 1), Vector2(0, -4)]
-	for o in spots:
-		ci.draw_rect(Rect2(o + Vector2(-3, -2), Vector2(6, 4)), Color("#efe4cc"))
-		ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-4, -2), o + Vector2(0, -6), o + Vector2(4, -2)]), roof)
-		ci.draw_rect(Rect2(o + Vector2(-3, -2), Vector2(6, 4)), Color(0.2, 0.15, 0.1, 0.8), false, 0.7)
-	if sb.kind == "city":
-		ci.draw_rect(Rect2(Vector2(-2.5, -11), Vector2(5, 10)), Color("#e6dccb"))
-		ci.draw_colored_polygon(PackedVector2Array([Vector2(-3.5, -11), Vector2(0, -16), Vector2(3.5, -11)]), roof)
 		if p.fort > 0:
-			ci.draw_arc(Vector2(0, 0), 13, 0, TAU, 28, Color(0.35, 0.3, 0.25, 0.9), 1.6, true)
+			# задняя половина стены
+			ci.draw_arc(Vector2.ZERO, 14, PI, TAU, 20, Color(0.5, 0.44, 0.36, 0.9), 2.0, true)
+		var spots: Array = [Vector2(-8, 1), Vector2(8, 1), Vector2(-4, -5), Vector2(5, -5), Vector2(0, 6), Vector2(-10, -3), Vector2(10, -3)].slice(0, mini(7, p.dev + 2))
+		spots.sort_custom(func(a, b): return a.y < b.y)
+		var keep_drawn := false
+		for o in spots:
+			if not keep_drawn and o.y > -2:
+				_tower(ci, Vector2(0, -1), 3.2, 12 + p.dev, roof)
+				keep_drawn = true
+			_house(ci, o, 5.5, 3.6, roof)
+		if not keep_drawn:
+			_tower(ci, Vector2(0, -1), 3.2, 12 + p.dev, roof)
+		if p.fort > 0:
+			_wall_ring(ci, 14, int(p.fort))
 		if world["nations"][owner]["capital"] == p.id:
-			ci.draw_line(Vector2(0, -16), Vector2(0, -26), Color(0.15, 0.1, 0.06), 1.0)
-			Flags.draw(ci, world, owner, Rect2(Vector2(0, -26), Vector2(10.5, 7)))
+			var ft := Vector2(0, -14 - p.dev - 8.3)
+			ci.draw_line(ft, ft + Vector2(0, -9), Color(0.15, 0.1, 0.06), 1.0)
+			Flags.draw(ci, world, owner, Rect2(ft + Vector2(0, -9), Vector2(10.5, 7)))
+	elif sb.kind == "town":
+		_house(ci, Vector2(-5, -2), 5, 3.4, roof)
+		_house(ci, Vector2(5, -1), 5, 3.4, roof)
+		_house(ci, Vector2(0, 3), 5.5, 3.6, roof)
+	else:
+		# Деревня: домик и полоски поля
+		for t in 3:
+			ci.draw_line(Vector2(-9, 2 + t * 1.6), Vector2(-3, 1 + t * 1.6), Color(0.62, 0.55, 0.25, 0.7), 1.0)
+		_house(ci, Vector2(1, 1), 5, 3.2, roof)
 	if sb.occ >= 0:
-		ci.draw_line(Vector2(7, 2), Vector2(7, -9), Color(0.15, 0.1, 0.06), 1.0)
-		Flags.draw(ci, world, sb.occ, Rect2(Vector2(7, -9), Vector2(7.5, 5)))
+		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
+		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
 
 
 func token_at(sp: Vector2) -> Dictionary:
@@ -1342,8 +1518,7 @@ func set_light(mode: String, focus: int) -> void:
 		return
 	light_mode = mode
 	light_focus = focus
-	if mode != "":
-		_build_light()
+	_build_light()
 	_redraw()
 
 
@@ -1362,44 +1537,15 @@ func _light_role(o: int) -> int:
 
 
 func _build_light() -> void:
-	var W: int = world["W"]
-	var H: int = world["H"]
-	var po: PackedInt32Array = world["prov_of"]
-	var role := PackedByteArray()
-	role.resize(world["provinces"].size())
+	var n: int = world["provinces"].size()
+	_roles.resize(n)
 	for p in world["provinces"]:
-		role[p.id] = _light_role(_owner_of(p.id))
-	var cols := [Color(0.02, 0.02, 0.04, 0.52), Color(1, 0.86, 0.35, 0.08), Color(0.22, 0.45, 1, 0.34), Color(0.95, 0.12, 0.08, 0.36)]
-	var data := PackedByteArray()
-	data.resize(W * H * 4)
-	var sea := Color(0.02, 0.02, 0.05, 0.42)
-	for i in W * H:
-		var p := po[i]
-		var c: Color = sea if p < 0 else cols[role[p]]
-		data[i * 4] = int(c.r * 255)
-		data[i * 4 + 1] = int(c.g * 255)
-		data[i * 4 + 2] = int(c.b * 255)
-		data[i * 4 + 3] = int(c.a * 255)
-	_light_img = Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, data)
-	if _light_tex:
-		_light_tex.update(_light_img)
-	else:
-		_light_tex = ImageTexture.create_from_image(_light_img)
-	# Светящиеся края: граница каждой роли с внешним миром (по готовым линиям между областями)
-	var chains := [[], [], [], []]
-	for key in _pairs:
-		var e: Dictionary = _pairs[key]
-		var ra: int = role[e.a] if e.a >= 0 else 0
-		var rb: int = role[e.b] if e.b >= 0 else 0
-		if ra == rb:
-			continue
-		if ra != 0:
-			chains[ra].append_array(e.l)
-		if rb != 0:
-			chains[rb].append_array(e.l)
-	_glow_focus = chains[1]
-	_glow_allies = chains[2]
-	_glow_enemies = chains[3]
+		_roles[p.id] = _light_role(_owner_of(p.id)) if light_mode != "" else 0
+	if _pal_img:
+		for p in world["provinces"]:
+			_write_region(p.id)
+		_pal_tex.update(_pal_img)
+		(material as ShaderMaterial).set_shader_parameter("light_on", light_mode != "")
 
 
 func _glow(ci: CanvasItem, chains: Array, col: Color, k: float) -> void:
@@ -1410,9 +1556,6 @@ func _glow(ci: CanvasItem, chains: Array, col: Color, k: float) -> void:
 
 
 func _draw_light(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
-	_glow(ci, _glow_enemies, Color(1, 0.25, 0.18), k)
-	_glow(ci, _glow_allies, Color(0.35, 0.6, 1), k)
-	_glow(ci, _glow_focus, Color(1, 0.82, 0.3), k)
 	if light_mode == "dip":
 		_draw_bloc_names(ci, view, z, k)
 	elif light_mode == "build":

@@ -114,15 +114,26 @@ func _self_test() -> void:
 	for i in 24 * (40 + years * 360):
 		game._advance_hour()
 	if years > 0:
+		world["pending"].clear()
+		dialog.visible = false
 		game.player = int(OS.get_environment("STOLETIYA_PLAYER")) if OS.has_environment("STOLETIYA_PLAYER") else 0
 		print("лет прошло: ", years, ", союзы: ", world.get("blocs", []).map(func(b): return b.name + " " + str(b.members)))
 		for n in world["nations"]:
 			print(n.name, " живa=", n.alive, " правитель ", n.ruler.name, " прошлых ", n.lore.past.size())
-	var cap: int = world["nations"][0]["capital"]
+	var cap: int = world["nations"][game.player]["capital"]
 	var cs: Dictionary = world["subs"][world["provinces"][cap].city]
 	camera.position = Vector2(cs.x, cs.y) * WorldGen.CELL
-	map.zoom_at(3.2, get_viewport().get_visible_rect().size / 2)
-	var r: Dictionary = game.sim.muster(0, cap)
+	map.zoom_at(float(OS.get_environment("STOLETIYA_ZOOM")) if OS.has_environment("STOLETIYA_ZOOM") else 3.2, get_viewport().get_visible_rect().size / 2)
+	if OS.has_environment("STOLETIYA_DX"):
+		camera.position += Vector2(float(OS.get_environment("STOLETIYA_DX")), float(OS.get_environment("STOLETIYA_DY")))
+	var extra := 0
+	for pp in game.sim.provinces_of(game.player):
+		if pp.id != cap and pp.army > 1 and extra < 4:
+			var rr: Dictionary = game.sim.muster(game.player, pp.id, true)
+			if rr.ok:
+				rr.army.at = world["provinces"][cap].subs[mini(extra + 1, world["provinces"][cap].subs.size() - 1)]
+				extra += 1
+	var r: Dictionary = game.sim.muster(game.player, cap)
 	if r.ok:
 		_select_armies([r.army.id])
 	var what := OS.get_environment("STOLETIYA_PANEL")
