@@ -2714,11 +2714,196 @@
         return w + 3;
     }
 
+    /* ---------- Мини-карта в правом верхнем углу ---------- */
+    const mini = { el: $("mini"), cv: $("miniCanvas"), base: null, stamp: "", colors: {}, w: 0, h: 0 };
+
+    function miniRGB(c) {
+        if (mini.colors[c]) {
+            return mini.colors[c];
+        }
+        const t = document.createElement("canvas").getContext("2d");
+        t.fillStyle = "#000";
+        t.fillStyle = c;
+        t.fillRect(0, 0, 1, 1);
+        const d = t.getImageData(0, 0, 1, 1).data;
+        mini.colors[c] = [d[0], d[1], d[2]];
+        return mini.colors[c];
+    }
+
+    function miniShown() {
+        return Boolean(mini.el && G && (mode === "play" || mode === "pick") && !settings.miniHidden);
+    }
+
+    function buildMini() {
+        const W = G.geo.W;
+        const H = G.geo.H;
+        const mr = els.mapWrap.getBoundingClientRect();
+        const mw = Math.max(90, Math.round(Math.min(isPhone() ? 116 : 180, mr.width * 0.3, mr.height * 0.24 * W / H)));
+        const mh = Math.round(mw * H / W);
+        mini.w = mw;
+        mini.h = mh;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const pw = Math.round(mw * dpr);
+        const ph = Math.round(mh * dpr);
+        if (!mini.base || mini.base.width !== pw) {
+            mini.base = document.createElement("canvas");
+        }
+        mini.base.width = pw;
+        mini.base.height = ph;
+        const bc = mini.base.getContext("2d");
+        const img = bc.createImageData(pw, ph);
+        const D = img.data;
+        const P = G.provinces;
+        const fog = mode === "play" && visible;
+        const cache = {};
+        for (let y = 0; y < ph; y++) {
+            const gy = Math.min(H - 1, Math.floor(y * H / ph));
+            for (let x = 0; x < pw; x++) {
+                const gx = Math.min(W - 1, Math.floor(x * W / pw));
+                const pid = G.geo.provOf[gy * W + gx];
+                let r = 28;
+                let g = 46;
+                let b = 64;
+                if (pid >= 0) {
+                    let c = cache[pid];
+                    if (!c) {
+                        if (fog && !explored(pid)) {
+                            c = [38, 36, 32];
+                        } else {
+                            const o = fog ? shownOwner(pid) : P[pid].owner;
+                            c = o >= 0 && nation(o) ? miniRGB(nation(o).color).slice() : [150, 142, 118];
+                            if (fog && !isVisible(pid)) {
+                                c = [c[0] * 0.55 + 30, c[1] * 0.55 + 30, c[2] * 0.55 + 30];
+                            }
+                            if (o === G.player && mode === "play") {
+                                c = [Math.min(255, c[0] + 25), Math.min(255, c[1] + 25), Math.min(255, c[2] + 25)];
+                            }
+                        }
+                        cache[pid] = c;
+                    }
+                    r = c[0];
+                    g = c[1];
+                    b = c[2];
+                }
+                const i = (y * pw + x) * 4;
+                D[i] = r;
+                D[i + 1] = g;
+                D[i + 2] = b;
+                D[i + 3] = 255;
+            }
+        }
+        bc.putImageData(img, 0, 0);
+    }
+
+    function drawMini() {
+        if (!mini.el) {
+            return;
+        }
+        const show = miniShown();
+        mini.el.hidden = !(mini.el && G && (mode === "play" || mode === "pick"));
+        mini.el.classList.toggle("folded", !show);
+        if (!show) {
+            return;
+        }
+        const mr = els.mapWrap.getBoundingClientRect();
+        const stamp = [G.year, G.month, G.day, G.player, mode, Math.round(mr.width), Math.round(mr.height), window.devicePixelRatio].join(":");
+        if (stamp !== mini.stamp || !mini.base) {
+            mini.stamp = stamp;
+            buildMini();
+        }
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const cv = mini.cv;
+        if (cv.width !== mini.base.width || cv.height !== mini.base.height) {
+            cv.width = mini.base.width;
+            cv.height = mini.base.height;
+            cv.style.width = mini.w + "px";
+            cv.style.height = mini.h + "px";
+        }
+        const m = cv.getContext("2d");
+        m.setTransform(1, 0, 0, 1, 0, 0);
+        m.drawImage(mini.base, 0, 0);
+        m.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const k = mini.w / G.geo.W;
+        // Свои войска — золотые точки
+        if (mode === "play") {
+            m.fillStyle = "#ffd84a";
+            G.armies.forEach(function (a) {
+                if (a.owner === G.player) {
+                    const pos = armyPos(a);
+                    m.fillRect(pos[0] * k - 1.5, pos[1] * k - 1.5, 3, 3);
+                }
+            });
+        }
+        // Что сейчас видно на экране
+        const rect = els.mapWrap.getBoundingClientRect();
+        const x0 = -view.tx / view.s * k;
+        const y0 = -view.ty / view.s * k;
+        const w = rect.width / view.s * k;
+        const h = rect.height / view.s * k;
+        m.save();
+        m.beginPath();
+        m.rect(0, 0, mini.w, mini.h);
+        m.clip();
+        m.strokeStyle = "rgba(0,0,0,0.6)";
+        m.lineWidth = 3;
+        m.strokeRect(x0, y0, w, h);
+        m.strokeStyle = "#ffd84a";
+        m.lineWidth = 1.2;
+        m.strokeRect(x0, y0, w, h);
+        m.restore();
+    }
+
+    function miniJump(e) {
+        const r = mini.cv.getBoundingClientRect();
+        const wx = (e.clientX - r.left) / r.width * G.geo.W;
+        const wy = (e.clientY - r.top) / r.height * G.geo.H;
+        const mr = els.mapWrap.getBoundingClientRect();
+        view.tx = mr.width / 2 - wx * view.s;
+        view.ty = mr.height / 2 - wy * view.s;
+        clampView();
+        draw();
+    }
+
+    if (mini.el) {
+        let miniDown = false;
+        mini.cv.addEventListener("pointerdown", function (e) {
+            if (!G) {
+                return;
+            }
+            e.stopPropagation();
+            miniDown = true;
+            try {
+                mini.cv.setPointerCapture(e.pointerId);
+            } catch (err) {}
+            miniJump(e);
+        });
+        mini.cv.addEventListener("pointermove", function (e) {
+            if (miniDown) {
+                miniJump(e);
+            }
+        });
+        mini.cv.addEventListener("pointerup", function () {
+            miniDown = false;
+        });
+        mini.cv.addEventListener("pointercancel", function () {
+            miniDown = false;
+        });
+        $("miniToggle").addEventListener("click", function () {
+            settings.miniHidden = !settings.miniHidden;
+            saveSettings();
+            $("miniToggle").textContent = settings.miniHidden ? "▣" : "−";
+            $("miniToggle").title = settings.miniHidden ? "Показать мини-карту" : "Свернуть мини-карту";
+            draw();
+        });
+        $("miniToggle").textContent = settings.miniHidden ? "▣" : "−";
+    }
+
     function drawNow() {
         needDraw = false;
         if (!G || !mapCanvas) {
             return;
         }
+        drawMini();
         const dpr = dprNow();
         const cw = els.canvas.width / dpr;
         const ch = els.canvas.height / dpr;

@@ -80,6 +80,10 @@
     <!-- Карта -->
     <div class="g-map" id="mapWrap">
         <canvas id="mapCanvas" aria-label="Карта мира"></canvas>
+        <div class="g-mini" id="mini" hidden>
+            <canvas id="miniCanvas" aria-label="Мини-карта: нажмите, чтобы перейти"></canvas>
+            <button class="g-mini-toggle" type="button" id="miniToggle" title="Свернуть мини-карту">−</button>
+        </div>
         <div class="g-zoom">
             <button class="g-btn" type="button" id="zoomIn" aria-label="Приблизить">+</button>
             <button class="g-btn" type="button" id="zoomOut" aria-label="Отдалить">−</button>
