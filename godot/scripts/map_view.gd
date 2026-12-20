@@ -296,6 +296,14 @@ func update_province(pid: int, owner_changed := false) -> void:
 
 
 func _process(_delta: float) -> void:
+	# Кнопку мыши отпустили над панелью — карта этого не узнала. Не держим войско «на мышке»
+	if _dragging and _touches.is_empty() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) \
+			and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and not Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+		_dragging = false
+		_drag_tok = {}
+		_boxing = false
+		preview = []
+		_redraw_dyn()
 	# Карту можно двигать клавишами WASD и стрелками
 	var fo := get_viewport().gui_get_focus_owner()
 	if camera and not (fo is LineEdit or fo is TextEdit):
@@ -1004,6 +1012,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif not _moved:
 					var right: bool = event.button_index == MOUSE_BUTTON_RIGHT
 					var t2 := token_at(event.position)
+					# Войска выбраны: нажатие на город с гарнизоном — это приказ идти туда, а не вывод гарнизона
+					if sel_armies.size() > 0 and not t2.is_empty() and t2.kind == "garrison":
+						t2 = {}
 					if not right and not t2.is_empty():
 						if t2.kind == "army":
 							army_clicked.emit(t2.id)

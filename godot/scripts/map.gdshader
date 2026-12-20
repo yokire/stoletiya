@@ -105,7 +105,7 @@ void fragment() {
 		vec4 info0 = palv(1, r0);
 		if (r0 >= 0) {
 			vec4 tint0 = palv(0, r0);
-			col0 = mix(col0, tint0.rgb, tint0.a);
+			col0 = mix(col0, tint0.rgb, min(0.85, tint0.a * (1.0 + 0.3 * (1.0 - smoothstep(0.9, 2.2, zoom)))));
 			vec4 occ0 = palv(2, s0);
 			ivec2 cell0 = ivec2(floor(UV * cells));
 			if (occ0.a > 0.5 && (cell0.x + cell0.y) % 6 < 3) {
@@ -146,7 +146,8 @@ void fragment() {
 			add_key(skeys, ssum, sn, sb0, w);
 			add_key(lkeys, lsum, ln, l, w);
 			fog_a += info.g * w;
-			lc += role_color(r < 0 ? 4 : l) * w;
+			vec4 rc = role_color(r < 0 ? 4 : l);
+			lc += vec4(rc.rgb * rc.a, rc.a) * w;
 			if (r == sel_region && sel_region >= 0) wsel += w;
 			if (sb0 == sel_sub && sel_sub >= 0) wsub += w;
 			wt += w;
@@ -173,7 +174,8 @@ void fragment() {
 	if (rb >= 0) {
 		// Цвет хозяина
 		vec4 tint = palv(0, rb);
-		col = mix(col, tint.rgb, tint.a);
+		float farc = 1.0 - smoothstep(0.9, 2.2, zoom);
+		col = mix(col, tint.rgb, min(0.85, tint.a * (1.0 + 0.3 * farc)));
 		// Занятые врагом провинции — штриховка
 		vec4 occ = palv(2, sb);
 		ivec2 cell = ivec2(floor(UV * cells));
@@ -195,7 +197,7 @@ void fragment() {
 	col = mix(col, vec3(gray), fog_a);
 	// Подсветка дипломатии и строек
 	if (light_on && lc.a > 0.0) {
-		col = mix(col, lc.rgb / max(lc.a, 1e-4) * 1.0, lc.a);
+		col = col * (1.0 - lc.a) + lc.rgb;
 	}
 	// Границы провинций внутри области
 	float pa = clamp((zoom - 0.6) / 1.2, 0.25, 0.6);
@@ -212,8 +214,14 @@ void fragment() {
 		}
 	}
 	if (ob != os && ob != 0 && os != 0) {
-		col = mix(col, vec3(1.0, 0.97, 0.89), line(dn, 3.8) * 0.5);
-		col = mix(col, vec3(0.16, 0.12, 0.1), line(dn, 1.8) * 0.95);
+		// Издалека границы стран ярче и шире: светящаяся кайма цвета страны
+		float far = 1.0 - smoothstep(0.9, 2.2, zoom);
+		if (far > 0.0 && rb >= 0) {
+			vec3 nc = palv(0, rb).rgb;
+			col = mix(col, nc * 1.25 + 0.08, line(dn, 9.0) * 0.45 * far);
+		}
+		col = mix(col, vec3(1.0, 0.97, 0.89), line(dn, 3.8 + far * 1.6) * (0.5 + far * 0.35));
+		col = mix(col, vec3(0.16, 0.12, 0.1), line(dn, 1.8 + far * 0.8) * 0.95);
 	}
 	// Светящиеся края в подсветке
 	if (light_on) {

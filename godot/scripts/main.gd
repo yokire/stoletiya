@@ -28,6 +28,7 @@ var dialog: Control
 var dialog_box: VBoxContainer
 var toast_lbl: Label
 var hint_lbl: Label
+var atmo: ColorRect
 
 var mode := "menu"
 var size_key := WorldPreset.KEY
@@ -197,6 +198,11 @@ func _self_test() -> void:
 
 
 func _process(delta: float) -> void:
+	if atmo and camera:
+		var am := atmo.material as ShaderMaterial
+		var vs := get_viewport().get_visible_rect().size
+		am.set_shader_parameter("close", smoothstep(1.8, 6.5, camera.zoom.x))
+		am.set_shader_parameter("aspect", vs.x / maxf(1.0, vs.y))
 	if game and mode == "play" and not dialog.visible:
 		game.tick(delta)
 	if _toast_t > 0:
@@ -244,7 +250,19 @@ func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 # ---------- Интерфейс: каркас ----------
 
 func _build_ui() -> void:
+	# Атмосфера: слой между картой и интерфейсом
+	var al := CanvasLayer.new()
+	al.layer = 1
+	add_child(al)
+	atmo = ColorRect.new()
+	atmo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	atmo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var am := ShaderMaterial.new()
+	am.shader = load("res://scripts/atmosphere.gdshader")
+	atmo.material = am
+	al.add_child(atmo)
 	var layer := CanvasLayer.new()
+	layer.layer = 2
 	add_child(layer)
 	ui = Control.new()
 	ui.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1210,6 +1228,8 @@ func _on_army_dragged(aid: int, sub: int) -> void:
 	var r := game.sim.order_move(a, sub)
 	toast(("Войско идёт: %s." % _hours(r.hours)) if r.ok else r.why)
 	_select_armies([])
+	if panel in ["army_one", "army_group"]:
+		_close_side()
 
 
 func _on_garrison_clicked(pid: int) -> void:
@@ -1765,6 +1785,12 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 		return
 	if mode != "play":
 		return
+	if map.sel_armies.size() > 0 and sub < 0:
+		# Нажали в море: просто отпускаем войска
+		_select_armies([])
+		if panel in ["army_one", "army_group"]:
+			_close_side()
+		return
 	if map.sel_armies.size() > 0 and sub >= 0:
 		var ok_any := false
 		var why := ""
@@ -1780,8 +1806,10 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 			else:
 				why = r.why
 		toast(("Войско идёт: %s." % _hours(hours)) if ok_any else why)
+		# После приказа войска сразу отпускаются: следующее нажатие свободно
 		_select_armies([])
-		if panel == "army_one":
+		map.hover = -1
+		if panel in ["army_one", "army_group"]:
 			_close_side()
 		return
 	if right:
