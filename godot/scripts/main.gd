@@ -69,9 +69,6 @@ func _self_test() -> void:
 	if OS.get_environment("STOLETIYA_PANEL") == "menu":
 		_show_menu()
 		return
-	if OS.get_environment("STOLETIYA_PANEL") == "random":
-		_show_random_menu()
-		return
 	await _create_world()
 	if OS.get_environment("STOLETIYA_PANEL") == "pick":
 		pick_nation = int(OS.get_environment("STOLETIYA_ID")) if OS.has_environment("STOLETIYA_ID") else 0
@@ -338,7 +335,7 @@ func _overlay() -> Control:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	o.add_child(center)
 	var mp := PanelContainer.new()
-	mp.custom_minimum_size = Vector2(440, 0)
+	mp.custom_minimum_size = Vector2(480, 0)
 	center.add_child(mp)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
@@ -442,56 +439,56 @@ func _plain(b: Button) -> void:
 
 func _show_menu() -> void:
 	mode = "menu"
+	size_key = WorldPreset.KEY
 	top_bar.visible = false
 	side.visible = false
 	hint_lbl.text = ""
 	dialog.visible = false
 	menu.visible = true
 	_clear(menu_box)
-	var title := UiTheme.label("Столетия", 44, Color("#f5c518"))
+	menu_box.add_theme_constant_override("separation", 12)
+	menu_box.add_child(_ornament())
+	var title := UiTheme.label("С Т О Л Е Т И Я", 50, Color("#f5c518"))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_color_override("font_outline_color", Color(0.25, 0.16, 0.02))
+	title.add_theme_constant_override("outline_size", 6)
 	menu_box.add_child(title)
-	var sub := _note("Геополитическая стратегия: державы, торговля, войны и союзы.")
+	var sub := UiTheme.label("Мир Столетий · 1200 год", 17, Color("#e8d9a8"))
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	menu_box.add_child(sub)
+	menu_box.add_child(_ornament())
+	var about := _note("Три материка — Ардания, Тарсия и Сулейя. Семнадцать держав со своей историей, правителями и союзами. Сто лет, чтобы стать первой.")
+	about.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_box.add_child(about)
 	var has_save := FileAccess.file_exists(SAVE_PATH)
 	if has_save:
-		menu_box.add_child(_btn("Продолжить игру", _load_game, true))
-	var camp := Button.new()
-	camp.text = "Начать кампанию\nМир Столетий: три материка, 17 стран со своей историей"
-	camp.custom_minimum_size = Vector2(0, 68)
-	camp.pressed.connect(func():
-		size_key = WorldPreset.KEY
-		_create_world())
-	if not has_save:
-		UiTheme.primary(camp)
+		var cont := _btn("Продолжить игру", _load_game, false)
+		cont.custom_minimum_size = Vector2(0, 46)
+		cont.add_theme_font_size_override("font_size", 18)
+		menu_box.add_child(cont)
+	var camp := _btn("Начать кампанию", func(): _create_world(), true)
+	camp.custom_minimum_size = Vector2(0, 58)
+	camp.add_theme_font_size_override("font_size", 22)
 	menu_box.add_child(camp)
-	menu_box.add_child(_btn("Случайный мир", _show_random_menu))
-	menu_box.add_child(_btn("Выйти", func(): get_tree().quit()))
+	var quit := _btn("Выйти", func(): get_tree().quit())
+	quit.custom_minimum_size = Vector2(0, 40)
+	menu_box.add_child(quit)
 
 
-## Случайный мир: выбор размера, игра начинается сразу
-func _show_random_menu() -> void:
-	_clear(menu_box)
-	var title := UiTheme.label("Случайный мир", 30, Color("#f5c518"))
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	menu_box.add_child(title)
-	var sub := _note("Каждый раз новый мир. Выберите размер.")
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	menu_box.add_child(sub)
-	var grid := _grid2()
-	menu_box.add_child(grid)
-	for k in WorldGen.SIZE_ORDER:
-		var S: Dictionary = WorldGen.SIZES[k]
-		var b := Button.new()
-		b.text = "%s\n%d держав · ~%d провинций" % [S.name, S.nations, S.provinces]
-		b.custom_minimum_size = Vector2(200, 56)
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.pressed.connect(func():
-			size_key = k
-			_create_world())
-		grid.add_child(b)
-	menu_box.add_child(_btn("← Назад", _show_menu))
+## Золотой узор: линия, ромб, линия
+func _ornament() -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0, 14)
+	c.draw.connect(func():
+		var w := c.size.x
+		var y := c.size.y / 2
+		var gold := Color("#f5c518")
+		c.draw_line(Vector2(w * 0.08, y), Vector2(w * 0.44, y), Color(gold, 0.6), 1.2, true)
+		c.draw_line(Vector2(w * 0.56, y), Vector2(w * 0.92, y), Color(gold, 0.6), 1.2, true)
+		c.draw_colored_polygon(PackedVector2Array([Vector2(w / 2, y - 6), Vector2(w / 2 + 6, y), Vector2(w / 2, y + 6), Vector2(w / 2 - 6, y)]), gold)
+		c.draw_circle(Vector2(w * 0.47, y), 2, gold)
+		c.draw_circle(Vector2(w * 0.53, y), 2, gold))
+	return c
 
 
 func _create_world() -> void:
@@ -567,10 +564,7 @@ func _show_pick_panel() -> void:
 		pick_nation = randi() % world["nations"].size()
 		map.select(world["nations"][pick_nation]["capital"])
 		_show_pick_panel()))
-	if size_key == WorldPreset.KEY:
-		side_body.add_child(_btn("В главное меню", _show_menu))
-	else:
-		side_body.add_child(_btn("Другой мир", _create_world))
+	side_body.add_child(_btn("В главное меню", _show_menu))
 
 
 func _begin_play() -> void:
