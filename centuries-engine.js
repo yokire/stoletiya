@@ -1367,7 +1367,9 @@
        СОЗДАНИЕ МИРА
        ===================================================== */
 
-    function generateGeography(seed, sizeKey) {
+    // geoVer 2: острова. Старые сохранения (geoVer 1) строят карту по-старому
+    function generateGeography(seed, sizeKey, geoVer) {
+        const isles = (geoVer || 2) >= 2;
         const size = SIZES[sizeKey] || SIZES.medium;
         const rng = makeRng(seed);
         const W = size.w;
@@ -1400,6 +1402,32 @@
                 r: W * (0.12 + rng() * 0.07),
                 sx: 0.75 + rng() * 0.6,
                 sy: 0.75 + rng() * 0.6
+            });
+        }
+        // Крупные острова: маленькие «материки» вдали от больших, проливы отделяют их
+        const bigK = !isles ? 0 : 1 + (size.continents >= 4 ? 1 : 0) + (rng() < 0.5 ? 1 : 0);
+        for (let i = 0; i < bigK; i++) {
+            let bestP = null;
+            let bestD = -1;
+            for (let t = 0; t < 40; t++) {
+                const cx = W * (0.12 + rng() * 0.76);
+                const cy = H * (0.14 + rng() * 0.72);
+                let dmin = Infinity;
+                conts.forEach(function (c) {
+                    dmin = Math.min(dmin, Math.hypot((cx - c.x) / W, (cy - c.y) / H) - (c.isle ? 0 : c.r / W * 0.6));
+                });
+                if (dmin > bestD) {
+                    bestD = dmin;
+                    bestP = { x: cx, y: cy };
+                }
+            }
+            conts.push({
+                x: bestP.x,
+                y: bestP.y,
+                r: W * (0.05 + rng() * 0.02),
+                sx: 0.8 + rng() * 0.5,
+                sy: 0.8 + rng() * 0.5,
+                isle: true
             });
         }
         const elev = new Float32Array(N);
@@ -1443,7 +1471,7 @@
             sample.push(elev[i]);
         }
         sample.sort(function (a, b) { return a - b; });
-        const thr = sample[Math.floor(sample.length * 0.58)];
+        const thr = sample[Math.floor(sample.length * (isles ? 0.61 : 0.58))];
         const land = new Uint8Array(N);
         let landCount = 0;
         for (let i = 0; i < N; i++) {
@@ -1453,6 +1481,67 @@
             }
         }
 
+        // Острова: мелкие у берегов каждого материка и несколько крупных в открытом море
+        const s0 = Math.sqrt(landCount / size.provinces) * 0.97;
+        const islands = [];
+
+        function waterAround(cx, cy, dist) {
+            const m = 12;
+            if (cx < m + dist || cy < m + dist || cx > W - 1 - m - dist || cy > H - 1 - m - dist) {
+                return false;
+            }
+            for (let ring = 0; ring <= 3; ring++) {
+                const rr = dist * ring / 3;
+                const steps = ring === 0 ? 1 : 10 + ring * 6;
+                for (let a = 0; a < steps; a++) {
+                    const ang = a / steps * Math.PI * 2;
+                    const x = Math.round(cx + Math.cos(ang) * rr);
+                    const y = Math.round(cy + Math.sin(ang) * rr);
+                    if (land[y * W + x]) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        function stampIsland(cx, cy, r, rough) {
+            const sx = 0.8 + rng() * 0.45;
+            const sy = 0.8 + rng() * 0.45;
+            const ext = Math.ceil(r * 1.6);
+            for (let y = Math.max(0, Math.floor(cy - ext)); y <= Math.min(H - 1, cy + ext); y++) {
+                for (let x = Math.max(0, Math.floor(cx - ext)); x <= Math.min(W - 1, cx + ext); x++) {
+                    const d = Math.hypot((x - cx) / sx, (y - cy) / sy) / r;
+                    const v = 1 - d + (fbm(x * scale * 3.2, y * scale * 3.2) - 0.5) * rough;
+                    const i = y * W + x;
+                    if (v > 0 && !land[i]) {
+                        land[i] = 1;
+                        landCount++;
+                    }
+                }
+            }
+            islands.push({ x: Math.round(cx), y: Math.round(cy), r: r });
+        }
+
+        // Мелкие острова вокруг каждого материка
+        conts.forEach(function (ct) {
+            if (!isles) {
+                return;
+            }
+            const want = ct.isle ? 1 : 3 + Math.floor(rng() * 3);
+            let made = 0;
+            for (let t = 0; t < 250 && made < want; t++) {
+                const r = s0 * (0.55 + rng() * 0.3);
+                const ang = rng() * Math.PI * 2;
+                const far = ct.r * (0.9 + rng() * 1.0);
+                const cx = ct.x + Math.cos(ang) * far * ct.sx;
+                const cy = ct.y + Math.sin(ang) * far * ct.sy;
+                if (waterAround(cx, cy, r * 1.2 + s0 * 0.55)) {
+                    stampIsland(cx, cy, r, 0.4);
+                    made++;
+                }
+            }
+        });
         // Точки-центры провинций (на суше) и морей (на воде)
         const s = Math.sqrt(landCount / size.provinces) * 0.97;
         const seaS = s * 2.6;
@@ -1475,6 +1564,16 @@
         }
 
         const landSeeds = jitterPoints(s, true);
+        // У каждого острова есть своя провинция: центр острова — тоже точка
+        islands.forEach(function (isl) {
+            if (!land[isl.y * W + isl.x]) {
+                return;
+            }
+            const near = landSeeds.some(function (p) { return Math.hypot(p.x - isl.x, p.y - isl.y) < s * 0.6; });
+            if (!near) {
+                landSeeds.push({ x: isl.x, y: isl.y });
+            }
+        });
         const seaSeeds = jitterPoints(seaS, false);
 
         // Каждую клетку отдаём ближайшему центру того же типа
@@ -2125,11 +2224,12 @@
 
     // Новая игра: мир, страны, отношения
     function createGame(seed, sizeKey, startYear) {
-        const geo = generateGeography(seed, sizeKey);
+        const geo = generateGeography(seed, sizeKey, 2);
         const size = SIZES[sizeKey] || SIZES.medium;
         const rng = geo.rng;
         const G = {
             version: 1,
+            geoVer: 2,
             seed: seed,
             size: sizeKey,
             geo: geo,
@@ -2369,6 +2469,7 @@
     function serialize(G) {
         return JSON.stringify({
             version: 3,
+            geoVer: G.geoVer || 1,
             seed: G.seed,
             size: G.size,
             provinces: G.provinces.map(function (p) {
@@ -2416,9 +2517,11 @@
         if (!s || [1, 2, 3].indexOf(s.version) < 0) {
             throw new Error("save");
         }
-        const geo = generateGeography(s.seed, s.size);
+        const geoVer = s.geoVer || 1;
+        const geo = generateGeography(s.seed, s.size, geoVer);
         const G = {
             version: 3,
+            geoVer: geoVer,
             seed: s.seed,
             size: s.size,
             geo: geo,
@@ -5095,8 +5198,47 @@
        КОНЕЦ ГОДА
        ===================================================== */
 
+    // Страны с берегом заселяют вольные острова за морем
+    function colonizeIslands(G) {
+        const P = G.provinces;
+        const zonesOf = {};
+        G.seas.forEach(function (sea, z) {
+            sea.coast.forEach(function (pid) {
+                (zonesOf[pid] = zonesOf[pid] || []).push(z);
+            });
+        });
+        const snb = seaNeighbors(G);
+        P.forEach(function (p) {
+            if (p.owner >= 0 || !p.coastal || Math.random() > 0.22) {
+                return;
+            }
+            if (!p.nb.every(function (q) { return P[q].owner < 0; })) {
+                return;
+            }
+            const near = new Set();
+            (zonesOf[p.id] || []).forEach(function (z) {
+                near.add(z);
+                snb[z].forEach(function (y) { near.add(y); });
+            });
+            const cands = G.nations.filter(function (n) {
+                return n.alive && n.id !== G.player && n.gold >= 60 && ownedBy(G, n.id).some(function (q) {
+                    return q.coastal && (zonesOf[q.id] || []).some(function (z) { return near.has(z); });
+                });
+            });
+            if (!cands.length) {
+                return;
+            }
+            const n = cands[Math.floor(Math.random() * cands.length)];
+            n.gold -= 30;
+            captureProvince(G, p.id, n.id);
+            p.army = Math.max(p.army || 0, 1);
+            addLog(G, n.name + " основала поселение на острове: " + p.name + ".", "expand", [n.id]);
+        });
+    }
+
     function yearTick(G) {
         const P = G.provinces;
+        colonizeIslands(G);
 
         G.nations.forEach(function (n) {
             if (!n.alive) {
