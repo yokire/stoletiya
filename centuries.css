@@ -1570,3 +1570,190 @@ body.game-page main.game.side-open {
     }
 
 }
+
+/* =====================================================
+   ЧЁРНО-ЖЁЛТЫЙ ИНТЕРФЕЙС ИГРЫ
+   Всегда тёмный фон и золотые акценты, значки светятся белым
+   ===================================================== */
+
+body.game-page,
+[data-theme="light"] body.game-page {
+    --bg: #0b0a08;
+    --bg-2: #15130f;
+    --surface: rgba(255, 210, 60, 0.04);
+    --surface-2: rgba(255, 210, 60, 0.08);
+    --surface-3: rgba(255, 210, 60, 0.15);
+    --line: rgba(255, 210, 60, 0.16);
+    --line-strong: rgba(255, 210, 60, 0.34);
+    --text: #f7f1df;
+    --muted: #b8ad8e;
+    --accent: #f5c518;
+    --accent-2: #ffe27a;
+    --accent-soft: rgba(245, 197, 24, 0.16);
+    --accent-light: #ffe9a6;
+    --card: #1c1a15;
+    --yellow: #f5c518;
+    color: var(--text);
+    background: var(--bg);
+}
+
+.game .g-btn.g-primary,
+.game .g-btn.g-primary:hover:not(:disabled) {
+    color: #141108;
+    font-weight: 700;
+    background: linear-gradient(135deg, #f5c518, #ffdf5e);
+    box-shadow: 0 0 14px rgba(245, 197, 24, 0.25);
+}
+
+.game .g-btn.g-danger {
+    color: #ff8a7a;
+}
+
+.g-title {
+    background: linear-gradient(135deg, #ffe27a, #f5c518 60%, #c99700);
+    -webkit-background-clip: text;
+    background-clip: text;
+    text-shadow: none;
+}
+
+.g-hud,
+.g-side,
+.g-dialog {
+    background: var(--bg-2);
+}
+
+.g-side,
+.g-dialog {
+    border-color: var(--line-strong);
+}
+
+/* Короче кнопки — больше места */
+.game .g-btn {
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 13px;
+    border-radius: 9px;
+}
+
+.g-side .g-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.g-side .g-actions > .g-note,
+.g-side .g-actions > .g-row,
+.g-side .g-actions > p {
+    grid-column: 1 / -1;
+}
+
+.g-side .g-actions .g-btn {
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+}
+
+.game .g-tabs {
+    grid-template-columns: repeat(5, 1fr);
+}
+
+.game .g-tab {
+    font-size: 12px;
+    padding: 7px 2px;
+}
+
+.game .g-tab.active {
+    color: #141108;
+    background: linear-gradient(135deg, #f5c518, #ffdf5e);
+}
+
+/* Векторные значки разделов: белые и светятся */
+.game .g-nav .g-ico {
+    display: inline-flex;
+    width: 24px;
+    height: 24px;
+    color: #ffffff;
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.8)) drop-shadow(0 0 8px rgba(255, 255, 255, 0.35));
+}
+
+.game .g-nav .g-ico svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.game .g-nav {
+    color: var(--muted);
+    background: rgba(255, 210, 60, 0.05);
+    border-color: var(--line);
+}
+
+.game .g-nav:hover {
+    color: var(--text);
+}
+
+.game .g-nav.active {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.game .g-nav.active .g-ico {
+    color: #ffe27a;
+    filter: drop-shadow(0 0 4px rgba(255, 226, 122, 0.95)) drop-shadow(0 0 10px rgba(245, 197, 24, 0.5));
+}
+
+.game .g-nav .g-ico-flag {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 4px;
+    border-radius: 50%;
+    vertical-align: middle;
+    border: none;
+}
+
+/* Герб над названием в главном меню */
+.g-emblem {
+    display: block;
+    width: 64px;
+    height: 64px;
+    margin: 0 auto 4px;
+    color: #ffffff;
+    filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.85)) drop-shadow(0 0 16px rgba(245, 197, 24, 0.55));
+}
+
+.g-emblem svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.g-main-menu + *,
+.g-overlay.g-menu-bg .g-title,
+.g-overlay.g-menu-bg .g-sub {
+    text-align: center;
+}
+
+.g-overlay.g-menu-bg .g-dialog {
+    background: rgba(16, 14, 10, 0.86);
+}
+
+@media (max-width: 760px) and (orientation: portrait) {
+    .g-hud-buttons {
+        background: #0e0c09;
+    }
+
+    .game .g-nav {
+        background: none;
+        border-color: transparent;
+    }
+}

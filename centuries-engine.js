@@ -558,6 +558,10 @@
 
     // Путь перерезан: на нём область врага одной из сторон или там стоит вражеское войско
     function routeCut(G, a, b) {
+        const now = monthIndex(G);
+        if ((G.nations[a].tradeCutUntil || 0) > now || (G.nations[b].tradeCutUntil || 0) > now) {
+            return true;
+        }
         const path = tradeRoute(G, a, b);
         if (!path) {
             return true;
@@ -976,6 +980,102 @@
         return { ok: true, count: k, fleet: f };
     }
 
+    // Десант: войско садится на свой флот у берега и высаживается на другом берегу
+    const CARGO_PER_SHIP = 4;
+
+    function cargoUnits(f) {
+        return (f.cargo || []).reduce(function (s, a) { return s + a.units; }, 0);
+    }
+
+    function cargoSpace(f) {
+        return f.ships * CARGO_PER_SHIP - cargoUnits(f);
+    }
+
+    // Свои флоты, на которые может сесть войско (стоят в море у его берега)
+    function boardable(G, a) {
+        const S = G.geo.subs;
+        const sb = S[a.at];
+        if (a.path.length || !sb.coastal) {
+            return [];
+        }
+        const p = G.provinces[sb.region];
+        return (G.fleets || []).filter(function (f) {
+            return f.owner === a.owner && !f.path.length && p.sea.indexOf(f.sea) >= 0 && cargoSpace(f) >= a.units;
+        });
+    }
+
+    function embark(G, owner, armyId, fleetId) {
+        const a = G.armies.filter(function (x) { return x.id === armyId; })[0];
+        const f = (G.fleets || []).filter(function (x) { return x.id === fleetId; })[0];
+        if (!a || !f || a.owner !== owner || f.owner !== owner) {
+            return { ok: false, why: "Нельзя." };
+        }
+        if (boardable(G, a).indexOf(f) < 0) {
+            return { ok: false, why: "Флот должен стоять в море у этого берега, а на кораблях хватать места (" + CARGO_PER_SHIP + " отр. на корабль)." };
+        }
+        G.armies.splice(G.armies.indexOf(a), 1);
+        a.path = [];
+        a.prog = 0;
+        f.cargo = f.cargo || [];
+        f.cargo.push(a);
+        return { ok: true };
+    }
+
+    // Высадка на берег области pid: бой, если там враг или вольные земли
+    function disembark(G, owner, fleetId, pid) {
+        const f = (G.fleets || []).filter(function (x) { return x.id === fleetId; })[0];
+        if (!f || f.owner !== owner || !(f.cargo || []).length) {
+            return { ok: false, why: "На флоте нет войск." };
+        }
+        if (f.path.length) {
+            return { ok: false, why: "Флот ещё плывёт." };
+        }
+        const p = G.provinces[pid];
+        if (p.sea.indexOf(f.sea) < 0) {
+            return { ok: false, why: "Эта земля не на берегу моря, где стоит флот." };
+        }
+        const o = p.owner;
+        if (o >= 0 && o !== owner && !allied(G, owner, o) && !atWar(G, owner, o)) {
+            return { ok: false, why: "Высаживаться на землю чужой страны можно только на войне." };
+        }
+        const S = G.geo.subs;
+        const z = G.seas[f.sea];
+        let best = -1;
+        let bd = Infinity;
+        p.subs.forEach(function (sid) {
+            const sb = S[sid];
+            if (!sb.coastal) {
+                return;
+            }
+            const d = Math.hypot(sb.x - z.x, sb.y - z.y);
+            if (d < bd) {
+                bd = d;
+                best = sid;
+            }
+        });
+        if (best < 0) {
+            best = p.city;
+        }
+        const list = f.cargo;
+        f.cargo = [];
+        let landed = 0;
+        list.forEach(function (a) {
+            a.at = best;
+            a.path = [best];
+            a.prog = 0;
+            a.edge = 0;
+            a.sea = true;
+            a.hold = true;
+            G.armies.push(a);
+            arrive(G, a);
+            if (G.armies.indexOf(a) >= 0) {
+                a.sea = false;
+                landed += a.units;
+            }
+        });
+        return { ok: true, sub: best, landed: landed };
+    }
+
     function moveFleet(G, id, fleetId, to) {
         const f = (G.fleets || []).filter(function (x) { return x.id === fleetId; })[0];
         if (!f || f.owner !== id) {
@@ -1010,6 +1110,7 @@
                     const mate = F.filter(function (x) { return x !== f && x.owner === f.owner && x.sea === f.sea && !x.path.length; })[0];
                     if (mate) {
                         mate.ships += f.ships;
+                        mate.cargo = (mate.cargo || []).concat(f.cargo || []);
                         F.splice(F.indexOf(f), 1);
                     }
                 }
@@ -1042,6 +1143,25 @@
                         }
                     }
                 }
+            }
+        });
+        F.forEach(function (f) {
+            // Утонули корабли: войско на борту гибнет вместе с ними, места меньше — часть войска тоже
+            if (f.cargo && f.cargo.length) {
+                let over = Math.max(0, cargoUnits(f) - Math.max(0, f.ships) * CARGO_PER_SHIP);
+                f.cargo = f.cargo.filter(function (a) {
+                    if (over <= 0) {
+                        return true;
+                    }
+                    const k = Math.min(a.units, over);
+                    a.units -= k;
+                    over -= k;
+                    if (a.units <= 0) {
+                        genLost(G, a);
+                        return false;
+                    }
+                    return true;
+                });
             }
         });
         G.fleets = F.filter(function (f) { return f.ships > 0 && G.nations[f.owner] && G.nations[f.owner].alive; });
@@ -2274,7 +2394,8 @@
             ended: G.ended,
             century: G.century,
             known: G.known || null,
-            spies: G.spies || {}
+            spies: G.spies || {},
+            spyOps: G.spyOps || []
         });
     }
 
@@ -2319,6 +2440,7 @@
             century: Boolean(s.century),
             known: Array.isArray(s.known) && s.known.length === geo.provinces.length ? s.known : null,
             spies: s.spies && typeof s.spies === "object" ? s.spies : {},
+            spyOps: Array.isArray(s.spyOps) ? s.spyOps : [],
             events: []
         };
         if (s.provinces.length !== G.provinces.length) {
@@ -3336,27 +3458,125 @@
         return until ? Math.max(0, until - monthIndex(G)) : 0;
     }
 
-    function spy(G, a, b) {
+    // Шпионы — люди: их нанимают за деньги и посылают в страну. Поймают — шпион пропал
+    const AGENT_COST = 12;
+    const AGENT_MAX = 6;
+
+    function agentsOf(G, id) {
+        const n = G.nations[id];
+        return n.agents === undefined ? 1 : n.agents;
+    }
+
+    function hireAgent(G, id) {
+        const n = G.nations[id];
+        const busy = (G.spyOps || []).filter(function (o) { return o.owner === id; }).length;
+        if (agentsOf(G, id) + busy >= AGENT_MAX) {
+            return { ok: false, why: "Шпионов уже " + AGENT_MAX + ", больше не нужно." };
+        }
+        if (n.gold < AGENT_COST) {
+            return { ok: false, why: "Шпион стоит " + money(AGENT_COST) + "." };
+        }
+        n.gold -= AGENT_COST;
+        n.agents = agentsOf(G, id) + 1;
+        return { ok: true, agents: n.agents };
+    }
+
+    // Шпион на задании: вернётся домой, когда задание кончится
+    function sendAgent(G, a, b, months, kind) {
+        G.spyOps = G.spyOps || [];
+        G.nations[a].agents = agentsOf(G, a) - 1;
+        G.spyOps.push({ owner: a, target: b, until: monthIndex(G) + months, kind: kind });
+    }
+
+    function agentsBack(G) {
+        const now = monthIndex(G);
+        (G.spyOps || []).forEach(function (o) {
+            if (o.until <= now && G.nations[o.owner] && G.nations[o.owner].alive) {
+                G.nations[o.owner].agents = agentsOf(G, o.owner) + 1;
+                G.events.push({ type: "agentBack", owner: o.owner, target: o.target });
+            }
+        });
+        G.spyOps = (G.spyOps || []).filter(function (o) { return o.until > now; });
+        G.nations.forEach(function (n) {
+            if (n.tradeCutUntil && n.tradeCutUntil <= now) {
+                n.tradeCutUntil = 0;
+                G._res = {};
+            }
+        });
+    }
+
+    function spyCaught(G, a, b, what) {
         const A = G.nations[a];
+        A.agents = agentsOf(G, a) - 1;
+        addRel(G, a, b, -25);
+        addLog(G, "В стране " + G.nations[b].name + " поймали шпиона из страны " + A.name + (what ? " (" + what + ")" : "") + ".", "dip", [a, b]);
+        return { ok: true, caught: true, rel: getRel(G, a, b) };
+    }
+
+    // Разведка: на год видны земли страны, её войска, торговые пути и столица
+    function spy(G, a, b) {
         const B = G.nations[b];
         if (!B || !B.alive || a === b) {
             return { ok: false, why: "Этой страны больше нет." };
         }
         if (spyLeft(G, b) > 0) {
-            return { ok: false, why: "Наши шпионы уже там." };
+            return { ok: false, why: "Наш шпион уже там." };
         }
-        if (A.gold < SPY_COST) {
-            return { ok: false, why: "Шпионы стоят " + money(SPY_COST) + "." };
+        if (agentsOf(G, a) <= 0) {
+            return { ok: false, why: "Свободных шпионов нет. Наймите шпиона." };
         }
-        A.gold -= SPY_COST;
         G.spies = G.spies || {};
         if (Math.random() < spyChance(G, a, b)) {
             G.spies[b] = monthIndex(G) + SPY_MONTHS;
+            sendAgent(G, a, b, SPY_MONTHS, "intel");
             return { ok: true, caught: false, months: SPY_MONTHS };
         }
-        addRel(G, a, b, -20);
-        addLog(G, "Шпионов из страны " + A.name + " поймали в стране " + B.name + ".", "dip", [a, b]);
-        return { ok: true, caught: true, rel: getRel(G, a, b) };
+        return spyCaught(G, a, b, "разведка");
+    }
+
+    // Диверсии: trade — перерезать их торговые пути на полгода, build — сжечь стройки,
+    // unrest — посеять смуту (настроение и порядок падают)
+    const SABOTAGE = {
+        trade: { name: "Перерезать торговлю", note: "их торговые пути встанут на полгода" },
+        build: { name: "Сжечь стройки", note: "все их стройки пропадут, казна потеряет" },
+        unrest: { name: "Посеять смуту", note: "народ злее, порядок ниже" }
+    };
+
+    function sabotage(G, a, b, kind) {
+        const A = G.nations[a];
+        const B = G.nations[b];
+        if (!B || !B.alive || a === b || !SABOTAGE[kind]) {
+            return { ok: false, why: "Нельзя." };
+        }
+        if (agentsOf(G, a) <= 0) {
+            return { ok: false, why: "Свободных шпионов нет. Наймите шпиона." };
+        }
+        const chance = Math.max(0.25, spyChance(G, a, b) - 0.15);
+        if (Math.random() >= chance) {
+            return spyCaught(G, a, b, SABOTAGE[kind].name.toLowerCase());
+        }
+        let text = "";
+        if (kind === "trade") {
+            B.tradeCutUntil = monthIndex(G) + 6;
+            G._res = {};
+            text = "Торговые пути страны " + B.name + " перерезаны на полгода.";
+        } else if (kind === "build") {
+            let n = 0;
+            G.provinces.forEach(function (p) {
+                if (p.owner === b && p.build) {
+                    p.build = null;
+                    n++;
+                }
+            });
+            B.gold = Math.max(0, B.gold - 10);
+            text = n ? "Сожжено строек: " + n + "." : "Строек не было, но казна пострадала.";
+        } else {
+            B.mood = Math.max(-100, (B.mood === undefined ? 20 : B.mood) - 30);
+            B.stability = Math.max(0, B.stability - 10);
+            text = "В стране " + B.name + " смута: народ недоволен.";
+        }
+        sendAgent(G, a, b, 2, "sabotage");
+        return { ok: true, caught: false, text: text };
     }
 
     // Кто для страны самая большая угроза (сильный недружелюбный сосед)
@@ -4442,6 +4662,7 @@
     }
 
     function monthTick(G) {
+        agentsBack(G);
         guardMonth(G);
         moodMonth(G);
         G.nations.forEach(function (n) {
@@ -4858,6 +5079,18 @@
         advanceDay: advanceDay,
         advanceHour: advanceHour,
         supplyInfo: supplyInfo,
+        CARGO_PER_SHIP: CARGO_PER_SHIP,
+        cargoUnits: cargoUnits,
+        cargoSpace: cargoSpace,
+        boardable: boardable,
+        embark: embark,
+        disembark: disembark,
+        AGENT_COST: AGENT_COST,
+        AGENT_MAX: AGENT_MAX,
+        agentsOf: agentsOf,
+        hireAgent: hireAgent,
+        SABOTAGE: SABOTAGE,
+        sabotage: sabotage,
         RES_KEYS: RES_KEYS,
         resAccess: resAccess,
         hasRes: hasRes,

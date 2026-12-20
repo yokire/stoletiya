@@ -2211,7 +2211,8 @@
                     return;
                 }
                 const mineRoute = a === G.player || b === G.player;
-                if (!mineRoute && !(nationKnown(a) && nationKnown(b))) {
+                const spied = C.spyLeft(G, a) > 0 || C.spyLeft(G, b) > 0;
+                if (!mineRoute && !spied && !(nationKnown(a) && nationKnown(b))) {
                     return;
                 }
                 const path = C.tradeRoute(G, a, b);
@@ -2275,6 +2276,35 @@
                     }
                 }
                 ctx.restore();
+            });
+        }
+
+        // Столицы стран, где сидят наши шпионы, светятся
+        if (G.player >= 0) {
+            const pulse = (Math.sin(performance.now() / 400) + 1) / 2;
+            G.nations.forEach(function (n) {
+                if (!n.alive || n.id === G.player || C.spyLeft(G, n.id) <= 0 || n.capital < 0) {
+                    return;
+                }
+                const cp = G.provinces[n.capital];
+                const s0 = toScreen(cp.x, cp.y);
+                ctx.save();
+                const g = ctx.createRadialGradient(s0[0], s0[1], 2, s0[0], s0[1], 34 + pulse * 10);
+                g.addColorStop(0, "rgba(255,214,74,0.75)");
+                g.addColorStop(1, "rgba(255,214,74,0)");
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(s0[0], s0[1], 34 + pulse * 10, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = "rgba(255,226,120," + (0.5 + pulse * 0.5) + ")";
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(s0[0], s0[1], 14 + pulse * 6, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+                if (!paused) {
+                    needDraw = true;
+                }
             });
         }
 
@@ -2479,7 +2509,7 @@
             }
             drawShip(s0[0] - 5 * kz, s0[1], kz, nation(f.owner).color, true);
             drawShip(s0[0] + 6 * kz, s0[1] + 3 * kz, kz * 0.8, nation(f.owner).color, true);
-            drawBadge(s0[0], s0[1] + 13 * kz, "⚔ " + f.ships, isSelF ? "#fff3c4" : nation(f.owner).color, own, 1);
+            drawBadge(s0[0], s0[1] + 13 * kz, "⚔ " + f.ships + ((f.cargo || []).length && (own || seaVisible(f.sea)) ? " · ♟" + C.cargoUnits(f) : ""), isSelF ? "#fff3c4" : nation(f.owner).color, own, 1);
             tokens.push({ kind: "fleet", id: f.id, x: s0[0] - 16 * kz, y: s0[1] - 16 * kz, w: 32 * kz, h: 36 * kz });
             if (f.path.length && !paused) {
                 needDraw = true;
@@ -3282,7 +3312,8 @@
             if (f && f.owner === G.player) {
                 clearSel();
                 sel = { kind: "fleet", id: f.id };
-                els.hint.innerHTML = "Нажмите на море, куда плыть. <button class='g-btn' id='cancelMoveBtn' type='button'>Отмена</button>";
+                els.hint.innerHTML = ((f.cargo || []).length ? "Нажмите на море, куда плыть, или на берег, чтобы высадить десант." : "Нажмите на море, куда плыть.") +
+                    " <button class='g-btn' id='cancelMoveBtn' type='button'>Отмена</button>";
                 els.hint.hidden = false;
                 $("cancelMoveBtn").addEventListener("click", function () {
                     clearSel();
@@ -3295,10 +3326,23 @@
         // Выбран флот: плывём в море, куда нажали
         if (sel && sel.kind === "fleet") {
             const fid = sel.id;
+            const fl = fleetById(fid);
             if (hit.sea >= 0) {
                 const r = C.moveFleet(G, G.player, fid, hit.sea);
                 toast(r.ok ? "Флот плывёт в " + G.seas[hit.sea].name + ": " + hoursText(r.hours) + "." : r.why);
                 save();
+            } else if (fl && (fl.cargo || []).length && hit.prov >= 0) {
+                const r = C.disembark(G, G.player, fid, hit.prov);
+                if (r.ok) {
+                    sfx("battle");
+                    toast(r.landed ? "Десант высадился в " + G.provinces[hit.prov].name + ": " + r.landed + " отр." : "Десант разбит при высадке.");
+                    refreshFog();
+                    paintDirty();
+                    updateHud();
+                    save();
+                } else {
+                    toast(r.why);
+                }
             } else {
                 toast("Флот плавает только по морю.");
             }
@@ -3499,8 +3543,14 @@
         let html = '<div class="g-owner">' + flag(f.owner) + "<span>" + esc(nameOf(f.owner)) + "</span></div>";
         html += row("Военных кораблей", fmt(f.ships));
         html += row(f.path.length ? "Плывёт в" : "Стоит в", esc(G.seas[f.path.length ? f.path[f.path.length - 1] : f.sea].name));
+        const cargo = f.cargo || [];
+        html += row("Войско на борту", cargo.length ? fmt(C.cargoUnits(f)) + " отр. (мест ещё " + C.cargoSpace(f) + ")" : "нет (мест " + C.cargoSpace(f) + ")");
         if (own) {
-            html += '<p class="g-note">Нажмите на флот, потом на море, куда плыть. Флот бьётся с вражескими кораблями, перекрывает их торговлю, а войска высаживаются с моря в полную силу, если рядом свой флот.</p>';
+            html += '<p class="g-note">Нажмите на флот, потом на море, куда плыть. Флот бьётся с вражескими кораблями и перекрывает их торговлю. На корабль садится ' + C.CARGO_PER_SHIP +
+                " отр.: подведите флот к своему берегу, где стоит войско, и в панели войска нажмите «Погрузить на флот».</p>";
+            if (cargo.length) {
+                html += '<p class="g-note"><b>Десант:</b> выберите флот и нажмите на берег, где высадиться. На чужом берегу будет бой (с флотом рядом — в полную силу).</p>';
+            }
         }
         openSide("fleet", own ? "Ваш флот" : "Чужой флот", html, id);
     }
@@ -3772,6 +3822,10 @@
             }
             html += "</div><div class=\"g-actions\">";
             html += '<button class="g-btn" data-act="split" data-arg="' + a.id + '"' + (a.units >= 2 ? "" : " disabled") + ">Разделить 50 / 50</button>";
+            const ships = C.boardable(G, a);
+            if (ships.length) {
+                html += '<button class="g-btn g-primary" data-act="embark" data-arg="' + a.id + ":" + ships[0].id + '">⛵ Погрузить на флот</button>';
+            }
             const hp = G.provinces[S[a.at].region];
             if (!a.path.length && hp.owner === G.player && a.at === hp.city) {
                 html += '<button class="g-btn" data-act="disband" data-arg="' + a.id + '">Оставить в городе</button>';
@@ -3864,6 +3918,27 @@
         return html;
     }
 
+    // Шпионы против страны: разведка и диверсии
+    function spyHtml(id) {
+        const meId = G.player;
+        const free = C.agentsOf(G, meId);
+        const ch = Math.round(C.spyChance(G, meId, id) * 100);
+        const chS = Math.max(25, ch - 15);
+        const left = C.spyLeft(G, id);
+        let html = row("Свободных шпионов", free + (free ? "" : " — наймите в разделе «Страна»"));
+        if (left > 0) {
+            html += '<p class="g-note">Наш шпион там ещё ' + left + " мес.: видны их земли, войска, торговые пути, а столица светится на карте.</p>";
+        } else {
+            html += '<button class="g-btn" data-act="spy" data-arg="' + id + '"' + (free > 0 ? "" : " disabled") + ">🔍 Разведка на год · успех " + ch + "%</button>";
+        }
+        Object.keys(C.SABOTAGE).forEach(function (k) {
+            html += '<button class="g-btn" data-act="sab" data-arg="' + id + ":" + k + '"' + (free > 0 ? "" : " disabled") + ">💥 " + C.SABOTAGE[k].name + " · " + chS + "%</button>";
+        });
+        html += '<p class="g-note">Диверсия: ' + Object.keys(C.SABOTAGE).map(function (k) { return C.SABOTAGE[k].name.toLowerCase() + " — " + C.SABOTAGE[k].note; }).join("; ") +
+            ". Если шпиона поймают, он пропадёт, а отношения испортятся. После задания шпион возвращается домой.</p>";
+        return html;
+    }
+
     function renderNation(id) {
         const n = nation(id);
         const meId = G.player;
@@ -3918,19 +3993,18 @@
                 (trib > 0 ? "Мир с данью: взять " + money(trib) : "Потребовать дань (сначала побеждайте)") + "</button>";
             html += '<button class="g-btn" data-act="showNation" data-arg="' + id + '">Показать на карте</button>';
             html += "</div>";
+            html += '<div class="g-group">Шпионы на войне</div><div class="g-actions">' + spyHtml(id) + "</div>";
         } else {
-            const tabs = [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["war", "Война"]];
+            const tabs = [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["spy", "Шпионы"], ["war", "Война"]];
             html += '<div class="g-tabs">' + tabs.map(function (t) {
                 return '<button class="g-tab' + (t[0] === tab ? " active" : "") + '" data-act="ntab" data-arg="' + id + ":" + t[0] + '">' + t[1] + "</button>";
             }).join("") + "</div>";
             html += '<div class="g-actions">';
             if (tab === "rel") {
                 html += '<button class="g-btn" data-act="gift" data-arg="' + id + '"' + (me().gold >= 25 ? "" : " disabled") + ">Подарок · " + money(25) + " · отношения +</button>";
-                if (spyMonths <= 0) {
-                    html += '<button class="g-btn" data-act="spy" data-arg="' + id + '"' + (me().gold >= C.SPY_COST ? "" : " disabled") + ">Заслать шпионов · " + money(C.SPY_COST) +
-                        " · успех " + Math.round(C.spyChance(G, meId, id) * 100) + "%</button>";
-                }
                 html += '<button class="g-btn" data-act="showNation" data-arg="' + id + '">Показать на карте</button>';
+            } else if (tab === "spy") {
+                html += spyHtml(id);
             } else if (tab === "trade") {
                 const val = C.tradeDealValue(G, id);
                 if (C.trading(G, meId, id)) {
@@ -4040,6 +4114,21 @@
 
     /* ---------- Держава ---------- */
 
+    function agentsHtml() {
+        const n = me();
+        const free = C.agentsOf(G, G.player);
+        const ops = (G.spyOps || []).filter(function (o) { return o.owner === G.player; });
+        let html = '<div class="g-group">Шпионы</div>';
+        html += row("Свободных", free);
+        ops.forEach(function (o) {
+            const left = Math.max(0, o.until - (G.year * 12 + G.month));
+            html += row(o.kind === "intel" ? "Разведка: " + esc(nation(o.target).name) : "Диверсия: " + esc(nation(o.target).name), "вернётся через " + left + " мес.");
+        });
+        html += '<p class="g-note">Шпиона посылают из окна страны (раздел «Шпионы»): разведка показывает её земли, войска, торговые пути и столицу, диверсии режут торговлю, жгут стройки и сеют смуту.</p>';
+        html += '<div class="g-actions"><button class="g-btn" data-act="hireAgent"' + (n.gold >= C.AGENT_COST ? "" : " disabled") + ">Нанять шпиона · " + moneyShort(C.AGENT_COST) + "</button></div>";
+        return html;
+    }
+
     function generalsHtml() {
         const n = me();
         const list = C.generalsOf(G, G.player).sort(function (a, b) { return b.level - a.level; });
@@ -4107,6 +4196,7 @@
             html += '<p class="g-note">Песочница: без конца игры и без победы. Стройте и воюйте сколько хотите.</p>';
         }
         html += moodHtml();
+        html += agentsHtml();
         html += generalsHtml();
         return html;
     }
@@ -4634,12 +4724,48 @@
                 if (!res.ok) {
                     showAnswer(res.why, false);
                 } else if (res.caught) {
-                    showAnswer("Шпионов поймали. Отношения упали до " + res.rel + ".", false);
+                    showAnswer("Шпиона поймали. Он пропал, отношения упали до " + res.rel + ".", false);
                 } else {
-                    showAnswer("Шпионы на месте. Целый год вы видите земли и войска этой страны.", true);
+                    showAnswer("Шпион на месте. Целый год видны их земли, войска, торговые пути и столица.", true);
                 }
                 afterAction();
                 return;
+            case "sab": {
+                const parts = String(arg).split(":");
+                const tid = Number(parts[0]);
+                res = C.sabotage(G, G.player, tid, parts[1]);
+                openSide("nation", nation(tid).name, renderNation(tid), tid);
+                if (!res.ok) {
+                    showAnswer(res.why, false);
+                } else if (res.caught) {
+                    showAnswer("Шпиона поймали. Он пропал, отношения упали до " + res.rel + ".", false);
+                } else {
+                    sfx("alert");
+                    showAnswer("Диверсия удалась! " + res.text + " Шпион вернётся через 2 месяца.", true);
+                }
+                afterAction();
+                return;
+            }
+            case "hireAgent":
+                res = C.hireAgent(G, G.player);
+                toast(res.ok ? "Нанят шпион. Свободных шпионов: " + res.agents + "." : res.why);
+                afterAction();
+                openSide("realm", "Ваша страна", renderRealm());
+                return;
+            case "embark": {
+                const parts = String(arg).split(":");
+                res = C.embark(G, G.player, Number(parts[0]), Number(parts[1]));
+                if (!res.ok) {
+                    toast(res.why);
+                    return;
+                }
+                clearSel();
+                toast("Войско на кораблях. Выберите флот, плывите и нажмите на берег, где высадиться.");
+                showFleet(Number(parts[1]));
+                draw();
+                save();
+                return;
+            }
             case "gift":
                 res = C.gift(G, G.player, id);
                 openSide("nation", nation(id).name, renderNation(id), id);
@@ -4880,6 +5006,8 @@
                     toast("Гражданская война в " + nation(e.nation).name + ".");
                 }
                 G.mapDirty = true;
+            } else if (e.type === "agentBack" && e.owner === meId) {
+                toast("Шпион вернулся домой из страны " + nation(e.target).name + ".");
             } else if (e.type === "genup" && e.owner === meId) {
                 toast("Полководец " + e.name + " получил уровень " + e.level + ".");
             } else if (e.type === "gendied" && e.owner === meId) {
@@ -5196,7 +5324,12 @@
             startDemo();
         }
         const saved = hasSave();
-        let html = '<div class="g-title">Столетия</div>' +
+        // Герб: корона над скрещёнными мечами, светится белым
+        let html = '<span class="g-emblem" aria-hidden="true"><svg viewBox="0 0 64 64">' +
+            '<path d="M14 26l8 7 10-14 10 14 8-7-4 18H18z"/><path d="M18 48h28"/><circle cx="32" cy="34" r="2.4"/>' +
+            '<circle cx="14" cy="24" r="2"/><circle cx="32" cy="16" r="2"/><circle cx="50" cy="24" r="2"/>' +
+            '<path d="M10 58l16-12M54 58L38 46M8 56l4 4M56 56l-4 4"/></svg></span>' +
+            '<div class="g-title">Столетия</div>' +
             '<p class="g-sub">Геополитическая стратегия: державы, торговля, войны и союзы. Пока вы в меню, мир на фоне живёт сам.</p>';
         html += '<div class="g-menu g-main-menu">';
         if (saved) {
@@ -5340,7 +5473,6 @@
         html += '<p class="g-note">Без линий области чище и лучше видны.</p>';
         html += '<div class="g-group">Экран</div><div class="g-actions">';
         html += '<button class="g-btn" id="stFull">' + (document.fullscreenElement ? "Выйти из полного экрана" : "Полный экран") + "</button>";
-        html += '<button class="g-btn" id="stTheme">Светлая / тёмная тема</button>';
         html += "</div>";
         html += '<button class="g-btn g-link" id="stBack">← Назад</button>';
         openDialog(html);
@@ -5387,7 +5519,6 @@
             } catch (e) {}
             setTimeout(showSettings, 300);
         });
-        $("stTheme").addEventListener("click", toggleTheme);
     }
 
     function toggleTheme() {
