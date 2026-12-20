@@ -776,17 +776,21 @@ func find_path(owner: int, from: int, to: int) -> Array:
 		return []
 	if not can_enter(owner, to):
 		return []
+	# Разные куски суши (другой материк или остров) — пешком не дойти, сразу отказ
+	var comp := _land_comp()
+	if comp[from] != comp[to]:
+		return []
+	# A* с двоичной кучей: быстро даже на большой карте
+	var S: Array = w["subs"]
+	var T: Dictionary = S[to]
 	var dist := {from: 0.0}
 	var prev := {}
-	var open: Array = [from]
 	var done := {}
-	while open.size() > 0:
-		var best_i := 0
-		for i in open.size():
-			if dist[open[i]] < dist[open[best_i]]:
-				best_i = i
-		var cur: int = open[best_i]
-		open.remove_at(best_i)
+	var heap_k: Array = [0.0]
+	var heap_v: Array = [from]
+	while heap_v.size() > 0:
+		var cur: int = heap_v[0]
+		_heap_pop(heap_k, heap_v)
 		if done.has(cur):
 			continue
 		done[cur] = true
@@ -795,14 +799,16 @@ func find_path(owner: int, from: int, to: int) -> Array:
 		# Через чужие враждебные поселения проходим только к цели
 		if cur != from and not _passable(owner, cur):
 			continue
-		for nb in w["subs"][cur].nb:
+		for nb in S[cur].nb:
 			if done.has(nb) or not can_enter(owner, nb):
 				continue
 			var nd: float = dist[cur] + edge_hours(cur, nb)
 			if not dist.has(nb) or nd < dist[nb]:
 				dist[nb] = nd
 				prev[nb] = cur
-				open.append(nb)
+				var B: Dictionary = S[nb]
+				var h := Vector2(B.x - T.x, B.y - T.y).length() * 0.17
+				_heap_push(heap_k, heap_v, nd + h, nb)
 	if not prev.has(to):
 		return []
 	var path: Array = [to]
@@ -811,6 +817,78 @@ func find_path(owner: int, from: int, to: int) -> Array:
 		c = prev[c]
 		path.push_front(c)
 	return path
+
+
+func _heap_push(k: Array, v: Array, key: float, val: int) -> void:
+	k.append(key)
+	v.append(val)
+	var i: int = k.size() - 1
+	while i > 0:
+		var p: int = (i - 1) / 2
+		if k[p] <= k[i]:
+			break
+		var tk = k[p]
+		k[p] = k[i]
+		k[i] = tk
+		var tv = v[p]
+		v[p] = v[i]
+		v[i] = tv
+		i = p
+
+
+func _heap_pop(k: Array, v: Array) -> void:
+	var last: int = k.size() - 1
+	k[0] = k[last]
+	v[0] = v[last]
+	k.resize(last)
+	v.resize(last)
+	var i := 0
+	var n := last
+	while true:
+		var l := i * 2 + 1
+		var r := l + 1
+		var m := i
+		if l < n and k[l] < k[m]:
+			m = l
+		if r < n and k[r] < k[m]:
+			m = r
+		if m == i:
+			break
+		var tk = k[m]
+		k[m] = k[i]
+		k[i] = tk
+		var tv = v[m]
+		v[m] = v[i]
+		v[i] = tv
+		i = m
+
+
+var _comp_cache := PackedInt32Array()
+
+
+## Номер куска суши для каждого поселения (по соседству по суше)
+func _land_comp() -> PackedInt32Array:
+	if _comp_cache.size() == w["subs"].size():
+		return _comp_cache
+	var S: Array = w["subs"]
+	var comp := PackedInt32Array()
+	comp.resize(S.size())
+	comp.fill(-1)
+	var c := 0
+	for sb in S:
+		if comp[sb.id] >= 0:
+			continue
+		var stack: Array = [sb.id]
+		comp[sb.id] = c
+		while stack.size() > 0:
+			var q: int = stack.pop_back()
+			for nb in S[q].nb:
+				if comp[nb] < 0:
+					comp[nb] = c
+					stack.append(nb)
+		c += 1
+	_comp_cache = comp
+	return comp
 
 
 ## Своё или союзное поселение, либо уже занятое нами: идём не останавливаясь
@@ -846,6 +924,20 @@ func order_move(a: Dictionary, dest: int) -> Dictionary:
 func hour() -> void:
 	_move_armies()
 	update_vis()
+	# Военный ИИ разнесён по часам: одна страна за раз, без рывка в начале месяца
+	_hour_n += 1
+	if _hour_n % 40 == 0:
+		var ids: Array = []
+		for n in w["nations"]:
+			if n.alive and n.id != game.player:
+				ids.append(n.id)
+		if ids.size() > 0:
+			_ai_turn = (_ai_turn + 1) % ids.size()
+			_ai_military(ids[_ai_turn])
+
+
+var _hour_n := 0
+var _ai_turn := 0
 
 
 func _move_armies() -> void:
@@ -1329,8 +1421,6 @@ func month() -> void:
 			_ai_economy(id)
 		if id % 12 == game.month:
 			_ai_diplomacy(id)
-		if (id + game.month) % 2 == 1:
-			_ai_military(id)
 	if game.month == 0:
 		_year()
 

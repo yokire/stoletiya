@@ -26,7 +26,14 @@ var preview_bad := false
 var preview_from := -1
 var _img: Image
 var _sub_l: Array = []
-var _tokens: Array = []             # {kind, id, pos(world), r(экран)}
+var _gtok: Array = []               # войска в городах: {kind, id, pos(world), r(экран)}
+var _atok: Array = []               # войска в поле
+var _static_rect := Rect2()
+var _sub_r: Array = []
+var _prov_r: Array = []
+var _coast_r: Array = []
+var _nation_r: Array = []
+var _static_zoom := 0.0
 var _borders_dirty := false
 var _borders_at := 0.0
 var _drag_tok: Dictionary = {}
@@ -53,6 +60,9 @@ var _font: Font
 
 # Ввод
 var _dragging := false
+var _pan_btn := false
+## Рамка выбора левой кнопкой (во время игры); при выборе страны левая кнопка двигает карту
+var mode_select := false
 var _press_pos := Vector2.ZERO
 var _moved := false
 var _touches := {}
@@ -230,6 +240,7 @@ func update_province(pid: int, owner_changed := false) -> void:
 	_tex.update(_img)
 	if owner_changed:
 		_borders_dirty = true
+		_light_dirty = true
 	if selected == pid:
 		_sel_b = _province_outline(pid)
 		_sel_l = _smooth_chains(_sel_b)
@@ -237,15 +248,41 @@ func update_province(pid: int, owner_changed := false) -> void:
 
 
 func _process(_delta: float) -> void:
+	# Карту можно двигать клавишами WASD и стрелками
+	var fo := get_viewport().gui_get_focus_owner()
+	if camera and not (fo is LineEdit or fo is TextEdit):
+		var dir := Vector2.ZERO
+		if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+			dir.x -= 1
+		if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+			dir.x += 1
+		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+			dir.y -= 1
+		if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+			dir.y += 1
+		if dir != Vector2.ZERO:
+			camera.position += dir.normalized() * 700.0 * _delta / camera.zoom.x
+			_clamp()
 	if _borders_dirty and Time.get_ticks_msec() / 1000.0 - _borders_at > 1.0:
 		_borders_dirty = false
 		_borders_at = Time.get_ticks_msec() / 1000.0
+		var _tb := Time.get_ticks_usec()
 		_build_borders()
 		_build_labels()
-		if light_mode != "":
+		if light_mode != "" and _light_dirty:
+			_light_dirty = false
 			_build_light()
+		_bench_add("borders_us", Time.get_ticks_usec() - _tb)
 	if game and not game.paused:
-		_redraw()
+		_redraw_dyn()
+	# Камера ушла за запас неподвижного слоя — перерисовать его
+	if camera and _static_zoom > 0:
+		var v := _view_rect()
+		if not _static_rect.encloses(v) or absf(_static_zoom - camera.zoom.x) > 0.0001:
+			var top := get_node_or_null("Top")
+			if top:
+				top.queue_redraw()
+				_static_zoom = camera.zoom.x
 
 
 ## Границы поселений внутри провинций: видны при сильном приближении
@@ -268,6 +305,7 @@ func _build_sub_borders() -> void:
 				segs.append(Vector2(x, y + 1) * CELL)
 				segs.append(Vector2(x + 1, y + 1) * CELL)
 	_sub_l = _smooth_chains(segs)
+	_sub_r = _rects(_sub_l)
 
 
 ## Бумага: пятна и волокна старого пергамента, умножаются на краски
@@ -312,29 +350,76 @@ func _build_paper() -> void:
 	top.z_index = 2
 	top.draw.connect(_draw_top.bind(top))
 	add_child(top)
+	var dyn := Node2D.new()
+	dyn.name = "Dyn"
+	dyn.z_index = 3
+	dyn.draw.connect(_draw_dyn.bind(dyn))
+	add_child(dyn)
 
 
 # ---------- Границы ----------
 
-func _build_borders() -> void:
+## Линии между каждой парой соседних областей считаются один раз при загрузке.
+## Когда меняется хозяин земли, линии только переносятся между «границами стран» и «границами областей».
+var _pairs: Dictionary = {}          # ключ пары → {a, b, l: цепочки, r: рамки}
+
+
+func _build_pairs() -> void:
 	var W: int = world["W"]
 	var H: int = world["H"]
 	var po: PackedInt32Array = world["prov_of"]
-	var P: Array = world["provinces"]
-	_coast = PackedVector2Array()
-	_nation_b = PackedVector2Array()
-	_prov_b = PackedVector2Array()
+	var segs := {}
 	for y in H:
 		for x in W:
 			var i := y * W + x
 			var a := po[i]
 			if x + 1 < W:
-				_edge(a, po[i + 1], Vector2(x + 1, y), Vector2(x + 1, y + 1), P)
+				var b := po[i + 1]
+				if a != b:
+					_pair_seg(segs, a, b, Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL)
 			if y + 1 < H:
-				_edge(a, po[i + W], Vector2(x, y + 1), Vector2(x + 1, y + 1), P)
-	_coast_l = _smooth_chains(_coast)
-	_nation_l = _smooth_chains(_nation_b)
-	_prov_l = _smooth_chains(_prov_b)
+				var b2 := po[i + W]
+				if a != b2:
+					_pair_seg(segs, a, b2, Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL)
+	_pairs.clear()
+	for key in segs:
+		var e: Dictionary = segs[key]
+		var l := _smooth_chains(e.s)
+		_pairs[key] = {"a": e.a, "b": e.b, "l": l, "r": _rects(l)}
+
+
+func _pair_seg(segs: Dictionary, a: int, b: int, v1: Vector2, v2: Vector2) -> void:
+	var lo := mini(a, b)
+	var hi := maxi(a, b)
+	var key := (lo + 1) * 8192 + hi + 1
+	if not segs.has(key):
+		segs[key] = {"a": lo, "b": hi, "s": PackedVector2Array()}
+	var arr: PackedVector2Array = segs[key].s
+	arr.append(v1)
+	arr.append(v2)
+	segs[key].s = arr
+
+
+func _build_borders() -> void:
+	if _pairs.is_empty():
+		_build_pairs()
+	_coast_l = []
+	_nation_l = []
+	_prov_l = []
+	_coast_r = []
+	_nation_r = []
+	_prov_r = []
+	for key in _pairs:
+		var e: Dictionary = _pairs[key]
+		if e.a < 0:
+			_coast_l.append_array(e.l)
+			_coast_r.append_array(e.r)
+		elif _owner_of(e.a) != _owner_of(e.b):
+			_nation_l.append_array(e.l)
+			_nation_r.append_array(e.r)
+		else:
+			_prov_l.append_array(e.l)
+			_prov_r.append_array(e.r)
 
 
 ## Отрезки клеток → цепочки → сглаживание Чайкина: границы без «лесенки»
@@ -510,6 +595,14 @@ func _redraw() -> void:
 	var top := get_node_or_null("Top")
 	if top:
 		top.queue_redraw()
+	_redraw_dyn()
+
+
+## Перерисовать только войска и пути
+func _redraw_dyn() -> void:
+	var dyn := get_node_or_null("Dyn")
+	if dyn:
+		dyn.queue_redraw()
 
 
 func _draw() -> void:
@@ -526,11 +619,30 @@ func _zoom() -> float:
 	return camera.zoom.x if camera else 1.0
 
 
+var bench := {}
+
+
+func _bench_add(k: String, us: int) -> void:
+	var b: Array = bench.get(k, [0, 0])
+	bench[k] = [b[0] + 1, b[1] + us]
+
+
 func _draw_top(ci: CanvasItem) -> void:
+	var _t0 := Time.get_ticks_usec()
+	_draw_top_real(ci)
+	_bench_add("top_us", Time.get_ticks_usec() - _t0)
+
+
+func _draw_top_real(ci: CanvasItem) -> void:
 	if not _tex:
 		return
 	var z := _zoom()
 	var k := 1.0 / z
+	# Неподвижный слой рисуется с запасом вокруг экрана и не перерисовывается при каждом сдвиге
+	var view := _view_rect().grow(_view_rect().size.x * 0.6)
+	_static_rect = view
+	_static_zoom = z
+
 	# Рамка листа со шкалой
 	var ms := map_size()
 	var b := 10.0
@@ -552,15 +664,27 @@ func _draw_top(ci: CanvasItem) -> void:
 	# Границы: провинции тонко, берега темнее, страны со светлой каймой
 	# Провинции внутри области: тонкая линия всегда
 	var pa := clampf((z - 0.6) / 1.2, 0.25, 0.6)
-	for l in _sub_l:
-		ci.draw_polyline(l, Color(0.2, 0.15, 0.1, pa), 0.7 * k, true)
+	for li in _sub_l.size():
+		if not view.intersects(_sub_r[li]):
+			continue
+		var l: PackedVector2Array = _sub_l[li]
+		ci.draw_polyline(l, Color(0.2, 0.15, 0.1, pa), -1.0, false)
 	# Области: светлая кайма и тёмная линия
-	for l in _prov_l:
-		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.3), 2.6 * k, true)
+	for li in _prov_l.size():
+		if not view.intersects(_prov_r[li]):
+			continue
+		var l: PackedVector2Array = _prov_l[li]
+		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.3), 2.6 * k, false)
 		ci.draw_polyline(l, Color(0.16, 0.11, 0.07, 0.75), 1.25 * k, true)
-	for l in _coast_l:
+	for li in _coast_l.size():
+		if not view.intersects(_coast_r[li]):
+			continue
+		var l: PackedVector2Array = _coast_l[li]
 		ci.draw_polyline(l, Color(0.24, 0.17, 0.1, 0.85), 1.4 * k, true)
-	for l in _nation_l:
+	for li in _nation_l.size():
+		if not view.intersects(_nation_r[li]):
+			continue
+		var l: PackedVector2Array = _nation_l[li]
 		ci.draw_polyline(l, Color(1, 0.97, 0.89, 0.5), 3.8 * k, true)
 		ci.draw_polyline(l, Color(0.16, 0.12, 0.1, 0.95), 1.8 * k, true)
 	for l in _sub_sel_l:
@@ -568,11 +692,10 @@ func _draw_top(ci: CanvasItem) -> void:
 	for l in _sel_l:
 		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
 		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
-	var view := _view_rect()
 	_draw_peaks(ci, view, z)
 	if light_mode != "":
 		_draw_light(ci, view, z, k)
-	_tokens.clear()
+	_gtok.clear()
 	var P: Array = world["provinces"]
 	var S: Array = world["subs"]
 	# Ресурсы областей: значок в кружке
@@ -622,22 +745,6 @@ func _draw_top(ci: CanvasItem) -> void:
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
-	# Путь выбранных войск и предпросмотр пути
-	for aid in sel_armies:
-		var a: Dictionary = game.sim.army_by_id(aid)
-		if a.is_empty() or a.path.is_empty():
-			continue
-		var pts := PackedVector2Array([army_pos(a)])
-		for sid in a.path:
-			pts.append(_sub_pos(sid))
-		ci.draw_polyline(pts, Color(0, 0, 0, 0.4), 4.5 * k, true)
-		_dashed(ci, pts, Color("#fff3c4"), 2.4 * k, 9 * k)
-	if preview.size() > 0 and preview_from >= 0:
-		var pts2 := PackedVector2Array([_sub_pos(preview_from)])
-		for sid in preview:
-			pts2.append(_sub_pos(sid))
-		_dashed(ci, pts2, Color(1, 0.47, 0.47, 0.95) if preview_bad else Color(0.67, 1, 0.75, 0.95), 2.6 * k, 7 * k)
-		ci.draw_circle(pts2[pts2.size() - 1], 5 * k, Color(1, 0.47, 0.47) if preview_bad else Color(0.67, 1, 0.75))
 	# Войска в городах: значок у города, при приближении
 	if z >= 1.3:
 		var fs := 12
@@ -659,8 +766,51 @@ func _draw_top(ci: CanvasItem) -> void:
 			ci.draw_rect(rect, Color(1, 0.98, 0.93, 0.95))
 			ci.draw_rect(rect, oc.darkened(0.2), false, 1.6)
 			ci.draw_string(_font, Vector2(-tw / 2, 4.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.12, 0.09, 0.06))
-			_tokens.append({"kind": "garrison", "id": p.id, "pos": pos, "r": maxf(14.0, tw / 2 + 6)})
+			_gtok.append({"kind": "garrison", "id": p.id, "pos": pos, "r": maxf(14.0, tw / 2 + 6)})
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	_draw_geo(ci, view, z, k)
+	# Названия стран с флагами
+	for l in _labels:
+		var n: Dictionary = world["nations"][l.id]
+		var size: float = l.size
+		var screen_size := size * z
+		if screen_size < 8 or z >= 1.6:
+			continue
+		var fsz := int(size)
+		var text: String = " ".join(n.base.to_upper().split(""))
+		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
+		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.35)
+		ci.draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55))
+		ci.draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.8))
+		var fh := size * 0.7
+		Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
+
+
+## Подвижный слой: войска в поле, пути, рамка выбора. Перерисовывается каждый кадр, пока идёт время
+func _draw_dyn(ci: CanvasItem) -> void:
+	if not _tex:
+		return
+	var _t0 := Time.get_ticks_usec()
+	var z := _zoom()
+	var k := 1.0 / z
+	var view := _view_rect()
+	_atok.clear()
+	# Путь выбранных войск и предпросмотр пути
+	for aid in sel_armies:
+		var a: Dictionary = game.sim.army_by_id(aid)
+		if a.is_empty() or a.path.is_empty():
+			continue
+		var pts := PackedVector2Array([army_pos(a)])
+		for sid in a.path:
+			pts.append(_sub_pos(sid))
+		ci.draw_polyline(pts, Color(0, 0, 0, 0.4), 4.5 * k, true)
+		_dashed(ci, pts, Color("#fff3c4"), 2.4 * k, 9 * k)
+	if preview.size() > 0 and preview_from >= 0:
+		var pts2 := PackedVector2Array([_sub_pos(preview_from)])
+		for sid in preview:
+			pts2.append(_sub_pos(sid))
+		_dashed(ci, pts2, Color(1, 0.47, 0.47, 0.95) if preview_bad else Color(0.67, 1, 0.75, 0.95), 2.6 * k, 7 * k)
+		ci.draw_circle(pts2[pts2.size() - 1], 5 * k, Color(1, 0.47, 0.47) if preview_bad else Color(0.67, 1, 0.75))
 	# Войска в поле: фигурки цвета страны
 	for a in world.get("armies", []):
 		var pos := army_pos(a)
@@ -680,7 +830,7 @@ func _draw_top(ci: CanvasItem) -> void:
 		ci.draw_rect(rect, Color("#fff3c4") if picked else Color(1, 0.98, 0.93, 0.95))
 		ci.draw_rect(rect, (n.color as Color).darkened(0.25), false, 1.6)
 		ci.draw_string(_font, Vector2(-tw / 2, 20.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.12, 0.09, 0.06))
-		_tokens.append({"kind": "army", "id": a.id, "pos": pos, "r": 18.0})
+		_atok.append({"kind": "army", "id": a.id, "pos": pos, "r": 18.0})
 	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	if not _drag_tok.is_empty():
 		var start: Vector2 = _drag_tok.pos
@@ -689,22 +839,7 @@ func _draw_top(ci: CanvasItem) -> void:
 		var r0 := Rect2(_screen_to_world(_box_from), Vector2.ZERO).expand(_screen_to_world(_box_to))
 		ci.draw_rect(r0, Color(1, 0.85, 0.3, 0.12))
 		ci.draw_rect(r0, Color(1, 0.85, 0.3, 0.9), false, 1.2 * k)
-	_draw_geo(ci, view, z, k)
-	# Названия стран с флагами
-	for l in _labels:
-		var n: Dictionary = world["nations"][l.id]
-		var size: float = l.size
-		var screen_size := size * z
-		if screen_size < 8 or z >= 1.6:
-			continue
-		var fsz := int(size)
-		var text: String = " ".join(n.base.to_upper().split(""))
-		var tw := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
-		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.35)
-		ci.draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55))
-		ci.draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.8))
-		var fh := size * 0.7
-		Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
+	_bench_add("dyn_us", Time.get_ticks_usec() - _t0)
 
 
 # ---------- Камера ----------
@@ -791,14 +926,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				_press_pos = event.position
 				_drag_tok = {}
 				_boxing = false
+				_pan_btn = event.button_index != MOUSE_BUTTON_LEFT
 				if event.button_index == MOUSE_BUTTON_LEFT:
 					var t := token_at(event.position)
+					var touch: bool = event.device == InputEvent.DEVICE_ID_EMULATION
 					if _own_token(t) and not event.shift_pressed:
 						_drag_tok = t
-					elif event.shift_pressed or event.ctrl_pressed:
+					elif not touch and mode_select:
+						# Как на рабочем столе: левой кнопкой обвести рамкой свои войска
 						_boxing = true
 						_box_from = event.position
 						_box_to = event.position
+					else:
+						_pan_btn = true
 			else:
 				_dragging = false
 				var tok := _drag_tok
@@ -814,7 +954,7 @@ func _unhandled_input(event: InputEvent) -> void:
 							if a.owner == game.player and rr.has_point(army_pos(a)):
 								ids.append(a.id)
 						armies_boxed.emit(ids, event.shift_pressed)
-						_redraw()
+						_redraw_dyn()
 						return
 				if not _moved and event.shift_pressed:
 					var ts := token_at(event.position)
@@ -845,15 +985,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				_moved = true
 			if _moved and _boxing:
 				_box_to = event.position
-				_redraw()
+				_redraw_dyn()
 			elif _moved:
 				if not _drag_tok.is_empty():
 					_drag_now = _screen_to_world(event.position)
 					_update_preview_from_token(_drag_tok, sub_at_screen(event.position))
-				else:
+				elif _pan_btn:
 					camera.position -= event.relative / camera.zoom.x
 					_clamp()
-				_redraw()
+				_redraw_dyn()
 		elif sel_armies.size() > 0:
 			var h := sub_at_screen(event.position)
 			if h != hover:
@@ -891,7 +1031,7 @@ func _set_preview(owner: int, from: int, sub: int) -> void:
 	var path: Array = game.sim.find_path(owner, from, sub)
 	preview_bad = path.is_empty()
 	preview = path if not path.is_empty() else [sub]
-	_redraw()
+	_redraw_dyn()
 
 
 func _label(ci: CanvasItem, pos: Vector2, text: String, fs: int, k: float, col: Color, spaced: bool) -> void:
@@ -1085,8 +1225,9 @@ func token_at(sp: Vector2) -> Dictionary:
 	var k := 1.0 / camera.zoom.x
 	var best: Dictionary = {}
 	var best_d := INF
-	for i in range(_tokens.size() - 1, -1, -1):
-		var t: Dictionary = _tokens[i]
+	var all: Array = _gtok + _atok
+	for i in range(all.size() - 1, -1, -1):
+		var t: Dictionary = all[i]
 		var d: float = wp.distance_to(t.pos) / k
 		if d < t.r + 6 and d < best_d:
 			best_d = d
@@ -1187,6 +1328,7 @@ func _nation_named(text: String) -> bool:
 ## dip: выбранная страна светится золотом, союзники синим, враги красным, остальной мир темнеет.
 ## build: светятся только ваши земли и постройки в них.
 var light_mode := ""
+var _light_dirty := false
 var light_focus := -1
 var _light_img: Image
 var _light_tex: ImageTexture
@@ -1243,32 +1385,21 @@ func _build_light() -> void:
 		_light_tex.update(_light_img)
 	else:
 		_light_tex = ImageTexture.create_from_image(_light_img)
-	# Светящиеся края: граница каждой роли с внешним миром
-	var segs := [PackedVector2Array(), PackedVector2Array(), PackedVector2Array(), PackedVector2Array()]
-	for y in H:
-		for x in W:
-			var i := y * W + x
-			var a := po[i]
-			var ra: int = role[a] if a >= 0 else 0
-			if x + 1 < W:
-				var b := po[i + 1]
-				var rb: int = role[b] if b >= 0 else 0
-				if ra != rb:
-					var r := maxi(ra, rb) if mini(ra, rb) == 0 else ra
-					segs[r].append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
-					if mini(ra, rb) != 0:
-						segs[rb].append_array([Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL])
-			if y + 1 < H:
-				var b2 := po[i + W]
-				var rb2: int = role[b2] if b2 >= 0 else 0
-				if ra != rb2:
-					var r2 := maxi(ra, rb2) if mini(ra, rb2) == 0 else ra
-					segs[r2].append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
-					if mini(ra, rb2) != 0:
-						segs[rb2].append_array([Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL])
-	_glow_focus = _smooth_chains(segs[1])
-	_glow_allies = _smooth_chains(segs[2])
-	_glow_enemies = _smooth_chains(segs[3])
+	# Светящиеся края: граница каждой роли с внешним миром (по готовым линиям между областями)
+	var chains := [[], [], [], []]
+	for key in _pairs:
+		var e: Dictionary = _pairs[key]
+		var ra: int = role[e.a] if e.a >= 0 else 0
+		var rb: int = role[e.b] if e.b >= 0 else 0
+		if ra == rb:
+			continue
+		if ra != 0:
+			chains[ra].append_array(e.l)
+		if rb != 0:
+			chains[rb].append_array(e.l)
+	_glow_focus = chains[1]
+	_glow_allies = chains[2]
+	_glow_enemies = chains[3]
 
 
 func _glow(ci: CanvasItem, chains: Array, col: Color, k: float) -> void:
@@ -1378,3 +1509,14 @@ func _draw_build_glow(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
 			ci.draw_rect(Rect2(-14, 9, 28, 4), Color(0.08, 0.06, 0.03, 0.9))
 			ci.draw_rect(Rect2(-14, 9, 28 * done, 4), Color("#7fd38a"))
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+
+## Рамки линий границ: что вне экрана, не рисуется
+func _rects(chains: Array) -> Array:
+	var out: Array = []
+	for l in chains:
+		var r := Rect2(l[0], Vector2.ZERO)
+		for p in l:
+			r = r.expand(p)
+		out.append(r.grow(4))
+	return out

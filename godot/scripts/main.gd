@@ -41,6 +41,10 @@ var _history: Array = []
 
 
 func _ready() -> void:
+	# Кнопки не держат фокус: пробел всегда ставит паузу, а не нажимает последнюю кнопку
+	get_tree().node_added.connect(func(n):
+		if n is BaseButton:
+			n.focus_mode = Control.FOCUS_NONE)
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
@@ -54,12 +58,39 @@ func _ready() -> void:
 ## Для разработки: самопроверка и снимок экрана (STOLETIYA_SHOT=путь.png)
 func _run_test() -> void:
 	await _self_test()
+	if OS.has_environment("STOLETIYA_BENCH"):
+		await _bench()
 	var shot := OS.get_environment("STOLETIYA_SHOT")
 	if shot != "":
 		for _i in 8:
 			await get_tree().process_frame
 		get_viewport().get_texture().get_image().save_png(shot)
 		get_tree().quit()
+
+
+## Замер скорости: время идёт на 5×, считаем кадры и время рисования карты
+func _bench() -> void:
+	world["pending"].clear()
+	dialog.visible = false
+	_select_armies([])
+	_close_side()
+	game.speed = 5
+	game.paused = false
+	var zooms := [0.8, 2.6]
+	for zz in zooms:
+		camera.zoom = Vector2(zz, zz)
+		map._redraw()
+		await get_tree().create_timer(1.0).timeout
+		map.bench = {}
+		var f0 := Engine.get_process_frames()
+		var t0 := Time.get_ticks_msec()
+		await get_tree().create_timer(6.0).timeout
+		var frames := Engine.get_process_frames() - f0
+		var secs := (Time.get_ticks_msec() - t0) / 1000.0
+		print("BENCH zoom %.1f: %.1f кадров/с, %s, sim %d часов %d мкс" % [zz, frames / secs, str(map.bench), game.sim_n, game.sim_us])
+		game.sim_n = 0
+		game.sim_us = 0
+	game.paused = true
 
 
 ## Самопроверка для разработки
@@ -257,7 +288,7 @@ func _build_ui() -> void:
 	side.anchor_left = 1.0
 	side.anchor_right = 1.0
 	side.anchor_bottom = 1.0
-	side.offset_left = -372
+	side.offset_left = -404
 	side.offset_top = 122
 	side.offset_right = -8
 	side.offset_bottom = -8
@@ -439,6 +470,8 @@ func _plain(b: Button) -> void:
 
 func _show_menu() -> void:
 	mode = "menu"
+	if map:
+		map.mode_select = false
 	size_key = WorldPreset.KEY
 	top_bar.visible = false
 	side.visible = false
@@ -540,6 +573,7 @@ func _load_game() -> void:
 
 func _start_pick() -> void:
 	mode = "pick"
+	map.mode_select = false
 	menu.visible = false
 	top_bar.visible = false
 	hint_lbl.text = "Нажмите на страну на карте, за которую будете играть"
@@ -578,6 +612,7 @@ func _enter_play() -> void:
 	menu.visible = false
 	hint_lbl.text = ""
 	top_bar.visible = true
+	map.mode_select = true
 	map.select(-1)
 	_close_side()
 	top_flag.setup(world, game.player, Vector2(30, 20))
@@ -654,10 +689,45 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_build()
 		"history":
 			_history_body(panel_arg)
+	_gridify(side_body)
 	_update_light()
 	if keep_scroll:
 		await get_tree().process_frame
 		side_scroll.scroll_vertical = sc
+
+
+## Интерфейс сеткой: идущие подряд кнопки и строки стран раскладываются по две в ряд
+func _gridify(box: Container) -> void:
+	if not (box is VBoxContainer):
+		for ch in box.get_children():
+			if ch is Container and not (ch is GridContainer):
+				_gridify(ch)
+		return
+	var kids := box.get_children()
+	var run: Array = []
+	var i := 0
+	while i <= kids.size():
+		var ch: Node = kids[i] if i < kids.size() else null
+		var ok := ch != null and ch is Button and (ch.has_meta("tile") or (ch.get_child_count() == 0 and (ch as Button).text.length() <= 42 and not (ch as Button).text.contains("\n")))
+		if ok:
+			run.append(ch)
+		else:
+			if run.size() >= 2:
+				var g := GridContainer.new()
+				g.columns = 2
+				g.add_theme_constant_override("h_separation", 6)
+				g.add_theme_constant_override("v_separation", 6)
+				box.add_child(g)
+				box.move_child(g, run[0].get_index())
+				for b in run:
+					box.remove_child(b)
+					b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					b.custom_minimum_size.x = 0
+					g.add_child(b)
+			run = []
+			if ch is Container and not (ch is GridContainer):
+				_gridify(ch)
+		i += 1
 
 
 ## Подсветка карты по открытой панели: дипломатия — выбранная страна, стройки — ваши постройки
@@ -1027,7 +1097,7 @@ func _select_armies(ids: Array) -> void:
 	if ids.is_empty():
 		hint_lbl.text = ""
 	else:
-		hint_lbl.text = "Нажмите, куда идти (или правой кнопкой). Войско можно и перетащить. Shift — добавить к выбору."
+		hint_lbl.text = "Нажмите, куда идти (или правой кнопкой). Обведите рамкой, чтобы взять ещё войска, Shift — добавить к выбору."
 		if ids.size() == 1:
 			_open_panel("army_one", ids[0])
 		else:
@@ -1415,8 +1485,10 @@ func _panel_diplomacy() -> void:
 			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			h.add_child(fr)
-			var info := "%d обл. · войско %d тыс." % [game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)] if game.sim.knows_nation(n.id) else "в тумане"
-			var nm := UiTheme.label("%s\n%s" % [n.name, info], 13)
+			var info := "%d обл. · %d тыс." % [game.sim.provinces_of(n.id).size(), game.sim.strength(n.id)] if game.sim.knows_nation(n.id) else "в тумане"
+			var nm := UiTheme.label("%s\n%s" % [n.base, info], 12)
+			row.set_meta("tile", true)
+			row.tooltip_text = n.name
 			nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			nm.clip_text = true

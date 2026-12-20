@@ -20,6 +20,8 @@ var hour := 0
 var speed := 1
 var paused := true
 var _acc := 0.0
+var sim_us := 0
+var sim_n := 0
 
 
 var sim: Sim
@@ -52,7 +54,10 @@ func tick(delta: float) -> void:
 	while _acc >= step and guard < 48:
 		_acc -= step
 		guard += 1
+		var t0 := Time.get_ticks_usec()
 		_advance_hour()
+		sim_us += Time.get_ticks_usec() - t0
+		sim_n += 1
 
 
 func hour_fraction() -> float:
