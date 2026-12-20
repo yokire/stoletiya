@@ -540,14 +540,14 @@ func strength(id: int) -> int:
 
 
 func economy(id: int) -> Dictionary:
-	var dev := 0
+	var dev := 0.0
 	var pop := 0
 	var army := 0
 	var count := 0
 	var farms := 0
 	for p in w["provinces"]:
 		if p.owner == id:
-			dev += p.dev
+			dev += p.dev * (1.0 - 0.4 * region_ruin(p))
 			pop += p.pop
 			army += p.army
 			count += 1
@@ -983,6 +983,8 @@ func _arrive(a: Dictionary, sid: int) -> void:
 	if sb.kind != "city":
 		if sb.occ != a.owner:
 			sb.occ = a.owner
+			# Занятая деревня разорена: дома горят, потом их отстраивают
+			sb.ruin = 1.0
 			changed_sub.emit(sid)
 		return
 	_assault(a, p)
@@ -1035,6 +1037,10 @@ func capture(pid: int, new_owner: int) -> void:
 	var p: Dictionary = w["provinces"][pid]
 	var old: int = p.owner
 	_deed(new_owner, "conq", p.name)
+	# Взятый город разрушен, вокруг разорены посёлки
+	for sid0 in p.subs:
+		var s0: Dictionary = w["subs"][sid0]
+		s0.ruin = maxf(float(s0.get("ruin", 0.0)), 1.0 if s0.kind == "city" else 0.6)
 	p.owner = new_owner
 	p.army = 0
 	p.build = null
@@ -1408,6 +1414,7 @@ func month() -> void:
 	_weary_month()
 	_mood_month()
 	_occupation_cleanup()
+	_repair_month()
 	_world_news()
 	var ids: Array = []
 	for n in w["nations"]:
@@ -1423,6 +1430,22 @@ func month() -> void:
 			_ai_diplomacy(id)
 	if game.month == 0:
 		_year()
+
+
+## Разрушенное отстраивают: за год город снова целый. Под врагом ремонта нет
+func _repair_month() -> void:
+	for sb in w["subs"]:
+		var r: float = sb.get("ruin", 0.0)
+		if r > 0.0 and sb.occ < 0:
+			sb.ruin = maxf(0.0, r - 0.085)
+
+
+## Насколько разорена область: меньше дохода, пока не отстроят
+func region_ruin(p: Dictionary) -> float:
+	var t := 0.0
+	for sid in p.subs:
+		t += float(w["subs"][sid].get("ruin", 0.0))
+	return t / maxi(1, p.subs.size())
 
 
 func _year() -> void:
@@ -1773,9 +1796,12 @@ func to_save() -> Dictionary:
 	for p in w["provinces"]:
 		provs.append([p.owner, p.army, p.dev, p.fort, p.get("farm", 0), p.pop, p.get("build"), p.get("mine", 0)])
 	var occ: Array = []
+	var ruins: Array = []
 	for sb in w["subs"]:
 		if sb.occ >= 0:
 			occ.append([sb.id, sb.occ])
+		if float(sb.get("ruin", 0.0)) > 0.0:
+			ruins.append([sb.id, snappedf(float(sb.ruin), 0.01)])
 	return {
 		"v": 1, "seed": w["seed"], "size": w["size"], "player": game.player,
 		"date": [game.year, game.month, game.day, game.hour],
@@ -1783,7 +1809,7 @@ func to_save() -> Dictionary:
 		"rel": w["rel"], "wars": w["wars"], "allies": w["allies"], "naps": w["naps"], "truces": w["truces"],
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
 		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
-		"blocs": w.get("blocs", []),
+		"blocs": w.get("blocs", []), "ruins": ruins,
 	}
 
 
@@ -1809,6 +1835,10 @@ func apply_save(s: Dictionary) -> void:
 		sb.occ = -1
 	for o in s.occ:
 		w["subs"][int(o[0])].occ = int(o[1])
+	for sb in w["subs"]:
+		sb.ruin = 0.0
+	for r in s.get("ruins", []):
+		w["subs"][int(r[0])].ruin = float(r[1])
 	var arm: Array = []
 	for a in s.armies:
 		a.id = int(a.id)

@@ -828,7 +828,22 @@ func _draw_dyn(ci: CanvasItem) -> void:
 			pts2.append(_sub_pos(sid))
 		_dashed(ci, pts2, Color(1, 0.47, 0.47, 0.95) if preview_bad else Color(0.67, 1, 0.75, 0.95), 2.6 * k, 7 * k)
 		ci.draw_circle(pts2[pts2.size() - 1], 5 * k, Color(1, 0.47, 0.47) if preview_bad else Color(0.67, 1, 0.75))
-	# Войска в поле: фигурки цвета страны
+	var t := Time.get_ticks_msec() / 1000.0
+	# Дым над разорёнными и горящими поселениями
+	if z >= 1.2:
+		var S: Array = world["subs"]
+		var ssc := clampf(z / 1.9, 1.3, 3.2)
+		for sb in S:
+			var rn: float = sb.get("ruin", 0.0)
+			if rn < 0.3:
+				continue
+			var sp := Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
+			if not view.grow(40 * k).has_point(sp) or not _vis(sb.region):
+				continue
+			ci.draw_set_transform(sp, 0, Vector2(k, k) * ssc)
+			_smoke(ci, t, sb.id, rn, sb.occ >= 0)
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Войска в поле: игрушечные солдатики цвета страны, шагают в походе
 	for a in world.get("armies", []):
 		var pos := army_pos(a)
 		if not view.grow(40 * k).has_point(pos):
@@ -839,7 +854,8 @@ func _draw_dyn(ci: CanvasItem) -> void:
 		var picked: bool = sel_armies.has(a.id)
 		var fsc := clampf(z / 2.2, 1.0, 1.7)
 		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
-		_draw_pawn(ci, n.color, picked, _troop_kind(a), a.owner)
+		var moving: bool = not a.path.is_empty() and not game.paused
+		_draw_squad(ci, a, n, picked, moving, t)
 		ci.draw_set_transform(pos, 0, Vector2(k, k))
 		var txt := "%dк" % a.units
 		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
@@ -1297,6 +1313,17 @@ func _house(ci: CanvasItem, o: Vector2, w: float, h: float, roof: Color, wall :=
 	ci.draw_polyline(PackedVector2Array([o + Vector2(-w / 2, 0), o + Vector2(w / 2, 0), o + Vector2(w / 2, 0) + dv]), line, 0.6, true)
 
 
+## Разрушенный дом: обломки стен и обгорелые балки
+func _ruined(ci: CanvasItem, o: Vector2, w: float, h: float) -> void:
+	ci.draw_colored_polygon(_ell(o + Vector2(1, 0.8), w * 0.7, w * 0.25, 12), Color(0.08, 0.06, 0.04, 0.4))
+	var wall := Color("#a89c86")
+	ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-w / 2, 0), o + Vector2(-w / 2, -h * 0.75), o + Vector2(-w * 0.15, -h * 0.4),
+		o + Vector2(w * 0.1, -h * 0.85), o + Vector2(w / 2, -h * 0.3), o + Vector2(w / 2, 0)]), wall)
+	ci.draw_line(o + Vector2(-w * 0.4, -h * 0.7), o + Vector2(w * 0.35, -h * 1.15), Color("#2a1d12"), 0.9)
+	ci.draw_line(o + Vector2(-w * 0.1, -h * 0.9), o + Vector2(w * 0.45, -h * 0.5), Color("#2a1d12"), 0.9)
+	ci.draw_colored_polygon(_ell(o + Vector2(0, -0.3), w * 0.45, w * 0.14, 10), Color(0.12, 0.09, 0.06, 0.7))
+
+
 ## Круглая башня: цилиндр со светом слева и конусная крыша
 func _tower(ci: CanvasItem, o: Vector2, r: float, h: float, roof: Color) -> void:
 	var stone := Color("#e6dccb")
@@ -1362,20 +1389,30 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 				ci.draw_line(off + Vector2(1.5, -11), off + Vector2(-1.5, -7), Color("#5a3a1e"), 0.8)
 		return
 	var roof: Color = world["nations"][owner]["color"]
+	# Разрушения после занятия: часть домов в руинах, пока их не отстроят
+	var ruin: float = sb.get("ruin", 0.0)
+	var ruin_n := 0
+	var house_i := 0
 	if sb.kind == "city":
 		if p.fort > 0:
 			# задняя половина стены
 			ci.draw_arc(Vector2.ZERO, 14, PI, TAU, 20, Color(0.5, 0.44, 0.36, 0.9), 2.0, true)
 		var spots: Array = [Vector2(-8, 1), Vector2(8, 1), Vector2(-4, -5), Vector2(5, -5), Vector2(0, 6), Vector2(-10, -3), Vector2(10, -3)].slice(0, mini(7, p.dev + 2))
 		spots.sort_custom(func(a, b): return a.y < b.y)
+		ruin_n = int(round(ruin * spots.size()))
+		var th: float = (12 + p.dev) * (1.0 - 0.45 * clampf(ruin * 1.4 - 0.4, 0.0, 1.0))
 		var keep_drawn := false
 		for o in spots:
 			if not keep_drawn and o.y > -2:
-				_tower(ci, Vector2(0, -1), 3.2, 12 + p.dev, roof)
+				_tower(ci, Vector2(0, -1), 3.2, th, roof)
 				keep_drawn = true
-			_house(ci, o, 5.5, 3.6, roof)
+			if house_i < ruin_n:
+				_ruined(ci, o, 5.5, 3.6)
+			else:
+				_house(ci, o, 5.5, 3.6, roof)
+			house_i += 1
 		if not keep_drawn:
-			_tower(ci, Vector2(0, -1), 3.2, 12 + p.dev, roof)
+			_tower(ci, Vector2(0, -1), 3.2, th, roof)
 		if p.fort > 0:
 			_wall_ring(ci, 14, int(p.fort))
 		if world["nations"][owner]["capital"] == p.id:
@@ -1383,14 +1420,21 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 			ci.draw_line(ft, ft + Vector2(0, -9), Color(0.15, 0.1, 0.06), 1.0)
 			Flags.draw(ci, world, owner, Rect2(ft + Vector2(0, -9), Vector2(10.5, 7)))
 	elif sb.kind == "town":
-		_house(ci, Vector2(-5, -2), 5, 3.4, roof)
-		_house(ci, Vector2(5, -1), 5, 3.4, roof)
-		_house(ci, Vector2(0, 3), 5.5, 3.6, roof)
+		ruin_n = int(round(ruin * 3))
+		var hs := [[Vector2(-5, -2), 5.0, 3.4], [Vector2(5, -1), 5.0, 3.4], [Vector2(0, 3), 5.5, 3.6]]
+		for i in hs.size():
+			if i < ruin_n:
+				_ruined(ci, hs[i][0], hs[i][1], hs[i][2])
+			else:
+				_house(ci, hs[i][0], hs[i][1], hs[i][2], roof)
 	else:
 		# Деревня: домик и полоски поля
 		for t in 3:
-			ci.draw_line(Vector2(-9, 2 + t * 1.6), Vector2(-3, 1 + t * 1.6), Color(0.62, 0.55, 0.25, 0.7), 1.0)
-		_house(ci, Vector2(1, 1), 5, 3.2, roof)
+			ci.draw_line(Vector2(-9, 2 + t * 1.6), Vector2(-3, 1 + t * 1.6), Color(0.62, 0.55, 0.25, 0.7) if ruin < 0.5 else Color(0.2, 0.15, 0.1, 0.7), 1.0)
+		if ruin >= 0.5:
+			_ruined(ci, Vector2(1, 1), 5, 3.2)
+		else:
+			_house(ci, Vector2(1, 1), 5, 3.2, roof)
 	if sb.occ >= 0:
 		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
 		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
@@ -1663,3 +1707,165 @@ func _rects(chains: Array) -> Array:
 			r = r.expand(p)
 		out.append(r.grow(4))
 	return out
+
+
+# ---------- Дым и игрушечные солдатики ----------
+
+## Клубы дыма поднимаются и тают; над горящим (занятым) поселением ещё и огонь
+func _smoke(ci: CanvasItem, t: float, seed: int, strength: float, burning: bool) -> void:
+	if burning:
+		for i in 3:
+			var fl := 0.7 + 0.3 * sin(t * 13.0 + i * 2.1 + seed)
+			var bx := (i - 1) * 3.2
+			ci.draw_colored_polygon(PackedVector2Array([Vector2(bx - 1.6, -1), Vector2(bx, -1 - 5.5 * fl), Vector2(bx + 1.6, -1)]), Color(1, 0.55, 0.1, 0.85))
+			ci.draw_colored_polygon(PackedVector2Array([Vector2(bx - 0.8, -1), Vector2(bx, -1 - 3.2 * fl), Vector2(bx + 0.8, -1)]), Color(1, 0.9, 0.4, 0.9))
+	for i in 7:
+		var ph := fmod(t * 0.3 + i / 7.0 + seed * 0.137, 1.0)
+		var pos := Vector2(sin(ph * 6.0 + seed) * 2.5 + ph * 6.0, -6.0 - ph * 26.0)
+		var r := 2.6 + ph * 6.5
+		var c := Color(0.16, 0.15, 0.14).lerp(Color(0.62, 0.6, 0.58), ph)
+		c.a = (1.0 - ph * 0.85) * 0.75 * clampf(strength, 0.4, 1.0)
+		ci.draw_circle(pos + Vector2(0.6, 0.6), r, Color(0, 0, 0, c.a * 0.25))
+		ci.draw_circle(pos, r, c)
+		ci.draw_circle(pos + Vector2(-r * 0.3, -r * 0.3), r * 0.55, Color(c.r + 0.12, c.g + 0.12, c.b + 0.12, c.a * 0.6))
+
+
+## Отряд игрушечных солдатиков: трое пеших или двое конных, знамя страны у заднего
+func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, moving: bool, t: float) -> void:
+	var col: Color = n.color
+	var kind := _troop_kind(a)
+	var cult: String = n.get("culture", _default_culture(n))
+	var sh: Array = Flags.shapes(world, a.owner)
+	var c2: Color = sh[1].c if sh.size() > 1 else col.lightened(0.5)
+	# Подставка-подсветка для выбранного отряда
+	if picked:
+		ci.draw_polyline(_ell(Vector2(0, 0), 14, 5.5, 26) + PackedVector2Array([Vector2(14, 0)]), Color("#fff3c4"), 2.0, true)
+	var spots: Array = [Vector2(-5.5, -2.5), Vector2(5.5, -2.5), Vector2(0, 2.5)] if kind != "horse" else [Vector2(-4, -2), Vector2(4.5, 2)]
+	# Издалека — один солдатик вместо отряда: так быстрее
+	if _zoom() < 1.3:
+		spots = [Vector2(0, 0)]
+	for i in spots.size():
+		var ph: float = t * 9.0 + i * 2.3 + float(a.id)
+		if kind == "horse":
+			_toy_rider(ci, spots[i], col, c2, cult, ph, moving)
+		else:
+			_toy_soldier(ci, spots[i], col, c2, cult, kind, ph, moving)
+	# Знамя за отрядом
+	var bp: Vector2 = spots[0] + Vector2(-3.5, 0)
+	var sway := sin(t * 3.0 + a.id) * 0.8 if moving else 0.0
+	ci.draw_line(bp, bp + Vector2(0, -27), Color("#4a3320"), 1.0)
+	ci.draw_circle(bp + Vector2(0, -27.5), 0.9, Color("#e5b83a"))
+	Flags.draw(ci, world, a.owner, Rect2(bp + Vector2(0.5 + sway, -26.5), Vector2(10, 6.6)))
+
+
+## Игрушечный солдатик на подставке: ноги шагают, руки машут, оружие по роду войск
+func _toy_soldier(ci: CanvasItem, o: Vector2, col: Color, c2: Color, cult: String, kind: String, ph: float, moving: bool) -> void:
+	var sw := sin(ph) * 1.7 if moving else 0.0
+	var bob := -absf(sin(ph)) * 0.7 if moving else 0.0
+	var line := Color(0.1, 0.08, 0.05, 0.9)
+	var skin := Color("#e8c49a") if cult in ["west", "tsar", "north", "highland", "republic", "priest"] else Color("#b07a4e")
+	var trou := col.darkened(0.55)
+	# подставка
+	ci.draw_colored_polygon(_ell(o + Vector2(1, 1.2), 4.6, 1.8, 14), Color(0.05, 0.04, 0.02, 0.35))
+	ci.draw_colored_polygon(_ell(o + Vector2(0, 0.6), 4.0, 1.5, 14), Color("#3d5a2a"))
+	ci.draw_colored_polygon(_ell(o, 4.0, 1.5, 14), Color("#5a7a3a"))
+	var hip := o + Vector2(0, -5.5 + bob)
+	# ноги
+	ci.draw_line(hip + Vector2(-0.9, 0), o + Vector2(-1.1 + sw, -0.3), trou, 1.6)
+	ci.draw_line(hip + Vector2(0.9, 0), o + Vector2(1.1 - sw, -0.3), trou.darkened(0.2), 1.6)
+	ci.draw_line(o + Vector2(-1.6 + sw, -0.2), o + Vector2(-0.3 + sw, -0.2), Color("#1e1a16"), 1.2)
+	ci.draw_line(o + Vector2(0.4 - sw, -0.2), o + Vector2(1.7 - sw, -0.2), Color("#1e1a16"), 1.2)
+	# тело: мундир со светом слева, пояс в цвете флага
+	var body := PackedVector2Array([hip + Vector2(-2.3, 0.3), hip + Vector2(-2.0, -5.3), hip + Vector2(2.0, -5.3), hip + Vector2(2.3, 0.3)])
+	ci.draw_polygon(body, PackedColorArray([col.lightened(0.25), col.lightened(0.25), col.darkened(0.3), col.darkened(0.3)]))
+	ci.draw_polyline(body + PackedVector2Array([body[0]]), line, 0.6, true)
+	ci.draw_line(hip + Vector2(-2.2, -1.2), hip + Vector2(2.2, -1.2), c2, 1.0)
+	# руки
+	var sh := hip + Vector2(0, -4.6)
+	ci.draw_line(sh + Vector2(-2.0, 0), sh + Vector2(-2.6 - sw * 0.5, 3.2), col.darkened(0.1), 1.2)
+	var hand := sh + Vector2(2.6, 2.4)
+	ci.draw_line(sh + Vector2(2.0, 0), hand, col.darkened(0.25), 1.2)
+	# голова
+	var head := hip + Vector2(0, -7.2)
+	ci.draw_circle(head, 1.8, skin)
+	ci.draw_arc(head, 1.8, 0, TAU, 12, line, 0.5, true)
+	_toy_hat(ci, head, cult, col)
+	# оружие
+	match kind:
+		"spear":
+			ci.draw_line(hand + Vector2(0, 3), hand + Vector2(0, -13), Color("#5a3d22"), 0.9)
+			ci.draw_colored_polygon(PackedVector2Array([hand + Vector2(-0.8, -13), hand + Vector2(0, -16), hand + Vector2(0.8, -13)]), Color("#d3d8df"))
+		"bow":
+			ci.draw_arc(hand + Vector2(-0.5, -2), 3.6, -PI / 2.3, PI / 2.3, 10, Color("#5a3d22"), 0.9, true)
+		"xbow":
+			ci.draw_line(hand + Vector2(-1, 0), hand + Vector2(3.5, -0.8), Color("#5a3d22"), 1.0)
+			ci.draw_arc(hand + Vector2(2.6, -0.6), 2.0, -PI / 2, PI / 2, 8, Color("#d3d8df"), 0.8, true)
+		_:
+			ci.draw_line(hand, hand + Vector2(2.6, -6), Color("#d3d8df"), 1.1)
+			ci.draw_line(hand + Vector2(-0.8, -0.2), hand + Vector2(1.2, 0.6), Color("#7a5a2a"), 0.9)
+			# щит у мечника
+			var sp := sh + Vector2(-3.6, 1.0)
+			var shield := PackedVector2Array([sp + Vector2(-1.8, -1.6), sp + Vector2(1.8, -1.6), sp + Vector2(1.8, 1.2), sp + Vector2(0, 3.2), sp + Vector2(-1.8, 1.2)])
+			ci.draw_colored_polygon(shield, c2)
+			ci.draw_polyline(shield + PackedVector2Array([shield[0]]), line, 0.6, true)
+
+
+## Шапка игрушечного солдатика по народу
+func _toy_hat(ci: CanvasItem, h: Vector2, cult: String, col: Color) -> void:
+	var steel := Color("#c9ced6")
+	match cult:
+		"west", "republic":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-2, 0.4), h + Vector2(-2, -1.6), h + Vector2(-1.2, -2.6), h + Vector2(1.2, -2.6), h + Vector2(2, -1.6), h + Vector2(2, 0.4)]), steel)
+			ci.draw_line(h + Vector2(-1.5, -0.4), h + Vector2(1.5, -0.4), Color(0.1, 0.08, 0.05), 0.6)
+			ci.draw_line(h + Vector2(0, -2.6), h + Vector2(0, -4.0), col, 1.1)
+		"tsar":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-2.1, -0.2), h + Vector2(0, -4.6), h + Vector2(2.1, -0.2)]), steel)
+		"north", "highland":
+			ci.draw_colored_polygon(_ell(h + Vector2(0, -0.6), 2.1, 1.8, 12).slice(6, 12) + PackedVector2Array([h + Vector2(2.1, -0.6)]), steel)
+		"steppe":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-2.2, -0.3), h + Vector2(-0.8, -3.8), h + Vector2(0.8, -3.8), h + Vector2(2.2, -0.3)]), col.darkened(0.3))
+			ci.draw_line(h + Vector2(-2.4, -0.4), h + Vector2(2.4, -0.4), Color("#8a6a42"), 1.0)
+		"sultan":
+			ci.draw_colored_polygon(_ell(h + Vector2(0, -1.4), 2.4, 1.7, 12), Color("#f2ece0"))
+		"priest", "priest_south":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-1.8, -0.4), h + Vector2(-1.1, -4), h + Vector2(1.1, -4), h + Vector2(1.8, -0.4)]), Color("#f4eedc"))
+		"ashur":
+			ci.draw_colored_polygon(PackedVector2Array([h + Vector2(-1.9, -0.4), h + Vector2(-1.5, -4), h + Vector2(1.5, -4), h + Vector2(1.9, -0.4)]), Color("#d9a520"))
+		"jungle":
+			for i in 3:
+				var an := -PI / 2 + (i - 1) * 0.5
+				ci.draw_line(h + Vector2(0, -1.4), h + Vector2(0, -1.4) + Vector2(cos(an), sin(an)) * 4.5, [Color("#c0263a"), Color("#e5b83a"), Color("#2f8f4a")][i], 1.0)
+
+
+## Игрушечный всадник: конь перебирает ногами, всадник с копьём
+func _toy_rider(ci: CanvasItem, o: Vector2, col: Color, c2: Color, cult: String, ph: float, moving: bool) -> void:
+	var line := Color(0.1, 0.08, 0.05, 0.9)
+	var horse := Color("#7a5232") if int(ph) % 2 == 0 else Color("#5a3a22")
+	horse = Color("#6e4a2c")
+	var sw := sin(ph) * 1.8 if moving else 0.0
+	var bob := -absf(sin(ph)) * 0.6 if moving else 0.0
+	ci.draw_colored_polygon(_ell(o + Vector2(1, 1.2), 6.5, 2.0, 14), Color(0.05, 0.04, 0.02, 0.35))
+	ci.draw_colored_polygon(_ell(o + Vector2(0, 0.6), 6, 1.6, 14), Color("#3d5a2a"))
+	ci.draw_colored_polygon(_ell(o, 6, 1.6, 14), Color("#5a7a3a"))
+	var bc := o + Vector2(0, -5.5 + bob)
+	# ноги коня
+	for lx in [-3.2, -1.8, 2.0, 3.3]:
+		var s2: float = sw if lx < 0 else -sw
+		ci.draw_line(bc + Vector2(lx, 1), o + Vector2(lx + s2, -0.3), horse.darkened(0.25), 1.1)
+	# тело и голова коня
+	ci.draw_colored_polygon(_ell(bc, 4.6, 2.2, 16), horse)
+	ci.draw_colored_polygon(_ell(bc + Vector2(-0.8, -0.6), 3.0, 1.0, 12), horse.lightened(0.15))
+	ci.draw_colored_polygon(PackedVector2Array([bc + Vector2(3.0, -1.2), bc + Vector2(5.4, -5.0), bc + Vector2(7.2, -4.2), bc + Vector2(4.8, -0.2)]), horse)
+	ci.draw_line(bc + Vector2(3.4, -2.0), bc + Vector2(5.0, -5.0), Color("#2a1d12"), 0.9)
+	# попона
+	ci.draw_colored_polygon(PackedVector2Array([bc + Vector2(-2.2, -1.8), bc + Vector2(1.6, -1.8), bc + Vector2(1.8, 1.4), bc + Vector2(-2.4, 1.4)]), c2)
+	# всадник
+	var rp := bc + Vector2(-0.3, -2.0)
+	var body := PackedVector2Array([rp + Vector2(-1.7, 0), rp + Vector2(-1.4, -4.2), rp + Vector2(1.4, -4.2), rp + Vector2(1.7, 0)])
+	ci.draw_polygon(body, PackedColorArray([col.lightened(0.25), col.lightened(0.25), col.darkened(0.3), col.darkened(0.3)]))
+	ci.draw_polyline(body + PackedVector2Array([body[0]]), line, 0.5, true)
+	var head := rp + Vector2(0, -5.8)
+	ci.draw_circle(head, 1.6, Color("#e8c49a") if cult in ["west", "tsar", "north", "highland", "republic", "priest"] else Color("#b07a4e"))
+	_toy_hat(ci, head, cult, col)
+	ci.draw_line(rp + Vector2(1.6, -1.5), rp + Vector2(5.5, -13.5), Color("#5a3d22"), 0.9)
+	ci.draw_colored_polygon(PackedVector2Array([rp + Vector2(5.0, -13.2), rp + Vector2(6.1, -16.0), rp + Vector2(6.2, -12.8)]), Color("#d3d8df"))

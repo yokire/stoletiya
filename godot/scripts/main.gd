@@ -133,9 +133,24 @@ func _self_test() -> void:
 			if rr.ok:
 				rr.army.at = world["provinces"][cap].subs[mini(extra + 1, world["provinces"][cap].subs.size() - 1)]
 				extra += 1
+	world["pending"].clear()
+	dialog.visible = false
+	if OS.has_environment("STOLETIYA_RUIN"):
+		var subs0: Array = world["provinces"][cap].subs
+		for j in mini(4, subs0.size()):
+			world["subs"][subs0[j]].ruin = 1.0 - j * 0.2
+		world["subs"][subs0[subs0.size() - 1]].occ = (game.player + 1) % world["nations"].size()
+		map.update_province(cap)
 	var r: Dictionary = game.sim.muster(game.player, cap)
 	if r.ok:
 		_select_armies([r.army.id])
+		if OS.has_environment("STOLETIYA_RUN"):
+			for aa in world["armies"]:
+				if aa.owner == game.player:
+					var nb: Array = world["subs"][aa.at].nb
+					if nb.size() > 0:
+						game.sim.order_move(aa, nb[0])
+			game.paused = false
 	var what := OS.get_environment("STOLETIYA_PANEL")
 	if what == "fog":
 		_select_armies([])
@@ -701,10 +716,32 @@ func _render_panel(keep_scroll := false) -> void:
 		"history":
 			_history_body(panel_arg)
 	_gridify(side_body)
+	_divide(side_body, true)
 	_update_light()
 	if keep_scroll:
 		await get_tree().process_frame
 		side_scroll.scroll_vertical = sc
+
+
+## Тонкие золотые линии между всеми частями панели и строками в карточках
+func _divide(box: Container, top: bool) -> void:
+	if box is VBoxContainer:
+		var kids := box.get_children()
+		for i in range(kids.size() - 1, 0, -1):
+			var a: Node = kids[i - 1]
+			var b: Node = kids[i]
+			if a is HSeparator or b is HSeparator or a.has_meta("hline") or b.has_meta("hline"):
+				continue
+			var l := ColorRect.new()
+			l.set_meta("hline", true)
+			l.custom_minimum_size = Vector2(0, 1)
+			l.color = Color(1.0, 0.82, 0.24, 0.34 if top else 0.18)
+			l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			box.add_child(l)
+			box.move_child(l, i)
+	for ch in box.get_children():
+		if ch is Container and not (ch is GridContainer) and not (ch is HBoxContainer) and not (ch is HFlowContainer):
+			_divide(ch, false)
 
 
 ## Интерфейс сеткой: идущие подряд кнопки и строки стран раскладываются по две в ряд
