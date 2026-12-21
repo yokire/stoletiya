@@ -249,19 +249,49 @@ def make_tile():
     save(im, "tile")
 
 
+def wood(im, x0, y0, x1, y1, seed, alpha=244):
+    """Тёмное дерево: доски с волокнами, сучками и щелями между досками."""
+    rnd = random.Random(seed)
+    base = [(34, 22, 13), (42, 28, 16), (50, 33, 19)]
+    for y in range(y0, y1):
+        band = (y - y0) % 5
+        for x in range(x0, x1):
+            if band == 4:
+                c = (18, 11, 6)
+            else:
+                k = (x * 3 + y * 7 + rnd.randint(0, 2)) % 9
+                c = base[0] if k < 3 else (base[1] if k < 7 else base[2])
+                if band == 0:
+                    c = tuple(min(255, v + 10) for v in c)
+            px(im, x, y, c + (alpha,))
+    for _ in range((x1 - x0) // 16):
+        kx = rnd.randint(x0 + 2, x1 - 3)
+        ky = y0 + rnd.randint(0, (y1 - y0) // 5 - 1) * 5 + 2
+        px(im, kx, ky, (20, 12, 6, alpha))
+        px(im, kx + 1, ky, (62, 42, 24, alpha))
+
+
 def make_topbar():
-    W, H = 24, 22
+    W, H = 48, 22
     im = Image.new("RGBA", (W, H), C["x"])
-    stone(im, 0, 0, W, 13, 41, 240)
+    wood(im, 0, 0, W, 13, 41, 244)
     for x in range(W):
-        px(im, x, 13, "g2")
-        px(im, x, 14, "g1")
+        px(im, x, 12, "g2")
+        px(im, x, 13, "g1")
+        px(im, x, 14, "g1" if x % 4 else "g2")
         px(im, x, 15, "g0")
         px(im, x, 16, "o")
-    # Колючая лоза свисает вниз
+    # заклёпки на золотой полосе
+    for x in (6, 30):
+        px(im, x, 13, "g3")
+        px(im, x + 1, 13, "g2")
+        px(im, x, 14, "g0")
+    # колючая лоза свисает вниз
     thorn(im, 5, 17, 0, 1, 4)
-    leaf(im, 13, 18, 1, 0, 6)
-    thorn(im, 21, 17, 0, 1, 3)
+    leaf(im, 11, 18, 1, 0, 6)
+    thorn(im, 27, 17, 0, 1, 3)
+    leaf(im, 37, 18, -1, 0, 4)
+    thorn(im, 44, 17, 0, 1, 2)
     save(im, "topbar")
 
 

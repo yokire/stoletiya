@@ -15,6 +15,8 @@ var top_bar: PanelContainer
 var lbl_nation: Label
 var lbl_date: Label
 var lbl_stats: Label
+var stat_lbls := {}
+var side_emblem: TextureRect
 var top_flag: FlagRect
 var speed_btns := {}
 var pause_btn: Button
@@ -329,18 +331,38 @@ func _build_ui() -> void:
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 12)
 	tv.add_child(hb)
+	var crest := PanelContainer.new()
+	crest.add_theme_stylebox_override("panel", UiTheme.skin("tile", [6, 6, 6, 6], [4, 3, 4, 3]))
+	crest.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hb.add_child(crest)
 	top_flag = FlagRect.new()
-	top_flag.custom_minimum_size = Vector2(30, 20)
-	top_flag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	hb.add_child(top_flag)
+	top_flag.custom_minimum_size = Vector2(36, 24)
+	crest.add_child(top_flag)
 	lbl_nation = UiTheme.label("", 15)
 	hb.add_child(lbl_nation)
 	lbl_date = UiTheme.label("", 14, UiTheme.MUTED)
 	hb.add_child(lbl_date)
 	lbl_stats = UiTheme.label("", 12)
-	lbl_stats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl_stats.clip_text = true
-	hb.add_child(lbl_stats)
+	var chips := HBoxContainer.new()
+	chips.add_theme_constant_override("separation", 6)
+	chips.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chips.clip_contents = true
+	hb.add_child(chips)
+	for st in [["coins", "Монеты: в казне и прибыль за год"], ["people", "Народ"], ["army", "Войско"], ["order", "Порядок"], ["mood", "Настроение народа"]]:
+		var cp := PanelContainer.new()
+		cp.add_theme_stylebox_override("panel", UiTheme.skin("tile", [6, 6, 6, 6], [5, 2, 8, 2]))
+		cp.tooltip_text = st[1]
+		cp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var ch := HBoxContainer.new()
+		ch.add_theme_constant_override("separation", 5)
+		ch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ch.add_child(PixelIcons.rect(st[0], 24))
+		var vl := UiTheme.label("", 13)
+		vl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ch.add_child(vl)
+		cp.add_child(ch)
+		chips.add_child(cp)
+		stat_lbls[st[0]] = vl
 	var sp := HBoxContainer.new()
 	sp.add_theme_constant_override("separation", 0)
 	hb.add_child(sp)
@@ -362,11 +384,12 @@ func _build_ui() -> void:
 	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.icon = Icons.tex(it[0], 44, 1.6)
+		b.icon = PixelIcons.tex("army_tab" if it[0] == "army" else it[0])
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
-		b.add_theme_constant_override("icon_max_width", 22)
+		b.add_theme_constant_override("icon_max_width", 24)
+		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		b.add_theme_font_size_override("font_size", UiTheme.fs(12))
 		b.custom_minimum_size = Vector2(80, 50)
 		_nav_style(b, false)
@@ -397,8 +420,16 @@ func _build_ui() -> void:
 	side_back.custom_minimum_size = Vector2(36, 32)
 	side_back.pressed.connect(_side_back)
 	head.add_child(side_back)
+	side_emblem = TextureRect.new()
+	side_emblem.custom_minimum_size = Vector2(40, 40)
+	side_emblem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	side_emblem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	side_emblem.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	side_emblem.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(side_emblem)
 	side_title = UiTheme.label("", 18)
 	side_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	side_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	side_title.clip_text = true
 	head.add_child(side_title)
 	var close := Button.new()
@@ -505,6 +536,17 @@ func _note(text: String, color := UiTheme.MUTED) -> Label:
 	return l
 
 
+## Рисунок у заголовка карточки по первым словам заголовка
+const CARD_ICONS := {
+	"Порядок": "order", "Шпионы": "spy", "Довольство": "mood", "Усталость": "war", "Хозяйство": "economy",
+	"Ресурсы": "gold", "Сейчас строится": "build", "Что дают запасы": "grain", "Постройки": "build",
+	"Связи": "alliance", "Мирные переговоры": "peace", "Войско": "army", "Армии": "army_tab", "Новости": "news",
+	"Правитель": "realm", "История": "journal", "Область": "region", "Казна": "coins", "Торговля": "trade",
+	"В городах": "neighbor", "В поле": "army_tab", "Выбранные": "army_tab", "Край": "region", "Нанять": "people",
+	"Провинции": "region", "Сейчас правит": "realm", "Ресурс": "gold",
+}
+
+
 func _card(title: String) -> VBoxContainer:
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", UiTheme.card_skin())
@@ -513,7 +555,12 @@ func _card(title: String) -> VBoxContainer:
 	v.add_theme_constant_override("separation", 4)
 	p.add_child(v)
 	if title != "":
-		v.add_child(UiTheme.group(title))
+		var ic := ""
+		for k in CARD_ICONS:
+			if title.begins_with(k):
+				ic = CARD_ICONS[k]
+				break
+		v.add_child(UiTheme.group_icon(title, ic) if ic != "" else UiTheme.group(title))
 	return v
 
 
@@ -548,7 +595,8 @@ func _nav_style(b: Button, active: bool) -> void:
 	b.add_theme_stylebox_override("hover", h)
 	b.add_theme_stylebox_override("pressed", n)
 	b.add_theme_color_override("font_color", Color("#ffd84a") if active else UiTheme.MUTED)
-	b.add_theme_color_override("icon_normal_color", Color("#ffe27a") if active else Color.WHITE)
+	b.add_theme_color_override("icon_normal_color", Color.WHITE if active else Color(0.95, 0.93, 0.88))
+	b.add_theme_color_override("icon_hover_color", Color(1.12, 1.08, 0.95))
 
 
 func _plain(b: Button) -> void:
@@ -725,6 +773,8 @@ func _show_pick_panel() -> void:
 	side.visible = true
 	side_back.visible = false
 	side_title.text = "Выбор страны"
+	side_emblem.texture = load("res://icons/emblem_nation.png")
+	side_emblem.visible = true
 	_clear(side_body)
 	if pick_nation < 0:
 		side_body.add_child(_note("Нажмите на цветную страну на карте. Светлые земли — вольные племена."))
@@ -806,6 +856,9 @@ func _render_panel(keep_scroll := false) -> void:
 	_clear(side_body)
 	for k in nav_btns:
 		_nav_style(nav_btns[k], k == panel)
+	var em := "res://icons/emblem_%s.png" % panel
+	side_emblem.texture = load(em) if ResourceLoader.exists(em) else null
+	side_emblem.visible = side_emblem.texture != null
 	match panel:
 		"province":
 			_panel_province(panel_arg)
@@ -1008,6 +1061,8 @@ func _show_history(id: int) -> void:
 func _history_body(id: int) -> void:
 	var n: Dictionary = world["nations"][id]
 	side_title.text = "История: " + n.base
+	side_emblem.texture = load("res://icons/emblem_history.png")
+	side_emblem.visible = true
 	_clear(side_body)
 	var lore: Dictionary = n.get("lore", {})
 	var hh := HBoxContainer.new()
@@ -1109,14 +1164,7 @@ func _nation_tiles(id: int, simple := false) -> void:
 func _res_row(c: VBoxContainer, r: String, value: String) -> void:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 8)
-	var ic := TextureRect.new()
-	ic.texture = Icons.tex(r, 36, 2.0)
-	ic.custom_minimum_size = Vector2(18, 18)
-	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	var kind: String = Sim.RESOURCES[r]["kind"]
-	ic.modulate = Color("#e8c34a") if kind == "luxury" else (Color("#7cc6e8") if kind == "food" else Color("#d8d2c4"))
-	h.add_child(ic)
+	h.add_child(PixelIcons.rect(r, 24))
 	var a := UiTheme.label(Sim.RESOURCES[r]["name"], 14)
 	a.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(a)
@@ -1757,7 +1805,7 @@ func _panel_diplomacy() -> void:
 	side_title.text = "Дипломатия"
 	side_body.add_child(UiTheme.tiles([["Войны", game.sim.enemies_of(me).size()], ["Союзники", game.sim.allies_of(me).size()], ["Договоры", game.sim.partners_of(me).size()]]))
 	side_body.add_child(_note("Нажмите на страну в списке или прямо на карте."))
-	var groups := [["Война", []], ["Союзники", []], ["Соседи", []], ["Остальные", []]]
+	var groups := [["Война", [], "war"], ["Союзники", [], "alliance"], ["Соседи", [], "neighbor"], ["Остальные", [], "world"]]
 	var seen := {}
 	for p in world["provinces"]:
 		var so := game.sim.shown_owner(p.id)
@@ -1780,7 +1828,7 @@ func _panel_diplomacy() -> void:
 	# Союзы мира с названиями
 	var blocs: Array = world.get("blocs", [])
 	if blocs.size() > 0:
-		side_body.add_child(UiTheme.group("Союзы мира"))
+		side_body.add_child(UiTheme.group_icon("Союзы мира", "bloc"))
 		for b in blocs:
 			var bh := HBoxContainer.new()
 			bh.add_theme_constant_override("separation", 4)
@@ -1797,7 +1845,7 @@ func _panel_diplomacy() -> void:
 	for g in groups:
 		if g[1].is_empty():
 			continue
-		side_body.add_child(UiTheme.group(g[0]))
+		side_body.add_child(UiTheme.group_icon(g[0], g[2]))
 		g[1].sort_custom(func(a, b): return game.sim.rel(me, a.id) > game.sim.rel(me, b.id))
 		for n in g[1]:
 			var row := Button.new()
@@ -1878,7 +1926,7 @@ func _panel_nation(id: int) -> void:
 		c.add_child(UiTheme.row("Ход войны", how))
 		var pc := _card("Мирные переговоры")
 		pc.add_child(_note("Идёт война. Пока она не кончится, возможен только мир."))
-		pc.add_child(_btn("Предложить мир", func(): _propose("peace", id), true))
+		pc.add_child(PixelIcons.on(_btn("Предложить мир", func(): _propose("peace", id), true), "peace"))
 		var sc := _card("Шпионы на войне")
 		_spy_box(sc, id)
 		var price := sim.peace_price(me, id)
@@ -1892,9 +1940,10 @@ func _panel_nation(id: int) -> void:
 	tabs.add_theme_constant_override("h_separation", 2)
 	tabs.add_theme_constant_override("v_separation", 2)
 	side_body.add_child(tabs)
-	for t in [["rel", "Отношения"], ["trade", "Торговля"], ["union", "Союз"], ["spy", "Шпионы"], ["war", "Война"]]:
+	for t in [["rel", "Отношения", "relation"], ["trade", "Торговля", "trade"], ["union", "Союз", "alliance"], ["spy", "Шпионы", "spy"], ["war", "Война", "war"]]:
 		var b := Button.new()
 		b.text = t[1]
+		PixelIcons.on(b, t[2])
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		if t[0] == tab:
 			UiTheme.primary(b)
@@ -1907,11 +1956,11 @@ func _panel_nation(id: int) -> void:
 	match tab:
 		"rel":
 			box.add_child(_note("Подарок улучшает отношения. Тёплые отношения нужны для союза (от +45) и пакта."))
-			box.add_child(_btn("Подарок · %d мон. · отношения +12" % int(Sim.GIFT), func():
+			box.add_child(PixelIcons.on(_btn("Подарок · %d мон. · отношения +12" % int(Sim.GIFT), func():
 				var res := sim.gift(me, id)
 				toast("Подарок принят." if res.ok else res.why)
-				_after_action(), false, world["nations"][me].gold < Sim.GIFT))
-			box.add_child(_btn("Показать на карте", func(): _goto_province(world["nations"][id]["capital"])))
+				_after_action(), false, world["nations"][me].gold < Sim.GIFT), "gift"))
+			box.add_child(PixelIcons.on(_btn("Показать на карте", func(): _goto_province(world["nations"][id]["capital"])), "region"))
 		"trade":
 			if sim.trading(me, id):
 				box.add_child(_note("Торговый договор действует: обе страны получают монеты каждый год. Война его разрывает."))
@@ -1920,7 +1969,7 @@ func _panel_nation(id: int) -> void:
 					_after_action())))
 			else:
 				box.add_child(_note("Купцы ходят между странами, обе получают монеты каждый год. Без договоров доход ниже."))
-				box.add_child(_btn("Предложить торговый договор", func(): _propose("trade", id), true))
+				box.add_child(PixelIcons.on(_btn("Предложить торговый договор", func(): _propose("trade", id), true), "trade"))
 		"union":
 			if sim.allied(me, id):
 				box.add_child(_note("Вы союзники: защищаете друг друга."))
@@ -1929,9 +1978,9 @@ func _panel_nation(id: int) -> void:
 					_after_action())))
 			else:
 				box.add_child(_note("Союзники вступают в войны друг за друга. Пакт о ненападении запрещает нападать 10 лет."))
-				box.add_child(_btn("Предложить союз", func(): _propose("alliance", id), true))
+				box.add_child(PixelIcons.on(_btn("Предложить союз", func(): _propose("alliance", id), true), "alliance"))
 				if sim.nap_left(me, id) <= 0:
-					box.add_child(_btn("Пакт о ненападении", func(): _propose("nap", id)))
+					box.add_child(PixelIcons.on(_btn("Пакт о ненападении", func(): _propose("nap", id)), "pact"))
 		"spy":
 			_spy_box(box, id)
 		"war":
@@ -1941,7 +1990,7 @@ func _panel_nation(id: int) -> void:
 			var cd := sim.can_declare(me, id)
 			if not cd.ok:
 				box.add_child(_note(cd.why, Color("#f0c050")))
-			box.add_child(_danger(_btn("Объявить войну", func(): _confirm_war(id), false, not cd.ok)))
+			box.add_child(_danger(PixelIcons.on(_btn("Объявить войну", func(): _confirm_war(id), false, not cd.ok), "war")))
 
 
 func _spy_box(box: VBoxContainer, id: int) -> void:
@@ -2152,6 +2201,13 @@ func _update_hud() -> void:
 	lbl_nation.text = n.name
 	lbl_date.text = game.date_text() + (" · пауза" if game.paused else "")
 	lbl_stats.text = "Монеты %s %s%s  ·  Народ %.1f млн  ·  Войско %d тыс.  ·  Порядок %d  ·  Настроение %+d" % [_fmt(n.gold), "+" if eco.net >= 0 else "", _fmt(eco.net), eco.pop * 100 / 1000000.0, game.sim.strength(me), int(n.stability), int(n.mood)]
+	if stat_lbls.size() > 0:
+		stat_lbls["coins"].text = "%s  %s%s" % [_fmt(n.gold), "+" if eco.net >= 0 else "", _fmt(eco.net)]
+		stat_lbls["coins"].add_theme_color_override("font_color", UiTheme.TEXT if eco.net >= 0 else Color("#ff8a7a"))
+		stat_lbls["people"].text = "%.1f млн" % (eco.pop * 100 / 1000000.0)
+		stat_lbls["army"].text = "%d тыс." % game.sim.strength(me)
+		stat_lbls["order"].text = "%d" % int(n.stability)
+		stat_lbls["mood"].text = "%+d" % int(n.mood)
 	pause_btn.text = "Пуск" if game.paused else "Пауза"
 	for s in speed_btns:
 		if s == game.speed and not game.paused:

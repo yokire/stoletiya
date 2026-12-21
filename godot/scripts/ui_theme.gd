@@ -86,7 +86,7 @@ static func tile_skin() -> StyleBox:
 
 
 static func topbar_skin() -> StyleBox:
-	return skin("topbar", [0, 4, 0, 18], [10, 6, 10, 6], [0, 0, 0, 12])
+	return skin("topbar", [0, 4, 0, 20], [10, 6, 10, 6], [0, 0, 0, 12])
 
 
 ## Разделитель: золотая пиксельная линия с ромбиками и листками
@@ -189,11 +189,29 @@ static func tiles(list: Array, columns := 3) -> GridContainer:
 		var p := PanelContainer.new()
 		p.add_theme_stylebox_override("panel", tile_skin())
 		p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 7)
+		var ic: String = t[3] if t.size() > 3 else PixelIcons.BY_LABEL.get(str(t[0]), "")
+		if ic != "":
+			hb.add_child(PixelIcons.rect(ic, 24))
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 0)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.add_child(label(str(t[0]).to_upper(), 10, MUTED))
 		var val := label(str(t[1]), 16, t[2] if t.size() > 2 else TEXT)
 		v.add_child(val)
-		p.add_child(v)
+		hb.add_child(v)
+		p.add_child(hb)
 		g.add_child(p)
 	return g
+
+
+## Заголовок группы с пиксельным рисунком слева
+static func group_icon(text: String, icon: String) -> HBoxContainer:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	h.add_child(PixelIcons.rect(icon, 24))
+	var l := group(text)
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(l)
+	return h
