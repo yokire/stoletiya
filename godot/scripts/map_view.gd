@@ -1626,7 +1626,7 @@ func _draw_docked(ci: CanvasItem, sb: Dictionary, lscale: float) -> void:
 			continue
 		var r := Rect2(o - Vector2(sz.x / 2, sz.y * 0.85), sz)
 		if d.x < 0:
-			r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+			r = Rect2(r.position, Vector2(-sz.x, sz.y))
 		ci.draw_colored_polygon(_ell(o + Vector2(0, 0.5), sz.x * 0.45, 2.2, 12), Color(0.9, 0.95, 1.0, 0.35))
 		ci.draw_texture_rect(tex, r, false)
 
@@ -1738,12 +1738,9 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 			var r := Rect2(Vector2(-sz.x / 2, -sz.y * 0.78), sz)
 			# Одинаковые города не стоят одинаково: половина зеркально
 			if (sb.id * 7919) % 2 == 1:
-				r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+				r = Rect2(r.position, Vector2(-sz.x, sz.y))
 			ci.draw_texture_rect(tex, r, false, mod)
-			if sb.kind == "city" and world["nations"][owner]["capital"] == p.id:
-				var ft := Vector2(0, -sz.y * 0.78 - 4)
-				ci.draw_line(ft, ft + Vector2(0, -9), Color(0.15, 0.1, 0.06), 1.0)
-				Flags.draw(ci, world, owner, Rect2(ft + Vector2(0, -9), Vector2(10.5, 7)))
+			_settlement_flag(ci, sb, p, owner, Vector2(0, -sz.y * 0.78 - 2), sz.y * 0.34)
 			return
 	# Разрушения после занятия: часть домов в руинах, пока их не отстроят
 	var ruin: float = sb.get("ruin", 0.0)
@@ -1771,10 +1768,7 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 			_tower(ci, Vector2(0, -1), 3.2, th, roof)
 		if p.fort > 0:
 			_wall_ring(ci, 14, int(p.fort))
-		if world["nations"][owner]["capital"] == p.id:
-			var ft := Vector2(0, -14 - p.dev - 8.3)
-			ci.draw_line(ft, ft + Vector2(0, -9), Color(0.15, 0.1, 0.06), 1.0)
-			Flags.draw(ci, world, owner, Rect2(ft + Vector2(0, -9), Vector2(10.5, 7)))
+		_settlement_flag(ci, sb, p, owner, Vector2(0, -14 - p.dev - 6.3))
 	elif sb.kind == "town":
 		ruin_n = int(round(ruin * 3))
 		var hs := [[Vector2(-5, -2), 5.0, 3.4], [Vector2(5, -1), 5.0, 3.4], [Vector2(0, 3), 5.5, 3.6]]
@@ -1783,6 +1777,7 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 				_ruined(ci, hs[i][0], hs[i][1], hs[i][2])
 			else:
 				_house(ci, hs[i][0], hs[i][1], hs[i][2], roof)
+		_settlement_flag(ci, sb, p, owner, Vector2(3, -6))
 	else:
 		# Деревня: домик и полоски поля
 		for t in 3:
@@ -1794,6 +1789,25 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	if sb.occ >= 0:
 		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
 		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+
+
+## Флаг над поселением: у столицы страны — государственный, у главного города области и посёлков — флаг области
+func _settlement_flag(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int, top: Vector2, below := 0.0) -> void:
+	if owner < 0 or sb.kind == "village":
+		return
+	var pole := Color(0.15, 0.1, 0.06)
+	# древко уходит вниз, в дома, чтобы флаг не висел в воздухе
+	if below > 0:
+		ci.draw_line(top + Vector2(0, below), top, pole, 1.0)
+	if sb.kind == "city" and world["nations"][owner]["capital"] == p.id:
+		ci.draw_line(top, top + Vector2(0, -13), pole, 1.1)
+		ci.draw_circle(top + Vector2(0, -13.4), 0.9, Color("#e5b83a"))
+		Flags.draw(ci, world, owner, Rect2(top + Vector2(0.4, -13), Vector2(13.5, 9)))
+		return
+	var h := 11.0 if sb.kind == "city" else 8.0
+	var fs := Vector2(10.5, 7) if sb.kind == "city" else Vector2(8.1, 5.4)
+	ci.draw_line(top, top + Vector2(0, -h), pole, 0.9)
+	Flags.draw_region(ci, world, p.id, owner, Rect2(top + Vector2(0.3, -h), fs))
 
 
 func token_at(sp: Vector2) -> Dictionary:
@@ -2118,7 +2132,7 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.8, 12), Color(0.05, 0.04, 0.02, 0.4))
 		var r := Rect2(o - Vector2(sz.x / 2, sz.y - 1.0), sz)
 		if left:
-			r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+			r = Rect2(r.position, Vector2(-sz.x, sz.y))
 		ci.draw_texture_rect(tex, r, false)
 	# Знамя за отрядом (с флагом страны)
 	var bp: Vector2 = spots[0] + Vector2(-11.0, 0)

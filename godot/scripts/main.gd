@@ -222,6 +222,23 @@ func _self_test() -> void:
 		world["pending"].append({"type": OS.get_environment("STOLETIYA_PENDING"), "from": 8, "amount": 120})
 		_show_pending()
 		return
+	if what == "flagsheet":
+		# Для проверки: все государственные флаги крупно
+		_select_armies([])
+		_open_panel("realm")
+		_clear(side_body)
+		side_title.text = "Флаги стран"
+		var g := _grid2()
+		for n in world["nations"]:
+			var h := HBoxContainer.new()
+			h.add_theme_constant_override("separation", 6)
+			h.add_child(FlagRect.new().setup(world, n.id, Vector2(72, 48)))
+			var l := UiTheme.label(n.base, 13)
+			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			h.add_child(l)
+			g.add_child(h)
+		side_body.add_child(g)
+		return
 	if what == "gamemenu":
 		_select_armies([])
 		_show_game_menu()
@@ -238,6 +255,10 @@ func _self_test() -> void:
 			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 	elif what != "":
 		_open_panel(what)
+		if OS.has_environment("STOLETIYA_SCROLL"):
+			for _i in 4:
+				await get_tree().process_frame
+			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 
 
 func _process(delta: float) -> void:
@@ -543,7 +564,7 @@ const CARD_ICONS := {
 	"Связи": "alliance", "Мирные переговоры": "peace", "Войско": "army", "Армии": "army_tab", "Новости": "news",
 	"Правитель": "realm", "История": "journal", "Область": "region", "Казна": "coins", "Торговля": "trade",
 	"В городах": "neighbor", "В поле": "army_tab", "Выбранные": "army_tab", "Край": "region", "Нанять": "people",
-	"Провинции": "region", "Сейчас правит": "realm", "Ресурс": "gold",
+	"Провинции": "region", "Сейчас правит": "realm", "Ресурс": "gold", "Флаги": "region",
 }
 
 
@@ -805,7 +826,7 @@ func _enter_play() -> void:
 	map.mode_select = true
 	map.select(-1)
 	_close_side()
-	top_flag.setup(world, game.player, Vector2(30, 20))
+	top_flag.setup(world, game.player, Vector2(36, 24))
 	# Включаем туман войны для выбранной страны
 	game.sim.update_vis()
 	map._build_texture()
@@ -997,7 +1018,7 @@ func _nation_head(id: int, right := "") -> void:
 	var n: Dictionary = world["nations"][id]
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
-	h.add_child(FlagRect.new().setup(world, id, Vector2(54, 36)))
+	h.add_child(FlagRect.new().setup(world, id, Vector2(72, 48)))
 	var v := VBoxContainer.new()
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", 0)
@@ -1067,7 +1088,7 @@ func _history_body(id: int) -> void:
 	var lore: Dictionary = n.get("lore", {})
 	var hh := HBoxContainer.new()
 	hh.add_theme_constant_override("separation", 12)
-	hh.add_child(FlagRect.new().setup(world, id, Vector2(54, 36)))
+	hh.add_child(FlagRect.new().setup(world, id, Vector2(72, 48)))
 	var t := UiTheme.label(n.name, 17)
 	t.autowrap_mode = TextServer.AUTOWRAP_WORD
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1200,6 +1221,17 @@ func _panel_province(pid: int) -> void:
 	h.add_child(FlagRect.new().setup(world, owner, Vector2(36, 24)))
 	h.add_child(UiTheme.label(world["nations"][owner]["name"] if owner >= 0 else "Вольные племена", 15))
 	side_body.add_child(h)
+	if owner >= 0:
+		var rh := HBoxContainer.new()
+		rh.add_theme_constant_override("separation", 10)
+		rh.add_child(FlagRect.new().setup(world, owner, Vector2(54, 36), pid))
+		var rv := VBoxContainer.new()
+		rv.add_theme_constant_override("separation", 0)
+		rv.add_child(UiTheme.label("Флаг области " + p.name, 14))
+		rv.add_child(_note("Висит над главным городом и посёлками области. Над столицей страны — государственный флаг."))
+		rv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rh.add_child(rv)
+		side_body.add_child(rh)
 	side_body.add_child(HSeparator.new())
 	side_body.add_child(UiTheme.tiles([
 		["Город", p.dev],
@@ -1652,6 +1684,28 @@ func _panel_realm() -> void:
 		_after_action(), false, n.gold < Sim.AGENT_COST))
 	sc.add_child(_note("Отправить шпиона можно в «Дипломатии», во вкладке «Шпионы» нужной страны."))
 	_mood_card(me)
+	_region_flags_card(me)
+
+
+## Флаги всех областей страны: косицы со знаками, по две в ряд
+func _region_flags_card(id: int) -> void:
+	var list: Array = game.sim.provinces_of(id)
+	if list.is_empty():
+		return
+	var c := _card("Флаги областей")
+	var g := _grid2()
+	for p in list:
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cap: bool = world["nations"][id]["capital"] == p.id
+		h.add_child(FlagRect.new().setup(world, id, Vector2(36, 24), -1 if cap else int(p.id)))
+		var l := UiTheme.label(p.name + (" · столица" if cap else ""), 13, Color("#ffd84a") if cap else UiTheme.TEXT)
+		l.clip_text = true
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		g.add_child(h)
+	c.add_child(g)
 
 
 func _mood_card(id: int) -> void:
@@ -1837,7 +1891,7 @@ func _panel_diplomacy() -> void:
 			bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			bh.add_child(bl)
 			for m in b.members:
-				var fr := FlagRect.new().setup(world, int(m), Vector2(21, 14))
+				var fr := FlagRect.new().setup(world, int(m), Vector2(27, 18))
 				fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 				fr.tooltip_text = world["nations"][int(m)]["name"]
 				bh.add_child(fr)
@@ -1903,6 +1957,8 @@ func _panel_nation(id: int) -> void:
 		side_body.add_child(_note(" · ".join(chips), Color("#ffd84a")))
 	_ruler_block(id)
 	_nation_tiles(id)
+	if sim.knows_nation(id):
+		_region_flags_card(id)
 	var c := _card("Связи")
 	var al: Array = sim.allies_of(id).map(func(m): return m.base)
 	var en: Array = sim.enemies_of(id).map(func(m): return m.base)
