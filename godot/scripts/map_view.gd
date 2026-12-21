@@ -14,6 +14,8 @@ const CELL := WorldGen.CELL
 const SEA_SHALLOW := Color("#5f93ab")
 const SEA_DEEP := Color("#2a4c66")
 const FREE_TINT := Color("#d6c496")
+const LAKE_SHALLOW := Color("#6a9fae")
+const LAKE_DEEP := Color("#3f6f86")
 
 var world: Dictionary
 var game: Game
@@ -88,6 +90,7 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	if _title is FontFile:
 		_title.multichannel_signed_distance_field = true
 	_build_texture()
+	_build_rivers()
 	_build_fog()
 	_build_borders()
 	_build_labels()
@@ -131,6 +134,53 @@ func _build_texture() -> void:
 					dist[j] = d
 					nxt.append(j)
 		front = nxt
+	# Озёра: вода, не связанная с краем карты
+	var lake := PackedByteArray()
+	lake.resize(N)
+	var ocean := PackedByteArray()
+	ocean.resize(N)
+	var st: Array[int] = []
+	for i in N:
+		var x: int = i % W
+		var y: int = i / W
+		if po[i] < 0 and (x == 0 or y == 0 or x == W - 1 or y == H - 1):
+			ocean[i] = 1
+			st.append(i)
+	while not st.is_empty():
+		var i: int = st.pop_back()
+		var x: int = i % W
+		for j in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+			if j >= 0 and j < N and po[j] < 0 and ocean[j] == 0:
+				ocean[j] = 1
+				st.append(j)
+	for i in N:
+		if po[i] < 0 and ocean[i] == 0:
+			lake[i] = 1
+	# Расстояние от воды вглубь суши (для пляжей)
+	var ldist := PackedInt32Array()
+	ldist.resize(N)
+	ldist.fill(99)
+	var lf: Array = []
+	for i in N:
+		if po[i] < 0:
+			ldist[i] = 0
+			lf.append(i)
+	for d in range(1, 9):
+		var nxt: Array = []
+		for i in lf:
+			var x: int = i % W
+			for j in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+				if j >= 0 and j < N and ldist[j] == 99:
+					ldist[j] = d
+					nxt.append(j)
+		lf = nxt
+	# Берег для шейдера: 128 — кромка, ниже — вода, выше — суша (16 на клетку)
+	var sh := PackedByteArray()
+	sh.resize(N)
+	for i in N:
+		var sdv: float = (float(mini(ldist[i], 8)) - 0.5) if po[i] >= 0 else -(float(mini(dist[i], 8)) - 0.5)
+		sh[i] = clampi(int(round(128.0 + sdv * 16.0)), 0, 255)
+	_shore_tex = ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_R8, sh))
 	var tint := FastNoiseLite.new()
 	tint.seed = int(world["seed"]) + 3
 	tint.frequency = 0.05
@@ -146,6 +196,8 @@ func _build_texture() -> void:
 		var c: Color
 		if p < 0:
 			c = SEA_SHALLOW.lerp(SEA_DEEP, clampf(dist[i] / 14.0, 0.0, 1.0))
+			if lake[i] == 1:
+				c = LAKE_SHALLOW.lerp(LAKE_DEEP, clampf((dist[i] - 1) / 5.0, 0.0, 1.0))
 			# Линии воды вдоль берегов, как на старых картах
 			if has_biome and (dist[i] == 2 or dist[i] == 5):
 				c = c.lightened(0.07 if dist[i] == 2 else 0.04)
@@ -188,7 +240,7 @@ func _build_texture() -> void:
 	for i in N:
 		var p := po[i]
 		if p < 0:
-			bd[i] = 0
+			bd[i] = 20 if lake[i] == 1 else 0
 		elif has_biome:
 			bd[i] = biome[i] + 1
 		else:
@@ -197,11 +249,73 @@ func _build_texture() -> void:
 	var sm := ShaderMaterial.new()
 	sm.shader = load("res://scripts/map.gdshader")
 	sm.set_shader_parameter("biome", biome_tex)
+	sm.set_shader_parameter("shore", _shore_tex)
 	sm.set_shader_parameter("detail_on", detail_setting())
 	sm.set_shader_parameter("ids", _ids_tex)
 	sm.set_shader_parameter("cells", Vector2(W, H))
 	material = sm
 	_build_palette()
+
+
+## Реки: гладкие линии от истока к устью, ширина растёт вниз по течению, вода течёт (river.gdshader)
+func _build_rivers() -> void:
+	var old := get_node_or_null("Rivers")
+	if old:
+		old.queue_free()
+	_river_mats.clear()
+	if not world.has("rivers"):
+		return
+	var holder := Node2D.new()
+	holder.name = "Rivers"
+	add_child(holder)
+	var sh: Shader = load("res://scripts/river.gdshader")
+	var white := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	white.fill(Color.WHITE)
+	var wtex := ImageTexture.create_from_image(white)
+	for r in world["rivers"]:
+		var src: PackedVector2Array = r.pts
+		var ws: PackedFloat32Array = r.w
+		var pts := PackedVector2Array()
+		for v in src:
+			pts.append(v * CELL)
+		pts = _chaikin(_chaikin(pts))
+		if pts.size() < 2:
+			continue
+		var total := 0.0
+		var acc := PackedFloat32Array([0.0])
+		for i in range(1, pts.size()):
+			total += pts[i - 1].distance_to(pts[i])
+			acc.append(total)
+		var wmax := 0.0
+		for w in ws:
+			wmax = maxf(wmax, w)
+		var ln := Line2D.new()
+		ln.points = pts
+		ln.width = wmax * CELL
+		var curve := Curve.new()
+		var n := ws.size()
+		var steps := mini(n, 12)
+		for k in steps:
+			var t := float(k) / maxf(1.0, steps - 1)
+			var w: float = ws[mini(n - 1, int(round(t * (n - 1))))]
+			curve.add_point(Vector2(t, clampf(w / wmax, 0.05, 1.0)))
+		ln.width_curve = curve
+		ln.texture = wtex
+		ln.texture_mode = Line2D.LINE_TEXTURE_STRETCH
+		ln.joint_mode = Line2D.LINE_JOINT_ROUND
+		ln.begin_cap_mode = Line2D.LINE_CAP_ROUND
+		ln.end_cap_mode = Line2D.LINE_CAP_NONE
+		ln.sharp_limit = 4.0
+		var mat := ShaderMaterial.new()
+		mat.shader = sh
+		mat.set_shader_parameter("len", total)
+		mat.set_shader_parameter("ids", _ids_tex)
+		mat.set_shader_parameter("pal", _pal_tex)
+		mat.set_shader_parameter("cells", Vector2(world["W"], world["H"]))
+		mat.set_shader_parameter("cell_px", float(CELL))
+		ln.material = mat
+		_river_mats.append(mat)
+		holder.add_child(ln)
 
 
 ## Текстуры местности можно выключить в меню игры, если слабая видеокарта не тянет
@@ -223,6 +337,8 @@ func set_detail(on: bool) -> void:
 
 var _base := PackedColorArray()
 var _ids_tex: ImageTexture
+var _shore_tex: ImageTexture
+var _river_mats: Array = []
 var _pal_img: Image
 var _pal_tex: ImageTexture
 var _roles := PackedByteArray()
@@ -710,6 +826,8 @@ func _draw() -> void:
 	if not _tex:
 		return
 	(material as ShaderMaterial).set_shader_parameter("zoom", _zoom())
+	for rm in _river_mats:
+		(rm as ShaderMaterial).set_shader_parameter("zoom", _zoom())
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, map_size()), false)
 
 
@@ -1614,6 +1732,10 @@ func _draw_geo(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
 				if z < 0.7 or z >= 4.0:
 					continue
 				_label(ci, pos, text.to_upper(), 11, k, Color(0.4, 0.25, 0.08, 0.6), true)
+			"river":
+				if z < 1.4 or z >= 5.0:
+					continue
+				_label(ci, pos, text, 9, k, Color(0.12, 0.3, 0.45, 0.9), false)
 
 
 func _nation_named(text: String) -> bool:

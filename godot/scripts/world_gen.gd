@@ -24,6 +24,7 @@ const TERRAIN := {
 	"tundra": {"name": "Тундра", "dev": 1, "color": Color(0.74, 0.76, 0.70)},
 	"taiga": {"name": "Тайга", "dev": 2, "color": Color(0.42, 0.55, 0.43)},
 	"jungle": {"name": "Джунгли", "dev": 2, "color": Color(0.36, 0.56, 0.32)},
+	"swamp": {"name": "Болото", "dev": 1, "color": Color(0.42, 0.48, 0.34)},
 }
 
 const GOVS := {
@@ -301,6 +302,8 @@ func generate(seed_value: int, size_key: String) -> Dictionary:
 		world["biome"] = preset.biome
 		world["relief"] = preset.relief
 		world["peaks"] = preset.peaks
+		world["rivers"] = preset.rivers
+		world["lake"] = preset.lake
 		world["geo"] = preset.geo
 	_make_subs(world)
 	if size_key == WorldPreset.KEY:
@@ -705,6 +708,8 @@ func _assign_resources(P: Array) -> void:
 				table = [["salt", 4], ["spices", 3], ["gold", 2], ["stone", 2], ["silk", 1.5]]
 			"jungle":
 				table = [["spices", 5], ["silk", 3], ["wood", 4], ["gold", 1], ["diamond", 0.8]]
+			"swamp":
+				table = [["fish", 5], ["furs", 4], ["wood", 3], ["salt", 1.5], ["iron", 1]]
 			_:
 				table = [["horses", 5], ["wine", 3], ["salt", 2.5], ["wood", 1.5], ["stone", 1], ["spices", 1], ["silk", 0.8]]
 		if p.coastal:

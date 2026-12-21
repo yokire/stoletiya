@@ -4,7 +4,8 @@ shader_type canvas_item;
 
 uniform sampler2D ids : filter_nearest;   // RG — номер области + 1, BA — номер провинции + 1
 uniform sampler2D pal : filter_nearest;
-uniform sampler2D biome : filter_nearest; // R — вид местности + 1, 0 — море
+uniform sampler2D biome : filter_nearest; // R — вид местности + 1, 0 — море, 20 — озеро
+uniform sampler2D shore : filter_linear;  // R — расстояние до берега: 0.5 — берег, меньше — вода, больше — суша
 uniform bool detail_on = true;   // строка 0: цвет хозяина; 1: код хозяина, туман, роль подсветки; 2: занятые провинции
 uniform vec2 cells = vec2(1.0);
 uniform float zoom = 1.0;
@@ -135,14 +136,96 @@ float crowns(vec2 q, float s, float r, float gap, float dens) {
 	return best;
 }
 
+float seg_d(vec2 p, vec2 a, vec2 b) {
+	vec2 pa = p - a;
+	vec2 ba = b - a;
+	float t = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+	return length(pa - ba * t);
+}
+
+// Расстояние до берега в клетках: меньше нуля — вода, больше — суша
+float shore_at(vec2 uv) {
+	return (texture(shore, uv).r * 255.0 - 128.0) / 16.0;
+}
+
+// Кустики травы, которые качает ветер. Возвращает силу штриха (0…1)
+float grass_tufts(vec2 q, float dens, float t) {
+	vec2 g = q * 1.25;
+	vec2 id = floor(g);
+	float best = 0.0;
+	for (int j = 0; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 cid = id + vec2(float(i), float(j));
+			if (h21(cid + 2.2) > dens) continue;
+			vec2 base = cid + vec2(0.2 + 0.6 * h21(cid), 0.55 + 0.35 * h21(cid + 4.4));
+			float sway = sin(t * 1.6 + cid.x * 0.8 + cid.y * 0.35) * 0.07;
+			vec2 p = g - base;
+			float d = seg_d(p, vec2(0.0), vec2(-0.16 + sway, -0.32));
+			d = min(d, seg_d(p, vec2(0.0), vec2(sway * 1.3, -0.42)));
+			d = min(d, seg_d(p, vec2(0.0), vec2(0.17 + sway, -0.3)));
+			best = max(best, 1.0 - smoothstep(0.022, 0.05, d));
+		}
+	}
+	return best;
+}
+
+// Камыш: тонкие стебли с тёмной головкой
+float reeds(vec2 q, float dens, float t) {
+	vec2 g = q * vec2(3.2, 1.8);
+	vec2 id = floor(g);
+	float best = 0.0;
+	for (int i = -1; i <= 1; i++) {
+		vec2 cid = id + vec2(float(i), 0.0);
+		if (h21(cid + 9.1) > dens) continue;
+		vec2 base = cid + vec2(0.5 + 0.3 * (h21(cid) - 0.5), 0.92);
+		float sway = sin(t * 1.3 + cid.x * 1.1) * 0.05;
+		vec2 p = g - base;
+		vec2 tip = vec2(sway, -0.75 - 0.15 * h21(cid + 3.0));
+		float d = seg_d(p, vec2(0.0), tip);
+		best = max(best, 1.0 - smoothstep(0.03, 0.07, d));
+		float head = length((p - tip * 0.9) * vec2(2.4, 1.0));
+		best = max(best, (1.0 - smoothstep(0.08, 0.12, head)) * 1.4);
+	}
+	return best;
+}
+
 vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
-	if (b == 0) {
-		// Море: медленные волны и блики
+	if (b == 0 || b == 20) {
+		// Море и озёра: медленные волны и блики, у берега мель, прибой и пена
+		bool lake = b == 20;
+		float sd = shore_at(q / cells);
 		float slow = fbm(q * 0.12 + vec2(TIME * 0.01, 0.0));
 		col *= 0.96 + 0.08 * slow;
-		float wv = vn(vec2(q.x * 0.55 + TIME * 0.18, q.y * 1.9 - TIME * 0.05) + slow * 3.0);
+		float shallow = smoothstep(-3.5, 0.0, sd);
+		col = mix(col, col * vec3(0.9, 1.08, 1.06) + vec3(0.02, 0.06, 0.05), shallow * 0.55);
+		float sc = lake ? 1.7 : 1.0;
+		float wv = vn(vec2(q.x * 0.55 * sc + TIME * 0.18, q.y * 1.9 * sc - TIME * 0.05) + slow * 3.0);
 		float crest = smoothstep(0.7, 0.78, wv) * (1.0 - smoothstep(0.8, 0.9, wv));
-		return mix(col, col + vec3(0.1, 0.13, 0.14), crest * k);
+		col = mix(col, col + vec3(0.1, 0.13, 0.14), crest * k * (lake ? 0.5 : 1.0));
+		// Солнечные искры на воде
+		vec2 sg = q * 1.6 + vec2(floor(TIME * 1.5) * 7.0, 0.0);
+		float sp = h21(floor(sg));
+		float spd = 1.0 - smoothstep(0.05, 0.16, length(fract(sg) - 0.5));
+		col += vec3(0.2, 0.22, 0.22) * step(0.996, sp) * spd * k;
+		if (!lake) {
+			// Волны бегут к берегу полосами пены и разбиваются у кромки
+			float br = vn(q * 0.6 + vec2(0.0, TIME * 0.05));
+			float ph = fract(-sd * 0.42 + TIME * 0.13 + br * 0.35);
+			float band = smoothstep(0.0, 0.05, ph) * (1.0 - smoothstep(0.05, 0.16, ph));
+			float near = smoothstep(-3.2, -0.6, sd) * (1.0 - smoothstep(-0.25, 0.2, sd));
+			float kf = max(k, 0.55 * smoothstep(0.7, 1.4, zoom));
+			col = mix(col, vec3(0.92, 0.96, 0.97), band * near * (0.45 + 0.45 * br) * kf);
+			float surf = smoothstep(-0.75, -0.2, sd) * (0.55 + 0.45 * sin(TIME * 1.7 + q.x * 0.9 + q.y * 0.6));
+			col = mix(col, vec3(0.95, 0.97, 0.98), surf * (0.45 + 0.5 * vn(q * 1.7 + TIME * 0.3)) * kf);
+		} else {
+			// Озеро: круги на воде и тростник у берега
+			float rr = vn(q * 0.4);
+			float ring = sin(length(fract(q * 0.18 + rr) - 0.5) * 40.0 - TIME * 2.5);
+			col += vec3(0.05, 0.06, 0.06) * smoothstep(0.85, 1.0, ring) * k * (1.0 - shallow);
+			float rd = reeds(q, 0.5, TIME) * smoothstep(-1.4, -0.4, sd) * k;
+			col = mix(col, vec3(0.33, 0.42, 0.22), clamp(rd, 0.0, 1.0) * 0.85);
+		}
+		return col;
 	}
 	float m = 1.0;
 	vec3 add = vec3(0.0);
@@ -152,6 +235,19 @@ vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
 		float farm = smoothstep(0.58, 0.66, vn(q * 0.22 + 11.0));
 		float strip = sin((q.x * 0.62 + q.y * 0.31) * 6.2832 * 1.2);
 		add += farm * vec3(0.05, 0.035, -0.01) * strip;
+		// Вблизи: кустики травы под ветром и полевые цветы
+		float kk = smoothstep(2.0, 3.2, zoom);
+		if (kk > 0.0) {
+			float tf = grass_tufts(q, 0.55 * (1.0 - farm), TIME);
+			col = mix(col, vec3(0.42, 0.5, 0.24), tf * kk * 0.75);
+			float fl = h21(floor(q * 3.0) + 7.7);
+			if (fl > 0.985 && farm < 0.5) {
+				vec2 f = fract(q * 3.0) - 0.5;
+				float dot0 = 1.0 - smoothstep(0.1, 0.18, length(f));
+				vec3 fc = fl > 0.993 ? vec3(0.95, 0.86, 0.3) : (fl > 0.989 ? vec3(0.85, 0.3, 0.3) : vec3(0.95, 0.95, 0.95));
+				col = mix(col, fc, dot0 * kk);
+			}
+		}
 	} else if (b == 2) {
 		// Лес
 		m *= crowns(q, 1.7, 0.62, 0.72, 0.55 + 0.4 * vn(q * 0.2));
@@ -178,10 +274,18 @@ vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
 		float band = fract(t * 0.5);
 		m = 0.93 + 0.14 * smoothstep(0.0, 0.85, band) - 0.2 * smoothstep(0.85, 1.0, band);
 		m += 0.04 * (vn(q * 4.0) - 0.5);
+		// Рябь песка поперёк ветра
+		float rip = sin((q.x * 2.1 - q.y * 1.3) * 3.1416 * 1.6 + vn(q * 0.8) * 5.0);
+		m += 0.035 * rip * smoothstep(1.8, 3.0, zoom);
+		add += vec3(0.03, 0.015, -0.01);
 	} else if (b == 6) {
 		// Степь: сухая трава ветром
 		m += 0.11 * (vn(vec2(q.x * 0.5, q.y * 2.6)) - 0.5) + 0.06 * (vn(q * 3.3) - 0.5);
 		add += vec3(0.02, 0.015, -0.01);
+		float kk = smoothstep(2.2, 3.6, zoom);
+		if (kk > 0.0) {
+			col = mix(col, vec3(0.55, 0.5, 0.3), grass_tufts(q * 0.9, 0.3, TIME * 1.3) * kk * 0.7);
+		}
 	} else if (b == 7) {
 		// Тундра: снег пятнами, мох, блёстки
 		float snow = smoothstep(0.45, 0.62, fbm(q * 0.6));
@@ -198,8 +302,41 @@ vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
 		// Джунгли: крупные сочные кроны, глубокая тень
 		m *= crowns(q, 2.0, 0.7, 0.66, 0.9);
 		add += vec3(-0.02, 0.03, -0.02);
+	} else if (b == 10) {
+		// Болото: кочки, тёмная стоячая вода с бликами, камыш и редкие кривые деревца
+		float hum = fbm(q * 0.9);
+		m += 0.16 * (hum - 0.5) + 0.06 * (vn(q * 3.4) - 0.5);
+		col = mix(col, vec3(0.55, 0.56, 0.36), smoothstep(0.55, 0.75, hum) * 0.35);
+		float pud = fbm(q * 0.32 + 4.0) + 0.18 * vn(q * 1.6);
+		float wet = smoothstep(0.59, 0.63, pud);
+		vec3 wc = vec3(0.25, 0.36, 0.36) + vec3(0.04, 0.05, 0.05) * vn(q * 1.2 + vec2(TIME * 0.15, 0.0));
+		float gl = smoothstep(0.75, 0.95, vn(vec2(q.x * 0.9 + TIME * 0.25, q.y * 2.2)));
+		wc += vec3(0.08, 0.1, 0.09) * gl;
+		col = mix(col, wc, wet * (0.55 + 0.45 * k));
+		float rim = smoothstep(0.54, 0.59, pud) * (1.0 - wet);
+		add += vec3(-0.05, -0.03, -0.05) * rim;
+		float kk = smoothstep(1.8, 3.2, zoom);
+		if (kk > 0.0) {
+			float rd = reeds(q, 0.55, TIME) * (1.0 - wet) * smoothstep(0.45, 0.55, pud);
+			col = mix(col, vec3(0.32, 0.36, 0.18), clamp(rd, 0.0, 1.0) * 0.8 * kk);
+		}
+		m *= mix(1.0, crowns(q, 3.2, 0.45, 1.0, 0.18), 1.0 - wet);
 	}
 	return mix(col, col * m + add, k);
+}
+
+// Доля болота вокруг точки: плавный край вместо ступенек по клеткам
+float swamp_w(vec2 q) {
+	vec2 p = q - 0.5 + (vec2(vn(q * 0.7), vn(q * 0.7 + 9.0)) - 0.5) * 1.4;
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	ivec2 mx = ivec2(cells) - 1;
+	float a = texelFetch(biome, clamp(ivec2(i), ivec2(0), mx), 0).r * 255.0 > 9.5 && texelFetch(biome, clamp(ivec2(i), ivec2(0), mx), 0).r * 255.0 < 10.5 ? 1.0 : 0.0;
+	float b = abs(texelFetch(biome, clamp(ivec2(i) + ivec2(1, 0), ivec2(0), mx), 0).r * 255.0 - 10.0) < 0.5 ? 1.0 : 0.0;
+	float c = abs(texelFetch(biome, clamp(ivec2(i) + ivec2(0, 1), ivec2(0), mx), 0).r * 255.0 - 10.0) < 0.5 ? 1.0 : 0.0;
+	float d = abs(texelFetch(biome, clamp(ivec2(i) + ivec2(1, 1), ivec2(0), mx), 0).r * 255.0 - 10.0) < 0.5 ? 1.0 : 0.0;
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 int biome_at(vec2 q) {
@@ -213,12 +350,27 @@ vec3 with_detail(vec3 col, vec2 uv) {
 	vec2 q = uv * cells;
 	int b = biome_at(q);
 	float k = smoothstep(1.3, 2.6, zoom);
-	if (b == 0) {
-		return terrain_detail(col, q, 0, smoothstep(1.0, 2.2, zoom));
+	if (b == 0 || b == 20) {
+		return terrain_detail(col, q, b, smoothstep(1.0, 2.2, zoom));
+	}
+	// Песчаный пляж вдоль моря
+	if (b == 1 || b == 2 || b == 5 || b == 6 || b == 9) {
+		float sd = shore_at(uv);
+		float bw = 0.55 + 0.35 * vn(q * 0.7);
+		float sand = (1.0 - smoothstep(bw - 0.25, bw, sd)) * smoothstep(-0.1, 0.15, sd);
+		if (sand > 0.0 && texelFetch(biome, ivec2(clamp(q, vec2(0.0), cells - 1.0)), 0).r * 255.0 < 19.5) {
+			col = mix(col, vec3(0.9, 0.84, 0.64) * (0.95 + 0.1 * vn(q * 5.0)), sand * 0.7);
+		}
 	}
 	if (b == 4) {
 		// Горы видны всегда, даже издалека
 		return terrain_detail(col, q, 4, 0.55 + 0.45 * smoothstep(0.6, 2.0, zoom));
+	}
+	// Болото видно и издалека: окна воды, кочки, камыш; край болота плавный
+	float sw = swamp_w(q);
+	if (sw > 0.001) {
+		vec3 under = (b == 10 || k <= 0.0) ? col : terrain_detail(col, q, b, k);
+		return mix(under, terrain_detail(col, q, 10, 0.4 + 0.6 * k), smoothstep(0.15, 0.85, sw));
 	}
 	if (k <= 0.0) return col;
 	return terrain_detail(col, q, b, k);
