@@ -139,6 +139,7 @@ func _self_test() -> void:
 					for ek in Sim.EST_ORDER:
 						el.append("%s %d/%d%%" % [ek.substr(0, 4), int(n.estates[ek].loy), int(round(float(n.estates[ek].share) * 100))])
 					print("   сословия: ", " ".join(el), " мятежей ", game.sim.provinces_of(n.id).filter(func(q): return q.get("revolt")).size(), " привилегий ", n.get("privileges", {}).size())
+				print("   война: флот ", int(game.sim.navy(n.id)), " блокада ", n.get("blockade", []), " воен.хоз ", n.get("war_economy", false), " наёмников ", n.get("mercs", 0), " контрибуций ", n.get("reparations", []).size(), " голод ", n.get("hungry_army", false), " врагов ", game.sim.enemies_of(n.id).size())
 				print("   замысел: ", n.get("strategy", "-"), " торговых войн ", n.get("tariff_vs", {}).size(), " субсидий ", n.get("subsidies", []).size(), " зависимость ", n.get("dep", {}))
 				print("   гильдии: ", Sim.GUILDS.keys().filter(func(gk): return game.sim.guild_status(n, gk) != "").map(func(gk): return gk + ":" + game.sim.guild_status(n, gk)), " компаний ", n.get("companies", []).size(), " вложений наших ", game.sim.investments_of(n.id, false).size(), " чужих ", game.sim.investments_of(n.id, true).size())
 				print("   казна: цены ", snappedf(float(n.get("price_lvl", 1.0)), 0.01), " монета ", n.get("coin", 1.0), " займов ", n.get("loans", []).size(), " долг ", int(game.sim.debt_of(n.id)), " доверие ", game.sim.credit_grade(n.id), " банкротств ", n.get("defaults", 0), " налоги ", n.get("tax_k", 1.0), " за год ", int(game.economy(n.id).net))
@@ -181,6 +182,19 @@ func _self_test() -> void:
 				extra += 1
 	world["pending"].clear()
 	dialog.visible = false
+	if OS.has_environment("STOLETIYA_WAR"):
+		var foe := int(OS.get_environment("STOLETIYA_WAR"))
+		game.sim.declare_war(game.player, foe)
+		world["nations"][foe].stock["ships"] = 25.0
+		var pn2: Dictionary = world["nations"][game.player]
+		pn2.gold = float(pn2.gold) + 2000.0
+		game.sim.toggle_war_economy(game.player)
+		game.sim.hire_mercs(game.player, game.sim.merc_offers(game.player)[0])
+		for i in 24 * 60:
+			game._advance_hour()
+		world["pending"].clear()
+		dialog.visible = false
+		print("война: блокада игрока ", pn2.get("blockade", []), " флот ", game.sim.navy(game.player), " / ", game.sim.navy(foe))
 	if OS.has_environment("STOLETIYA_MODE"):
 		_set_map_mode(OS.get_environment("STOLETIYA_MODE"))
 	if OS.has_environment("STOLETIYA_GUILD"):
@@ -798,6 +812,7 @@ const CARD_ICONS := {
 	"Гильдии": "guild", "Торговые компании": "company", "Чужие мастерские": "invest", "Наши вложения": "invest",
 	"Доход и расход": "income", "Вывоз и ввоз": "trade", "Народ и порядок": "people", "Сила хозяйства": "stats",
 	"Мировые цены": "prices", "Что делаем": "build", "С кем торгуем": "trade",
+	"Война и хозяйство": "war", "Наёмники": "army", "Контрибуции": "tribute",
 }
 
 
@@ -1926,6 +1941,75 @@ func _panel_army_one(aid: int) -> void:
 	side_body.add_child(_note("Чтобы послать войско, нажмите на карту или перетащите фигурку. Чужие земли можно брать только у тех, с кем идёт война, и у вольных племён."))
 
 
+## Война и хозяйство: снабжение, оружие, флот и блокада, военное хозяйство, наёмники, контрибуции
+func _war_econ_card(me: int) -> void:
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	var eco := game.economy(me)
+	var c := _card("Война и хозяйство")
+	var st: Dictionary = n.get("stock", {})
+	var men := maxf(1.0, float(sim.strength(me)))
+	var sm := sim.war_supply_months(me)
+	c.add_child(UiTheme.row("Зерна для войска", ("на %d мес." % int(sm)) if sm < 99 else "хватает"))
+	if n.get("hungry_army", false):
+		c.add_child(_note("Войску в поле не хватает зерна: воины слабеют и бегут.", Color("#ff8a7a")))
+	c.add_child(UiTheme.row("Мечи на тысячу воинов", "%.1f" % (float(st.get("swords", 0)) / men)))
+	c.add_child(UiTheme.row("Луки и копья на тысячу", "%.1f" % (float(st.get("weapons", 0)) / men)))
+	c.add_child(UiTheme.row("Кони на тысячу", "%.1f" % (float(st.get("horses", 0)) / men)))
+	c.add_child(_note("Оружие и кони делают войско сильнее (до +35%), в боях они ломаются и гибнут. На войне казна сама докупает их на рынке."))
+	var nv := sim.navy(me)
+	var enemy_navy := 0.0
+	for e in sim.enemies_of(me):
+		enemy_navy = maxf(enemy_navy, sim.navy(e.id))
+	c.add_child(UiTheme.row("Флот: ваш / сильнейший враг", "%d / %d" % [int(nv), int(enemy_navy)]))
+	if sim.blockaded(me):
+		c.add_child(_note("Блокада! Флот врага запер ваши гавани: морские пути и заморские купцы закрыты.", Color("#ff8a7a")))
+	else:
+		c.add_child(_note("Флот — корабли в запасе, военные порты (по 5) и верфи. Кто вдвое сильнее на море (и не меньше 5), запирает гавани врага."))
+	var we: bool = n.get("war_economy", false)
+	c.add_child(_fit(_btn("Вернуть мирное хозяйство" if we else "Военное хозяйство", func():
+		sim.toggle_war_economy(me)
+		_refresh_panel(), not we)))
+	c.add_child(_note("Военное хозяйство: кузни, оружейные, конные заводы и плавильни +50%, ткачи, портные, винодельни и пекарни −30%, налоги +10%. Знать рада, народ и купцы недовольны.", Color("#ffd84a") if we else UiTheme.MUTED))
+	# наёмники
+	var mc := _card("Наёмники")
+	var mm := int(n.get("mercs", 0))
+	if mm > 0:
+		mc.add_child(UiTheme.row("Наёмников в войске", "%d тыс." % mm))
+		mc.add_child(UiTheme.row("Их содержание", "−%s в год" % _fmt(eco.get("mercs_upk", 0))))
+		mc.add_child(_danger(_btn("Распустить наёмников", func():
+			sim.dismiss_mercs(me)
+			_refresh_panel())))
+	for of in sim.merc_offers(me):
+		var o: Dictionary = of
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var l := UiTheme.label("«%s»: %d тыс." % [o.name, int(o.units)], 14)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		var b := _btn("Нанять −" + _fmt(o.cost), func():
+			var r := sim.hire_mercs(me, o)
+			toast("Наёмники пришли в столицу." if r.ok else r.why)
+			_refresh_panel(), false, float(n.gold) < float(o.cost))
+		b.autowrap_mode = TextServer.AUTOWRAP_OFF
+		h.add_child(b)
+		mc.add_child(h)
+	mc.add_child(_note("Наёмники не требуют новобранцев и приходят сразу, но стоят вдвое дороже, а их содержание в полтора раза выше. Если казна опустеет, они уйдут, разграбив окрестности."))
+	# контрибуции
+	var rp: Array = n.get("reparations", [])
+	var rin: Array = []
+	for m in world["nations"]:
+		for r in m.get("reparations", []):
+			if int(r.to) == me:
+				rin.append([m, r])
+	if rp.size() > 0 or rin.size() > 0:
+		var rc := _card("Контрибуции")
+		for r in rp:
+			rc.add_child(UiTheme.row("Платим стране %s" % world["nations"][int(r.to)]["base"], "−%s/мес, ещё %d мес." % [_fmt(r.amount), int(r.left)]))
+		for it in rin:
+			rc.add_child(UiTheme.row("Платит %s" % it[0].base, "+%s/мес, ещё %d мес." % [_fmt(it[1].amount), int(it[1].left)]))
+
+
 func _panel_army() -> void:
 	side_title.text = "Армия"
 	var me := game.player
@@ -1938,6 +2022,7 @@ func _panel_army() -> void:
 	for p in towns:
 		in_towns += p.army
 	side_body.add_child(UiTheme.tiles([["В поле · %d арм." % field.size(), "%d тыс." % in_field], ["В городах", "%d тыс." % in_towns], ["Для найма", "%d тыс." % int(world["nations"][me].manpower)]]))
+	_war_econ_card(me)
 	var ids: Array = field.map(func(a): return a.id)
 	var g := _grid2()
 	side_body.add_child(g)
