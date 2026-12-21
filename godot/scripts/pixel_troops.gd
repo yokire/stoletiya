@@ -56,6 +56,33 @@ static func _recolor(px: Color, target: Color) -> Color:
 	return Color.from_hsv(target.h, clampf(target.s * 0.95, 0.25, 1.0), v, px.a)
 
 
+## Культура войск и флота: рыцари, арабы или кочевники. У стран «Мира Столетий» она идёт от флага
+## (дракон, орёл, лев — рыцари; полумесяц, феникс — арабы; конь, волк — кочевники)
+const STYLE_BY_BASE := {
+	"Валдория": "knights", "Лиорна": "knights", "Обер": "knights", "Корвен": "knights", "Тарсия": "knights",
+	"Хладия": "knights", "Велесград": "knights", "Остмарк": "knights", "Белогорье": "knights",
+	"Шаар": "arabs", "Кемет": "arabs", "Зейн": "arabs", "Ашур": "arabs", "Тамир": "arabs",
+	"Кэрн": "nomads", "Ургай": "nomads", "Мбари": "nomads",
+}
+const STYLE_NAMES := {"knights": "Рыцари", "arabs": "Арабы", "nomads": "Кочевники"}
+
+
+static func style_of(n: Dictionary) -> String:
+	if STYLE_BY_BASE.has(n.get("base", "")):
+		return STYLE_BY_BASE[n.base]
+	var cult: String = n.get("culture", "west")
+	if cult in ["sultan", "priest_south", "ashur"]:
+		return "arabs"
+	if n.get("gov", "") == "tribes" or cult in ["steppe", "jungle"]:
+		return "nomads"
+	return "knights"
+
+
+## Окончание имени картинки по культуре: у рыцарей — прежние картинки без окончания
+static func suffix(style: String) -> String:
+	return {"arabs": "_arab", "nomads": "_nomad"}.get(style, "")
+
+
 static func _from_canva(name: String, col: Color, c2: Color) -> Array:
 	var sh := _sheet(name)
 	if sh.is_empty():
@@ -93,7 +120,10 @@ static func _build(world: Dictionary, owner: int, kind: String) -> Array:
 	var c2: Color = sh[1].c if sh.size() > 1 else col.lightened(0.5)
 	if c2.is_equal_approx(col):
 		c2 = col.lightened(0.45)
-	var canva := _from_canva("cavalry" if kind == "horse" else ("archer" if kind in ["bow", "xbow"] else "infantry"), col, c2)
+	var base_name := "cavalry" if kind == "horse" else ("archer" if kind in ["bow", "xbow"] else "infantry")
+	var canva := _from_canva(base_name + suffix(style_of(n)), col, c2)
+	if canva.is_empty():
+		canva = _from_canva(base_name, col, c2)
 	if not canva.is_empty():
 		return canva
 	var skin: Color = SKIN[clampi(int(n.get("skin", 0)), 0, 3)]

@@ -1606,8 +1606,14 @@ func _draw_docked(ci: CanvasItem, sb: Dictionary, lscale: float) -> void:
 	var d := sv.normalized()
 	# до воды и чуть дальше от берега, в единицах рисунка поселения
 	var base := (sv + d * 2.5) * CELL / lscale
+	var sfx := ""
+	var own := _owner_of(sb.region)
+	if own >= 0:
+		sfx = PixelTroops.suffix(PixelTroops.style_of(world["nations"][own]))
 	for i in ships.size():
-		var tex := _art("ships_%d" % ships[i])
+		var tex := _art("ships%s_%d" % [sfx, ships[i]])
+		if not tex:
+			tex = _art("ships_%d" % ships[i])
 		if not tex:
 			continue
 		var sc := 0.42

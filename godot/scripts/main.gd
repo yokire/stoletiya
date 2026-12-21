@@ -239,6 +239,40 @@ func _self_test() -> void:
 			g.add_child(h)
 		side_body.add_child(g)
 		return
+	if what == "troopsheet":
+		# Для проверки: войска и флот трёх культур
+		_select_armies([])
+		_open_panel("realm")
+		_clear(side_body)
+		side_title.text = "Войска и флот культур"
+		for nid in [0, 11, 8]:
+			var nn: Dictionary = world["nations"][nid]
+			var st := PixelTroops.style_of(nn)
+			side_body.add_child(UiTheme.group("%s · %s" % [PixelTroops.STYLE_NAMES[st], nn.base]))
+			var hb := HBoxContainer.new()
+			hb.add_theme_constant_override("separation", 4)
+			for kd in ["sword", "bow", "horse"]:
+				for fr in [0, 2]:
+					var tr := TextureRect.new()
+					tr.texture = PixelTroops.frame(world, nid, kd, fr)
+					tr.custom_minimum_size = Vector2(60 if kd == "horse" else 42, 50)
+					tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+					tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+					tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+					hb.add_child(tr)
+			side_body.add_child(hb)
+			var sh := HBoxContainer.new()
+			sh.add_theme_constant_override("separation", 6)
+			for k in 4:
+				var p0 := "res://art/ships%s_%d.png" % [PixelTroops.suffix(st), k]
+				var tr := TextureRect.new()
+				tr.texture = load(p0)
+				tr.custom_minimum_size = Vector2(78, 64)
+				tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+				sh.add_child(tr)
+			side_body.add_child(sh)
+		return
 	if what == "gamemenu":
 		_select_armies([])
 		_show_game_menu()
@@ -1026,7 +1060,7 @@ func _nation_head(id: int, right := "") -> void:
 	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
 	v.add_child(nm)
 	var gov: Dictionary = WorldGen.GOVS[n.gov]
-	v.add_child(_note(gov.name + " · " + gov.note))
+	v.add_child(_note(gov.name + " · " + PixelTroops.STYLE_NAMES[PixelTroops.style_of(n)] + " · " + gov.note))
 	h.add_child(v)
 	if right != "":
 		h.add_child(UiTheme.label(right, 16, _rel_color(game.sim.rel(game.player, id))))
