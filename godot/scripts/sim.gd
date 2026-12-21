@@ -671,7 +671,9 @@ func army_bonus(id: int) -> float:
 	var iron: int = mines_of(id).get("iron", 0)
 	if iron == 0 and has_res(id, "iron"):
 		iron = 1
-	return 1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)
+	# жалованье: недоплаченные воины бьются хуже, щедро оплаченные — лучше
+	var pay := float(nation(id).get("army_k", 1.0))
+	return (1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)) * (0.85 + 0.15 * pay)
 
 
 ## Мечи, кони, луки и копья из запаса: чем больше на каждую тысячу воинов, тем сильнее войско
@@ -752,9 +754,20 @@ func economy(id: int) -> Dictionary:
 	var tm: Dictionary = n.get("trade_m", {})
 	var goods_inc := (float(em.get("sales", 0)) + float(tm.get("export", 0)) + float(tm.get("duties", 0)) + float(tm.get("tolls", 0)) - float(tm.get("import", 0))) * 12.0
 	var wages := float(em.get("wages", 0)) * 12.0
-	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult + goods_inc
+	# Казна: налоги поспевают за ценами только отчасти, а расходы растут вместе с ценами
+	var pl := float(n.get("price_lvl", 1.0))
+	var tax_k := float(n.get("tax_k", 1.0))
+	var army_k := float(n.get("army_k", 1.0))
+	var court_k := float(n.get("court_k", 1.0))
+	var taxes := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult * tax_k * (0.4 + 0.6 * pl)
+	var income := taxes + goods_inc
 	var at_war_now := enemies_of(id).size() > 0
-	var upkeep := army * 2.2 * (1.3 if at_war_now else 1.0) + b_upk + wages
+	var army_upk := army * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl
+	var court := dev * 4.0 * court_k * pl
+	var debt_pay := 0.0
+	for ln in n.get("loans", []):
+		debt_pay += float(ln.pay) * 12.0
+	var upkeep := army_upk + b_upk * pl + wages * pl + court + debt_pay
 	var barr: int = bc.get("barracks", 0)
 	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
@@ -763,6 +776,8 @@ func economy(id: int) -> Dictionary:
 		"import": float(tm.get("import", 0)) * 12.0, "duties": float(tm.get("duties", 0)) * 12.0,
 		"delivery": float(tm.get("delivery", 0)) * 12.0, "tolls": float(tm.get("tolls", 0)) * 12.0,
 		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
+		"taxes": taxes, "army_upk": army_upk, "court": court, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
+		"price_lvl": pl, "debt": debt_of(id),
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -796,6 +811,10 @@ func recruit(id: int, pid: int, count: int) -> Dictionary:
 
 
 func build_cost(p: Dictionary, kind: String) -> float:
+	return roundf(_build_cost0(p, kind) * (float(nation(p.owner).get("price_lvl", 1.0)) if p.owner >= 0 else 1.0))
+
+
+func _build_cost0(p: Dictionary, kind: String) -> float:
 	var stone := 0.75 if p.owner >= 0 and has_res(p.owner, "stone") else 1.0
 	match kind:
 		"dev":
@@ -1676,6 +1695,7 @@ func month() -> void:
 			continue
 		var eco := economy(n.id)
 		n.gold = float(n.gold) + eco.net / 12.0
+		_finance_month(n, eco)
 		n.manpower = minf(eco.mp_cap, float(n.manpower) + eco.mp_gain / 12.0)
 		if n.gold < 0:
 			# Казна пуста: часть воинов уходит
@@ -1877,6 +1897,19 @@ func mood_target(id: int) -> Dictionary:
 	elif float(n.get("stock", {}).get("grain", 1)) <= 0:
 		parts.append(["Нет зерна", -15])
 		t -= 15
+	var tk := float(n.get("tax_k", 1.0))
+	if absf(tk - 1.0) > 0.01:
+		var vt := roundf(-(tk - 1.0) * 40.0)
+		parts.append(["Налоги %d%%" % int(round(tk * 100)), vt])
+		t += vt
+	var iy := infl_year(id)
+	if iy > 0.04:
+		var vi := -roundf(minf(30.0, (iy - 0.04) * 120.0))
+		parts.append(["Цены растут (%d%% за год)" % int(round(iy * 100)), vi])
+		t += vi
+	if float(n.get("army_k", 1.0)) < 0.95:
+		parts.append(["Воинам недоплачивают", -4])
+		t -= 4
 	var count := provinces_of(id).size()
 	if count > 12:
 		var v2 = -round((count - 12) * 1.5)
@@ -2420,7 +2453,9 @@ func build_cost_b(sb: Dictionary, bid: String) -> float:
 		c = float(RESOURCES[p.res]["cost"]) if p.get("res", "") != "" else 0.0
 	if p.owner >= 0 and has_res(p.owner, "stone") and D.get("fort", 0) > 0:
 		c *= 0.75
-	return c
+	if p.owner >= 0:
+		c *= float(nation(p.owner).get("price_lvl", 1.0))
+	return roundf(c)
 
 
 func build_months_b(sb: Dictionary, bid: String) -> int:
@@ -3261,6 +3296,7 @@ func apply_save(s: Dictionary) -> void:
 			w["explored"] = exp
 			w["known"] = known
 	w["spy_ops"] = s.get("spy_ops", [])
+	routes.clear()
 	_init_market()
 	if s.has("prices"):
 		for g in s.prices:
@@ -3725,3 +3761,292 @@ func route_of(a: int, b: int) -> Dictionary:
 
 
 const ROUTE_MODE := {"land": "караваном", "river": "по реке", "sea": "морем"}
+
+
+
+# ---------- Казна: монета, цены, займы, бюджет ----------
+## У каждой страны своя монета. Пока в ней полное серебро, цены растут медленно (около 1-2% в год).
+## Порча монеты (меньше серебра) сразу даёт казне денег, но цены начинают расти быстрее: дороже
+## войско, постройки, мастера, а налоги поспевают за ценами только отчасти, и народ злится.
+## Перечеканка возвращает полное серебро за плату.
+## Займы дают банкирские дома и богатые страны. Ставка зависит от доверия: долга, порядка в стране
+## и прошлых отказов платить. Платят каждый месяц пять лет. Если казна ушла в долг, а займы не
+## по силам — банкротство: долги списаны, но доверия нет десять лет, порядок и настроение падают,
+## часть войска разбегается, монету портят.
+## Бюджет: налоги, жалованье войску, двор и чиновники — у каждого свои плюсы и минусы.
+
+const BANKERS := [
+	{"id": -2, "name": "Банкирский дом Медзари", "base": 0.07},
+	{"id": -3, "name": "Ломбардская компания", "base": 0.08},
+	{"id": -4, "name": "Дом аль-Фарук", "base": 0.09},
+]
+const LOAN_MONTHS := 60
+const COIN_MIN := 0.4
+const BUDGET := {
+	"tax_k": {"name": "Налоги", "min": 0.6, "max": 1.4, "step": 0.1,
+		"up": "больше денег, народ злится", "down": "народ доволен, денег меньше"},
+	"army_k": {"name": "Жалованье войску", "min": 0.6, "max": 1.3, "step": 0.1,
+		"up": "воины бьются лучше, дороже", "down": "дешевле, но воины бегут и бьются хуже"},
+	"court_k": {"name": "Двор и чиновники", "min": 0.5, "max": 1.5, "step": 0.25,
+		"up": "порядок растёт, дороже", "down": "дешевле, порядок падает"},
+}
+
+
+func debt_of(id: int) -> float:
+	var t := 0.0
+	for ln in nation(id).get("loans", []):
+		t += loan_left(ln)
+	return t
+
+
+## Сколько ещё должны по займу (без будущих процентов)
+func loan_left(ln: Dictionary) -> float:
+	var r := float(ln.rate) / 12.0
+	var m := int(ln.left)
+	if m <= 0:
+		return 0.0
+	if r <= 0.0:
+		return float(ln.pay) * m
+	return float(ln.pay) * (1.0 - pow(1.0 + r, -m)) / r
+
+
+func _annuity(amount: float, rate: float, months: int) -> float:
+	var r := rate / 12.0
+	if r <= 0.0:
+		return amount / months
+	return amount * r / (1.0 - pow(1.0 + r, -months))
+
+
+## Доверие заимодавцев: 0..100
+func credit_score(id: int) -> float:
+	var n := nation(id)
+	var inc := maxf(100.0, float(_income_quick(id)))
+	var sc := 70.0 - debt_of(id) / inc * 35.0 + (float(n.stability) - 50.0) * 0.4
+	sc -= int(n.get("defaults", 0)) * 15.0
+	if int(w["turn"]) - int(n.get("last_default", -9999)) < 120:
+		sc -= 60.0
+	if not enemies_of(id).is_empty():
+		sc -= 10.0
+	return clampf(sc, 0.0, 100.0)
+
+
+func credit_grade(id: int) -> String:
+	var sc := credit_score(id)
+	if sc >= 80:
+		return "A"
+	if sc >= 60:
+		return "B"
+	if sc >= 40:
+		return "C"
+	if sc >= 20:
+		return "D"
+	return "—"
+
+
+func _income_quick(id: int) -> float:
+	var n := nation(id)
+	return float(n.get("last_income", 300.0))
+
+
+## Кто даст в долг и под какой процент. Страны дают дешевле банкиров, если дружны
+func loan_offers(id: int) -> Array:
+	var out: Array = []
+	var sc := credit_score(id)
+	if sc < 20:
+		return out
+	var risk := (100.0 - sc) * 0.0018
+	var room := maxf(0.0, _income_quick(id) * 1.5 - debt_of(id))
+	if room < 50:
+		return out
+	for b in BANKERS:
+		out.append({"lender": b.id, "name": b.name, "rate": snappedf(float(b.base) + risk, 0.005), "max": room})
+	for m in w["nations"]:
+		if not m.alive or m.id == id or float(m.gold) < 2000 or rel(id, m.id) < 10 or at_war(id, m.id):
+			continue
+		var r := 0.06 + risk - rel(id, m.id) * 0.0003
+		out.append({"lender": m.id, "name": m.name, "rate": snappedf(maxf(0.03, r), 0.005), "max": minf(room, float(m.gold) * 0.4)})
+	out.sort_custom(func(a, b): return float(a.rate) < float(b.rate))
+	return out
+
+
+func take_loan(id: int, offer: Dictionary, amount: float) -> bool:
+	var n := nation(id)
+	amount = minf(amount, float(offer.max))
+	if amount < 10:
+		return false
+	if int(offer.lender) >= 0:
+		var L := nation(int(offer.lender))
+		if float(L.gold) < amount:
+			return false
+		L.gold = float(L.gold) - amount
+		add_rel(id, int(offer.lender), 5)
+	var ln := {"lender": int(offer.lender), "name": offer.name, "amount": amount, "rate": float(offer.rate),
+		"left": LOAN_MONTHS, "pay": _annuity(amount, float(offer.rate), LOAN_MONTHS), "since": int(w["turn"])}
+	if not n.has("loans"):
+		n.loans = []
+	n.loans.append(ln)
+	n.gold = float(n.gold) + amount
+	add_log("%s заняла %d монет у %s под %d%% годовых." % [n.name, int(amount), offer.name, int(round(float(offer.rate) * 100))], "info", [id])
+	return true
+
+
+func repay_loan(id: int, idx: int) -> bool:
+	var n := nation(id)
+	var lns: Array = n.get("loans", [])
+	if idx < 0 or idx >= lns.size():
+		return false
+	var ln: Dictionary = lns[idx]
+	var left := loan_left(ln)
+	if float(n.gold) < left:
+		return false
+	n.gold = float(n.gold) - left
+	if int(ln.lender) >= 0 and nation(int(ln.lender)).alive:
+		nation(int(ln.lender)).gold = float(nation(int(ln.lender)).gold) + left
+		add_rel(id, int(ln.lender), 3)
+	lns.remove_at(idx)
+	return true
+
+
+func coin_of(id: int) -> float:
+	return float(nation(id).get("coin", 1.0))
+
+
+## Сколько даст порча монеты на 10%
+func debase_gain(id: int) -> float:
+	return maxf(120.0, _income_quick(id) * 0.3)
+
+
+func debase(id: int) -> bool:
+	var n := nation(id)
+	if coin_of(id) <= COIN_MIN + 0.001:
+		return false
+	var g := debase_gain(id)
+	n.coin = snappedf(coin_of(id) - 0.1, 0.01)
+	n.gold = float(n.gold) + g
+	n.stability = maxf(0, float(n.stability) - 3)
+	add_log("%s испортила монету: серебра в ней теперь %d%%. Казна получила %d монет, цены поползут вверх." % [n.name, int(round(float(n.coin) * 100)), int(g)], "bad" if id == game.player else "info", [id])
+	return true
+
+
+func recoin_cost(id: int) -> float:
+	return (1.0 - coin_of(id)) * 10.0 * 160.0 * float(nation(id).get("price_lvl", 1.0))
+
+
+func recoin(id: int) -> bool:
+	var n := nation(id)
+	var c := recoin_cost(id)
+	if coin_of(id) >= 0.999 or float(n.gold) < c:
+		return false
+	n.gold = float(n.gold) - c
+	n.coin = 1.0
+	n.stability = minf(100, float(n.stability) + 4)
+	add_log("%s перечеканила монету: снова полное серебро." % n.name, "good", [id])
+	return true
+
+
+func set_budget(id: int, k: String, v: float) -> void:
+	var B: Dictionary = BUDGET[k]
+	nation(id)[k] = clampf(snappedf(v, 0.05), float(B.min), float(B.max))
+
+
+## Рост цен за последний год, доля
+func infl_year(id: int) -> float:
+	var h: Array = nation(id).get("pl_hist", [])
+	if h.size() < 2:
+		return 0.0
+	var a := float(h[maxi(0, h.size() - 13)])
+	return float(h[h.size() - 1]) / maxf(0.01, a) - 1.0
+
+
+func _finance_month(n: Dictionary, eco: Dictionary) -> void:
+	n.last_income = float(eco.income)
+	# цены
+	var pl := float(n.get("price_lvl", 1.0))
+	var coin := coin_of(n.id)
+	var rate := 0.0012 + (1.0 - coin) * 0.04
+	if not enemies_of(n.id).is_empty():
+		rate += 0.0012
+	if float(n.gold) > maxf(2000.0, float(eco.income) * 4.0):
+		rate += 0.0008
+	if coin >= 0.999 and pl > 1.0:
+		rate -= 0.0004
+	pl = clampf(pl * (1.0 + rate), 0.5, 20.0)
+	n.price_lvl = pl
+	var h: Array = n.get("pl_hist", [])
+	h.append(snappedf(pl, 0.001))
+	while h.size() > HIST:
+		h.pop_front()
+	n.pl_hist = h
+	# двор и чиновники держат порядок
+	var ck := float(n.get("court_k", 1.0))
+	n.stability = clampf(float(n.stability) + (ck - 1.0) * 0.3, 0, 100)
+	# недоплаченные воины бегут
+	var ak := float(n.get("army_k", 1.0))
+	if ak < 0.95:
+		for a in armies_of(n.id):
+			if a.units > 2 and randf() < (1.0 - ak) * 0.25:
+				a.units -= 1
+	# займы
+	var lns: Array = n.get("loans", [])
+	for i in range(lns.size() - 1, -1, -1):
+		var ln: Dictionary = lns[i]
+		if int(ln.lender) >= 0 and nation(int(ln.lender)).alive:
+			var L := nation(int(ln.lender))
+			L.gold = float(L.gold) + float(ln.pay)
+		ln.left = int(ln.left) - 1
+		if int(ln.left) <= 0:
+			lns.remove_at(i)
+			add_log("%s расплатилась с займом у %s." % [n.name, ln.name], "good", [n.id])
+	# банкротство: казна глубоко в долгу, а платить по займам нечем
+	if float(n.gold) < -maxf(150.0, float(eco.income) * 0.15) and lns.size() > 0:
+		_bankrupt(n)
+	# ИИ: следит за казной
+	if n.id != game.player:
+		_ai_finance(n, eco)
+
+
+func _bankrupt(n: Dictionary) -> void:
+	var lns: Array = n.get("loans", [])
+	var debt := debt_of(n.id)
+	for ln in lns:
+		if int(ln.lender) >= 0:
+			add_rel(n.id, int(ln.lender), -40)
+	n.loans = []
+	n.defaults = int(n.get("defaults", 0)) + 1
+	n.last_default = int(w["turn"])
+	n.gold = 0.0
+	n.stability = maxf(0, float(n.stability) - 20)
+	n.mood = maxf(-100, float(n.get("mood", 0)) - 15)
+	n.coin = maxf(COIN_MIN, coin_of(n.id) - 0.15)
+	for a in armies_of(n.id):
+		a.units = maxi(1, int(a.units * 0.8))
+	add_log("%s объявила себя банкротом и отказалась платить %d монет долга. Заимодавцы в ярости, войско разбегается, монету портят." % [n.name, int(debt)], "bad", [n.id])
+	if n.id == game.player:
+		event.emit("toast", {"text": "Банкротство! Долги списаны, но в долг вам не дадут десять лет."})
+
+
+func _ai_finance(n: Dictionary, eco: Dictionary) -> void:
+	if int(w["turn"]) % 3 != n.id % 3:
+		return
+	var war := not enemies_of(n.id).is_empty()
+	# бюджет по обстановке
+	n.army_k = 1.1 if war else 1.0
+	if float(n.gold) < 0:
+		n.tax_k = minf(1.3, float(n.get("tax_k", 1.0)) + 0.1)
+		n.court_k = 0.75
+	elif float(n.gold) > 1500:
+		n.tax_k = maxf(0.9, float(n.get("tax_k", 1.0)) - 0.1)
+		n.court_k = 1.0
+	# нужда: занять или испортить монету
+	if float(n.gold) < 100 and (war or float(eco.net) < 0):
+		var offers := loan_offers(n.id)
+		if offers.size() > 0 and randf() < 0.6:
+			take_loan(n.id, offers[0], minf(float(offers[0].max), maxf(300.0, -float(eco.net))))
+		elif coin_of(n.id) > 0.6 and randf() < 0.3:
+			debase(n.id)
+	# богатые гасят долги и перечеканивают
+	var lns: Array = n.get("loans", [])
+	if lns.size() > 0 and float(n.gold) > loan_left(lns[0]) + 800:
+		repay_loan(n.id, 0)
+	if coin_of(n.id) < 0.999 and float(n.gold) > recoin_cost(n.id) + 1000:
+		recoin(n.id)

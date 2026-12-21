@@ -131,6 +131,7 @@ func _self_test() -> void:
 			if not em0.is_empty():
 				var cv: Dictionary = em0.cover
 				print("   хозяйство: работников ", em0.workers, " продажи ", snappedf(em0.sales, 0.1), " вывоз ", snappedf(float(n.get("trade_m", {}).get("export", 0)), 0.1), " ввоз ", snappedf(float(n.get("trade_m", {}).get("import", 0)), 0.1), " зарплаты ", snappedf(em0.wages, 0.1), " еда ", snappedf(cv.food, 0.01), " одежда ", snappedf(cv.clothes, 0.01), " вино ", snappedf(cv.wine, 0.01), " стоят ", em0.idle, " казна ", int(n.gold), " настроение ", int(n.mood))
+				print("   казна: цены ", snappedf(float(n.get("price_lvl", 1.0)), 0.01), " монета ", n.get("coin", 1.0), " займов ", n.get("loans", []).size(), " долг ", int(game.sim.debt_of(n.id)), " доверие ", game.sim.credit_grade(n.id), " банкротств ", n.get("defaults", 0), " налоги ", n.get("tax_k", 1.0), " за год ", int(game.economy(n.id).net))
 	if years > 0 or OS.has_environment("STOLETIYA_ROUTES"):
 		var t0 := Time.get_ticks_msec()
 		game.sim.refresh_routes()
@@ -170,6 +171,18 @@ func _self_test() -> void:
 				extra += 1
 	world["pending"].clear()
 	dialog.visible = false
+	if OS.has_environment("STOLETIYA_LOAN"):
+		var offs := game.sim.loan_offers(game.player)
+		if offs.size() > 0:
+			game.sim.take_loan(game.player, offs[0], 800.0)
+		if offs.size() > 1:
+			game.sim.take_loan(game.player, offs[offs.size() - 1], 400.0)
+		game.sim.debase(game.player)
+		game.sim.set_budget(game.player, "tax_k", 1.2)
+		for i in 24 * 90:
+			game._advance_hour()
+		world["pending"].clear()
+		dialog.visible = false
 	if OS.has_environment("STOLETIYA_BLD"):
 		var cs0: Dictionary = world["subs"][world["provinces"][cap].city]
 		for b in ["market", "bank", "treasury", "mill", "bakery", "tailor", "smithy", "armory", "castle", "wall_stone", "weaver", "toolsmith"]:
@@ -480,7 +493,7 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
 		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade"}.get(it[0], it[0]))
@@ -643,6 +656,8 @@ const CARD_ICONS := {
 	"Правитель": "realm", "История": "journal", "Область": "region", "Казна": "coins", "Торговля": "trade",
 	"В городах": "neighbor", "В поле": "army_tab", "Выбранные": "army_tab", "Край": "region", "Нанять": "people",
 	"Провинции": "region", "Сейчас правит": "realm", "Ресурс": "gold", "Флаги": "region",
+	"Бюджет": "finance", "Монета": "coin_purity", "Цены": "prices", "Займы": "loan", "Если казна": "finance",
+	"Торговые пути": "routes", "Пошлина": "order", "Торговый союз": "alliance", "Эмбарго": "war",
 }
 
 
@@ -977,6 +992,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_economy()
 		"market":
 			_panel_market()
+		"finance":
+			_panel_finance()
 		"news":
 			_panel_news()
 		"build":
@@ -1930,6 +1947,10 @@ func _panel_economy() -> void:
 	c.add_child(UiTheme.row("Ввоз с рынка", "−" + _fmt(eco.get("import", 0))))
 	c.add_child(UiTheme.row("Пошлины в казну", "+" + _fmt(eco.get("duties", 0))))
 	c.add_child(UiTheme.row("Зарплаты мастеров", "−" + _fmt(eco.get("wages", 0))))
+	c.add_child(UiTheme.row("Жалованье войску", "−" + _fmt(eco.get("army_upk", 0))))
+	c.add_child(UiTheme.row("Двор и чиновники", "−" + _fmt(eco.get("court", 0))))
+	if float(eco.get("debt_pay", 0)) > 0:
+		c.add_child(UiTheme.row("Выплаты по займам", "−" + _fmt(eco.get("debt_pay", 0))))
 	c.add_child(UiTheme.row("Торговля", "+" + _fmt(eco.trade)))
 	c.add_child(UiTheme.row("Размер городов", str(eco.dev)))
 	c.add_child(UiTheme.row("Народ", "%.1f млн" % (eco.pop * 100 / 1000000.0)))
@@ -2048,6 +2069,135 @@ func _routes_card(me: int) -> void:
 				mine_st.append(st.name)
 	if mine_st.size() > 0:
 		rc.add_child(_note("Ваши проливы на торговых путях: %s. Чужие корабли платят вам за проход, а в войну вы закрываете их для врага." % ", ".join(mine_st), Color("#ffd84a")))
+
+
+## Казна: бюджет, монета, цены, займы и доверие банкиров
+func _panel_finance() -> void:
+	var me := game.player
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	var eco := game.economy(me)
+	side_title.text = "Казна"
+	var iy := sim.infl_year(me)
+	var debt := sim.debt_of(me)
+	side_body.add_child(UiTheme.tiles([["Казна", _fmt(n.gold), Color("#ff8a7a") if float(n.gold) < 0 else UiTheme.TEXT, "finance"],
+		["За год", ("+" if eco.net >= 0 else "") + _fmt(eco.net), Color("#7fd38a") if eco.net >= 0 else Color("#ff8a7a"), "income"],
+		["Цены", "×%.2f" % float(n.get("price_lvl", 1.0)), UiTheme.TEXT, "prices"],
+		["Рост цен", "%+.1f%%" % (iy * 100.0), Color("#ff8a7a") if iy > 0.05 else UiTheme.TEXT, "prices"],
+		["Долг", _fmt(debt), Color("#ffb070") if debt > 0 else UiTheme.TEXT, "loan"],
+		["Доверие", sim.credit_grade(me), UiTheme.TEXT, "order"]], 3))
+	# бюджет
+	var bc := _card("Бюджет")
+	bc.add_child(UiTheme.row("Налоги и сборы", "+" + _fmt(eco.get("taxes", 0))))
+	var gi := float(eco.get("goods", 0))
+	bc.add_child(UiTheme.row("Товары и торговля", ("+" if gi >= 0 else "−") + _fmt(absf(gi))))
+	bc.add_child(UiTheme.row("Жалованье войску", "−" + _fmt(eco.get("army_upk", 0))))
+	bc.add_child(UiTheme.row("Двор и чиновники", "−" + _fmt(eco.get("court", 0))))
+	bc.add_child(UiTheme.row("Содержание построек", "−" + _fmt(eco.get("b_upk_pl", 0))))
+	bc.add_child(UiTheme.row("Выплаты по займам", "−" + _fmt(eco.get("debt_pay", 0))))
+	for k in ["tax_k", "army_k", "court_k"]:
+		var B: Dictionary = Sim.BUDGET[k]
+		var v := float(n.get(k, 1.0))
+		var kk: String = k
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var l := UiTheme.label("%s: %d%%" % [B.name, int(round(v * 100))], 15, Color("#ffd84a") if absf(v - 1.0) > 0.01 else UiTheme.TEXT)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		for d in [-1, 1]:
+			var dd: int = d
+			var b := _btn("−" if d < 0 else "+", func():
+				sim.set_budget(me, kk, float(n.get(kk, 1.0)) + dd * float(B.step))
+				_refresh_panel(), false, (d < 0 and v <= float(B.min) + 0.001) or (d > 0 and v >= float(B.max) - 0.001))
+			b.custom_minimum_size = Vector2(36, 30)
+			b.autowrap_mode = TextServer.AUTOWRAP_OFF
+			h.add_child(b)
+		bc.add_child(h)
+		bc.add_child(_note("Выше: %s. Ниже: %s." % [B.up, B.down]))
+	# монета
+	var coin := sim.coin_of(me)
+	var cc := _card("Монета: серебра %d%%" % int(round(coin * 100)))
+	var pb := ProgressBar.new()
+	pb.min_value = 0
+	pb.max_value = 100
+	pb.value = coin * 100
+	pb.show_percentage = false
+	pb.custom_minimum_size = Vector2(0, 14)
+	cc.add_child(pb)
+	cc.add_child(_note("Порча монеты сразу даёт казне денег, но цены начинают расти: дороже войско, постройки и мастера, а налоги отстают от цен, и народ злится. Перечеканка возвращает полное серебро."))
+	var cg := _grid2()
+	cc.add_child(cg)
+	cg.add_child(_fit(_danger(_btn("Испортить (+%s)" % _fmt(sim.debase_gain(me)), func():
+		sim.debase(me)
+		_refresh_panel(), false, coin <= Sim.COIN_MIN + 0.001))))
+	cg.add_child(_fit(_btn("Перечеканить (−%s)" % _fmt(sim.recoin_cost(me)), func():
+		sim.recoin(me)
+		_refresh_panel(), false, coin >= 0.999 or float(n.gold) < sim.recoin_cost(me))))
+	var ph: Array = n.get("pl_hist", [])
+	if ph.size() >= 2:
+		var pc := _card("Цены за три года")
+		var sp := Spark.new()
+		sp.setup(ph, 1.0, Vector2(0, 60))
+		sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pc.add_child(sp)
+		pc.add_child(_note("Сейчас всё стоит в %.2f раза дороже, чем в начале. За последний год цены выросли на %.1f%%." % [float(n.get("price_lvl", 1.0)), iy * 100.0]))
+	# займы
+	var lc := _card("Займы")
+	var lns: Array = n.get("loans", [])
+	for i in lns.size():
+		var ln: Dictionary = lns[i]
+		var idx: int = i
+		var left := sim.loan_left(ln)
+		var h2 := HBoxContainer.new()
+		h2.add_theme_constant_override("separation", 6)
+		if int(ln.lender) >= 0:
+			var fr := FlagRect.new().setup(world, int(ln.lender), Vector2(27, 18))
+			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			h2.add_child(fr)
+		else:
+			var ir := TextureRect.new()
+			ir.texture = PixelIcons.tex("loan")
+			ir.custom_minimum_size = Vector2(22, 22)
+			ir.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			ir.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			h2.add_child(ir)
+		var l2 := UiTheme.label("%s\n%d%%, %s в месяц, ещё %d мес., долг %s" % [ln.name, int(round(float(ln.rate) * 100)), _fmt(ln.pay), int(ln.left), _fmt(left)], 13)
+		l2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h2.add_child(l2)
+		var rb := _btn("Погасить", func():
+			sim.repay_loan(me, idx)
+			_refresh_panel(), false, float(n.gold) < left)
+		rb.autowrap_mode = TextServer.AUTOWRAP_OFF
+		h2.add_child(rb)
+		lc.add_child(h2)
+	if lns.is_empty():
+		lc.add_child(_note("Долгов нет."))
+	var offers := sim.loan_offers(me)
+	if offers.is_empty():
+		lc.add_child(_note("Сейчас никто не даст в долг: доверия мало или долгов уже слишком много.", Color("#ffb070")))
+	else:
+		lc.add_child(_note("Займ на 5 лет, платёж каждый месяц. Ставка зависит от доверия (%s): долгов, порядка в стране, войн и прошлых отказов платить." % sim.credit_grade(me)))
+		for of in offers.slice(0, 4):
+			var o: Dictionary = of
+			var h3 := HBoxContainer.new()
+			h3.add_theme_constant_override("separation", 6)
+			var l3 := UiTheme.label("%s: %d%%" % [o.name, int(round(float(o.rate) * 100))], 13)
+			l3.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			h3.add_child(l3)
+			for amt in [500.0, 1500.0]:
+				var a2: float = minf(amt, float(o.max))
+				if a2 < 50:
+					continue
+				var tb := _btn("Взять " + _fmt(a2), func():
+					sim.take_loan(me, o, a2)
+					_refresh_panel())
+				tb.autowrap_mode = TextServer.AUTOWRAP_OFF
+				h3.add_child(tb)
+			lc.add_child(h3)
+	var dc := _card("Если казна опустеет")
+	dc.add_child(_note("Без долгов: воины уходят, пока казна в минусе. С долгами: когда минус станет глубоким, страна объявит банкротство. Долги спишут, но заимодавцы обидятся, в долг не дадут десять лет, порядок и настроение упадут, пятая часть войска разбежится, а монету испортят.", Color("#f0a090")))
 
 
 func _panel_market() -> void:

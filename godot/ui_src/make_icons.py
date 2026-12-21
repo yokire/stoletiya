@@ -776,6 +776,48 @@ def _(c):
     c.poly([(17, 4), (21, 6), (19, 10)], "red")
 
 
+@icon("finance")
+def _(c):
+    # окованный сундук казны, сверху монеты и свиток долговой расписки
+    c.rect((2, 11, 21, 21), "wood")
+    c.poly([(2, 11), (4, 7), (19, 7), (21, 11)], "wood")
+    c.rect((2, 13, 21, 14), "iron", edges=False)
+    c.rect((10, 12, 13, 16), "gold")
+    c.dot(11, 14, R["dark"][0])
+    for (x, y) in [(5, 4), (8, 3), (11, 4)]:
+        c.ell((x, y, x + 4, y + 3), "gold")
+    c.rect((14, 2, 21, 6), "paper")
+    c.line([(15, 4), (20, 4)], R["red"][1])
+
+
+@icon("loan")
+def _(c):
+    # расписка с печатью
+    c.rect((4, 2, 19, 21), "paper")
+    for y in (6, 9, 12):
+        c.line([(7, y), (16, y)], R["paper"][0])
+    c.ell((12, 14, 19, 21), "red")
+    c.dot(15, 17, R["red"][3])
+
+
+@icon("coin_purity")
+def _(c):
+    # большая монета, сбоку надпил
+    c.ell((2, 2, 21, 21), "silver")
+    c.ell((6, 6, 17, 17), "silver", light=0.6, dark=0.3)
+    c.line([(11, 8), (11, 15)], R["silver"][0])
+    c.line([(8, 11), (14, 11)], R["silver"][0])
+
+
+@icon("prices")
+def _(c):
+    # хлеб и стрелка вверх
+    c.ell((2, 11, 15, 20), "wheat")
+    c.line([(5, 14), (7, 13)], R["wheat"][0])
+    c.line([(9, 15), (11, 14)], R["wheat"][0])
+    c.poly([(17, 2), (22, 9), (19, 9), (19, 19), (15, 19), (15, 9), (12, 9)], "red")
+
+
 # ---------- Медальон для заголовка окна ----------
 
 def medallion(inner):
@@ -805,7 +847,7 @@ def main():
     for tab, src in [("build", "build"), ("journal", "journal"), ("economy", "economy"), ("army", "army_tab"),
                      ("news", "news"), ("diplomacy", "diplomacy"), ("realm", "realm"), ("nation", "realm"),
                      ("province", "region"), ("history", "journal"), ("menu", "menu"), ("army_one", "army"),
-                     ("army_group", "army_tab"), ("market", "trade")]:
+                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance")]:
         medallion(made[src]).save(os.path.join(OUT, "emblem_%s.png" % tab))
     # лист для проверки глазами
     names = list(made)
