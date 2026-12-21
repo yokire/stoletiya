@@ -931,6 +931,10 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if spied and not _vis(sb.region):
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
+			if sb.kind == "city" and P[sb.region].owner < 0 and P[sb.region].army > 0 and _vis(sb.region):
+				ci.draw_set_transform(pos + Vector2(15, 6) * k * clampf(z / 1.9, 1.3, 3.2), 0, Vector2(k, k) * clampf(z / 2.2, 1.0, 1.7) * 1.3)
+				_draw_militia(ci, sb, P[sb.region])
+				ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 1.3, 3.2))
 			if z >= 2.4 and sb.get("coast", false) and _owner_of(sb.region) >= 0:
 				_draw_docked(ci, sb, k * clampf(z / 1.9, 1.3, 3.2))
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
@@ -1795,6 +1799,55 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	if sb.occ >= 0:
 		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
 		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+
+
+static var _militia := []
+
+
+## Кадры ополчения вольных земель: четыре разных бедняка (troops/militia.png) и рваное знамя
+static func _militia_tex() -> Array:
+	if not _militia.is_empty():
+		return _militia
+	var path := "res://troops/militia.png"
+	if not ResourceLoader.exists(path):
+		_militia = [null]
+		return _militia
+	var img: Image = (load(path) as Texture2D).get_image()
+	img.decompress()
+	var fw := img.get_width() / 4
+	for i in 4:
+		var part := img.get_region(Rect2i(i * fw, 0, fw, img.get_height()))
+		part.generate_mipmaps()
+		_militia.append(ImageTexture.create_from_image(part))
+	var bp := "res://troops/militia_banner.png"
+	if ResourceLoader.exists(bp):
+		var bi: Image = (load(bp) as Texture2D).get_image()
+		bi.decompress()
+		bi.generate_mipmaps()
+		_militia.append(ImageTexture.create_from_image(bi))
+	return _militia
+
+
+## Ополчение у вольного города: трое бедняков с дубинами, вилами, топорами и пращами под рваным знаменем
+func _draw_militia(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
+	var tx := _militia_tex()
+	if tx.size() < 4 or tx[0] == null:
+		return
+	var n := clampi(1 + int(p.army) / 2, 1, 3)
+	if tx.size() > 4:
+		var bt: Texture2D = tx[4]
+		var bs := 26.0 / float(bt.get_height()) * 1.15
+		ci.draw_texture_rect(bt, Rect2(Vector2(-14, -bt.get_height() * bs + 1), Vector2(bt.get_width(), bt.get_height()) * bs), false)
+	for i in n:
+		var tex: Texture2D = tx[(int(sb.id) + i * 3) % 4]
+		var pxs := 26.0 / float(tex.get_height())
+		var sz := Vector2(tex.get_width(), tex.get_height()) * pxs
+		var o := Vector2(-4 + i * 9, (i % 2) * 2.5)
+		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.3, 1.6, 12), Color(0.05, 0.04, 0.02, 0.4))
+		var r := Rect2(o - Vector2(sz.x / 2, sz.y - 1.0), sz)
+		if (int(sb.id) + i) % 3 == 0:
+			r = Rect2(r.position, Vector2(-sz.x, sz.y))
+		ci.draw_texture_rect(tex, r, false)
 
 
 ## Флаг над поселением: у столицы страны — государственный, у главного города области и посёлков — флаг области

@@ -30,10 +30,18 @@ R = {
     "horse_b": [(54, 32, 16), (98, 60, 30), (140, 92, 50), (176, 126, 76)],
     "mane": [(30, 22, 16), (50, 38, 28), (72, 56, 42), (96, 76, 58)],
     "red": [(88, 18, 22), (154, 34, 38), (210, 72, 60), (252, 146, 120)],
+    "bark": [(48, 28, 14), (86, 52, 26), (124, 80, 40), (160, 110, 60)],
+    "stone": [(62, 60, 62), (106, 102, 98), (152, 146, 136), (200, 194, 180)],
+    "iron": [(40, 44, 56), (74, 82, 98), (120, 130, 148), (186, 196, 210)],
     "sail": [(170, 158, 130), (220, 208, 180), (240, 232, 210), (252, 248, 236)],
     "hide": [(110, 80, 50), (156, 120, 80), (190, 156, 110), (214, 186, 142)],
     "reed": [(110, 96, 40), (156, 140, 64), (196, 180, 96), (222, 210, 140)],
     "dark": [(24, 20, 16), (44, 36, 28), (70, 58, 44), (104, 88, 66)],
+    "burlap": [(86, 70, 44), (128, 108, 72), (162, 140, 98), (190, 170, 126)],
+    "rag": [(70, 56, 40), (104, 86, 62), (134, 114, 84), (160, 140, 108)],
+    "patch": [(70, 40, 30), (110, 64, 44), (146, 92, 64), (176, 122, 90)],
+    "straw": [(130, 104, 40), (180, 152, 70), (214, 190, 110), (236, 218, 150)],
+    "hair": [(40, 26, 16), (66, 44, 26), (92, 64, 40), (118, 86, 56)],
     "teal": [(14, 60, 60), (24, 110, 104), (60, 170, 156), (150, 230, 210)],
 }
 
@@ -298,6 +306,87 @@ def nomad_cavalry(f):
     return c.outline()
 
 
+# ---------- Ополчение вольных земель ----------
+# Четыре разных бедняка: с дубиной, с вилами, с топором и щитом из досок, с пращой.
+# Без доспехов, в мешковине с заплатами, обмотки вместо сапог, лохматые или в соломенной шляпе.
+
+def peasant_body(c, cx, lift, f, coat="burlap", hat=None):
+    b, a, _ = [(-2, 2, 0), (-2, 3, -1), (-3, 2, 0), (-2, 2, 0)][f]
+    for dx in (b, a):
+        c.line([(cx, 33 + lift), (cx + dx, 46)], "rag", 4)
+        c.poly([(cx + dx - 2, 45), (cx + dx + 3, 45), (cx + dx + 4, 49), (cx + dx - 2, 49)], "rag")
+    # рубаха-мешок с рваным подолом
+    c.poly([(cx - 6, 20 + lift), (cx + 5, 20 + lift), (cx + 7, 35 + lift), (cx + 4, 37 + lift), (cx + 1, 35 + lift),
+            (cx - 2, 38 + lift), (cx - 5, 35 + lift), (cx - 8, 36 + lift)], coat)
+    c.rect((cx - 3, 25 + lift, cx, 28 + lift), "patch")
+    c.line([(cx - 6, 29 + lift), (cx + 6, 29 + lift)], "wood", 1)  # верёвка вместо пояса
+    # голова
+    c.ell((cx - 4, 9 + lift, cx + 5, 19 + lift), "skin")
+    c.dot(cx + 3, 13 + lift, (20, 14, 10))
+    c.line([(cx + 1, 17 + lift), (cx + 4, 17 + lift)], "hair", 1)  # щетина
+    if hat == "straw":
+        c.poly([(cx - 8, 11 + lift), (cx + 8, 10 + lift), (cx + 4, 7 + lift), (cx + 2, 4 + lift), (cx - 3, 5 + lift), (cx - 4, 8 + lift)], "straw")
+    elif hat == "hood":
+        c.poly([(cx - 6, 18 + lift), (cx - 6, 9 + lift), (cx - 1, 5 + lift), (cx + 5, 8 + lift), (cx + 3, 11 + lift), (cx - 2, 11 + lift), (cx - 2, 18 + lift)], "patch")
+    else:
+        # лохматые волосы
+        c.poly([(cx - 5, 13 + lift), (cx - 5, 8 + lift), (cx, 6 + lift), (cx + 5, 8 + lift), (cx + 4, 11 + lift), (cx, 10 + lift), (cx - 2, 14 + lift)], "hair")
+
+
+def militia(f):
+    c = Can(44, 51)
+    cx = 22
+    lift = [0, -1, 0, 1][f]
+    if f == 0:
+        # дубина с сучками
+        peasant_body(c, cx, lift, 0, "burlap")
+        c.line([(cx + 3, 25 + lift), (cx + 9, 21 + lift)], "skin", 3)
+        c.line([(cx + 9, 23 + lift), (cx + 13, 4 + lift)], "wood", 3)
+        c.ell((cx + 10, 1 + lift, cx + 17, 9 + lift), "bark" if "bark" in R else "wood")
+        c.dot(cx + 17, 4 + lift, R["wood"][0])
+    elif f == 1:
+        # вилы
+        peasant_body(c, cx, lift, 1, "rag", "straw")
+        c.line([(cx + 2, 26 + lift), (cx + 8, 24 + lift)], "skin", 3)
+        c.line([(cx + 7, 48), (cx + 10, 6 + lift)], "wood", 2)
+        for k in (-3, 0, 3):
+            c.line([(cx + 10 + k, 6 + lift), (cx + 10 + k, 0 + lift)], "iron", 1)
+        c.line([(cx + 7, 6 + lift), (cx + 13, 6 + lift)], "iron", 1)
+    elif f == 2:
+        # топор и щит из досок
+        peasant_body(c, cx, lift, 2, "patch", "hood")
+        c.poly([(cx - 13, 21 + lift), (cx - 3, 20 + lift), (cx - 3, 35 + lift), (cx - 12, 36 + lift)], "wood")
+        for x in (cx - 10, cx - 6):
+            c.line([(x, 21 + lift), (x, 35 + lift)], "bark" if "bark" in R else "wood", 1)
+        c.line([(cx - 12, 27 + lift), (cx - 4, 26 + lift)], "rag", 1)
+        c.line([(cx + 3, 25 + lift), (cx + 9, 19 + lift)], "skin", 3)
+        c.line([(cx + 8, 24 + lift), (cx + 12, 8 + lift)], "wood", 2)
+        c.poly([(cx + 11, 7 + lift), (cx + 17, 6 + lift), (cx + 17, 13 + lift), (cx + 12, 12 + lift)], "iron")
+    else:
+        # праща и камень
+        peasant_body(c, cx, lift, 3, "burlap")
+        c.line([(cx + 3, 24 + lift), (cx + 8, 16 + lift)], "skin", 3)
+        c.line([(cx + 8, 16 + lift), (cx + 12, 6 + lift)], "leather", 1)
+        c.line([(cx + 8, 16 + lift), (cx + 15, 9 + lift)], "leather", 1)
+        c.ell((cx + 11, 4 + lift, cx + 16, 9 + lift), "stone" if "stone" in R else "grey")
+        c.poly([(cx - 9, 28 + lift), (cx - 5, 27 + lift), (cx - 5, 33 + lift), (cx - 9, 33 + lift)], "leather")
+    return c.outline()
+
+
+def rag_banner():
+    # знамя ополчения: рваная шкура на кривой жерди, с черепом-рогами
+    c = Can(20, 40)
+    c.line([(5, 39), (7, 1)], "wood", 2)
+    c.poly([(8, 3), (19, 4), (17, 9), (19, 13), (15, 15), (16, 19), (8, 18)], "hide")
+    c.ell((10, 7, 15, 12), "white")
+    c.dot(11, 9, (20, 14, 10))
+    c.dot(13, 9, (20, 14, 10))
+    c.line([(9, 7), (7, 4)], "white", 1)
+    c.line([(16, 7), (18, 4)], "white", 1)
+    c.poly([(4, 1), (6, 0), (8, 2), (6, 6)], "fur")
+    return c.outline()
+
+
 # ---------- Корабли ----------
 
 def ship_arab(size):
@@ -392,6 +481,9 @@ def main():
     for nm, fn in [("infantry_arab", arab_infantry), ("archer_arab", arab_archer), ("cavalry_arab", arab_cavalry),
                    ("infantry_nomad", nomad_infantry), ("archer_nomad", nomad_archer), ("cavalry_nomad", nomad_cavalry)]:
         made.append(sheet([fn(f) for f in range(4)], nm))
+    mil = sheet([militia(f) for f in range(4)], "militia")
+    made.append(mil)
+    rag_banner().im.save(os.path.join(TROOPS, "militia_banner.png"))
     ships = []
     for i in range(4):
         a = ship_arab(i).im

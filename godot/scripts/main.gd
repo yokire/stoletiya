@@ -239,6 +239,17 @@ func _self_test() -> void:
 			g.add_child(h)
 		side_body.add_child(g)
 		return
+	if what == "free":
+		# Для проверки: ближайший видимый вольный город с ополчением
+		_select_armies([])
+		_close_side()
+		for pp in world["provinces"]:
+			if pp.owner < 0 and pp.army > 0 and game.sim.region_visible(pp.id):
+				var fcs: Dictionary = world["subs"][pp.city]
+				camera.position = Vector2(fcs.x, fcs.y) * WorldGen.CELL
+				break
+		map._redraw()
+		return
 	if what == "troopsheet":
 		# Для проверки: войска и флот трёх культур
 		_select_armies([])
