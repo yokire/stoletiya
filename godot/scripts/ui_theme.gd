@@ -136,6 +136,8 @@ static func make() -> Theme:
 	t.set_stylebox("slider", "HSlider", sl)
 	t.set_stylebox("grabber_area", "HSlider", box(Color(0.66, 0.47, 0.12), Color(0, 0, 0, 0), 0, 0, 0))
 	t.set_stylebox("grabber_area_highlight", "HSlider", box(Color(0.93, 0.75, 0.28), Color(0, 0, 0, 0), 0, 0, 0))
+	t.set_stylebox("background", "ProgressBar", box(Color(0, 0, 0, 0.45), Color(0.36, 0.25, 0.07), 1, 0, 0))
+	t.set_stylebox("fill", "ProgressBar", box(Color(0.86, 0.66, 0.2), Color(0.36, 0.25, 0.07), 1, 0, 0))
 	t.set_color("font_color", "RichTextLabel", TEXT)
 	t.set_color("default_color", "RichTextLabel", TEXT)
 	return t

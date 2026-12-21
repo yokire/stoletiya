@@ -24,5 +24,11 @@ func _draw() -> void:
 	draw_rect(r, Color(0.36, 0.25, 0.07), false, 2.0)
 	var s := size.x / 24.0
 	BldArt.draw(self, id, Vector2(size.x / 2, size.y * 0.82), s, roof)
+	# Что выпускает мастерская: пиксельный рисунок товара в углу
+	var D: Dictionary = Buildings.DEFS.get(id, {})
+	if D.has("make") and size.x >= 30:
+		var g: String = D.make.keys()[0]
+		var isz := minf(24.0, size.x * 0.45)
+		draw_texture_rect(PixelIcons.tex(g), Rect2(Vector2(size.x - isz - 1, 1), Vector2(isz, isz)), false)
 	if dim:
 		draw_rect(r, Color(0.05, 0.04, 0.03, 0.55))

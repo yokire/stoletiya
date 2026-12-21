@@ -747,13 +747,17 @@ func economy(id: int) -> Dictionary:
 		b_upk += float(D.upkeep) * bc[b]
 		tax += float(D.get("tax", 0.0)) * bc[b]
 	mult *= 1.0 + minf(0.3, tax)
-	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult
+	var em: Dictionary = n.get("eco_m", {})
+	var goods_inc := (float(em.get("sales", 0)) + float(em.get("export", 0))) * 12.0
+	var wages := float(em.get("wages", 0)) * 12.0
+	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult + goods_inc
 	var at_war_now := enemies_of(id).size() > 0
-	var upkeep := army * 2.2 * (1.3 if at_war_now else 1.0) + b_upk
+	var upkeep := army * 2.2 * (1.3 if at_war_now else 1.0) + b_upk + wages
 	var barr: int = bc.get("barracks", 0)
 	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
-		"buildings": b_inc * mult, "b_upkeep": b_upk,
+		"buildings": b_inc * mult, "b_upkeep": b_upk, "goods": goods_inc, "wages": wages,
+		"sales": float(em.get("sales", 0)) * 12.0, "export": float(em.get("export", 0)) * 12.0,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -1681,7 +1685,9 @@ func month() -> void:
 		var cap: int = p.dev * 2600 + p.cells * 6 + p.get("farm", 0) * 1500
 		if p.pop < cap:
 			var fish: bool = p.owner >= 0 and has_res(p.owner, "fish")
-			p.pop = mini(cap, int(p.pop * (1.004 if fish else 1.002) + 5))
+			var fed: float = float(nation(p.owner).get("eco_m", {}).get("cover", {}).get("food", 1.0)) if p.owner >= 0 else 1.0
+			var gr := (1.004 if fish else 1.002) + (0.001 if fed >= 1.0 else -0.002 * (1.0 - fed))
+			p.pop = mini(cap, int(p.pop * gr + 5))
 		# Вольные племена понемногу собирают воинов
 		if p.owner < 0 and p.army < 1 + p.dev and randf() < 0.08:
 			p.army += 1
@@ -1840,7 +1846,29 @@ func mood_target(id: int) -> Dictionary:
 	if tav > 0:
 		parts.append(["Таверны (%d)" % tav, mini(12, tav * 2)])
 		t += mini(12, tav * 2)
-	if float(n.get("stock", {}).get("grain", 1)) <= 0:
+	var cov: Dictionary = n.get("eco_m", {}).get("cover", {})
+	if not cov.is_empty():
+		var fc := float(cov.get("food", 1.0))
+		if fc < 0.98:
+			var v3 := -roundf(15.0 * (1.0 - fc))
+			parts.append(["Не хватает еды (%d%%)" % int(fc * 100), v3])
+			t += v3
+		var bread := float(n.eco_m.get("used", {}).get("bread", 0)) * 2.0 / maxf(1.0, float(n.eco_m.get("pop", 1)) / 10000.0)
+		if bread > 0.1:
+			var v4 := roundf(minf(1.0, bread) * 6.0)
+			parts.append(["Хлеб на столах", v4])
+			t += v4
+		var cc := float(cov.get("clothes", 0))
+		var v5 := roundf(cc * 8.0 - 2.0)
+		if v5 != 0:
+			parts.append(["Одежда (%d%% нужды)" % int(cc * 100), v5])
+			t += v5
+		var wc := float(cov.get("wine", 0))
+		if wc > 0.05:
+			var v6 := roundf(wc * 6.0)
+			parts.append(["Вино", v6])
+			t += v6
+	elif float(n.get("stock", {}).get("grain", 1)) <= 0:
 		parts.append(["Нет зерна", -15])
 		t -= 15
 	var count := provinces_of(id).size()
@@ -2302,7 +2330,14 @@ var _bturn := -1
 
 
 func _new_stock() -> Dictionary:
-	return {"grain": 30.0, "wood": 10.0, "stone": 5.0, "iron": 0.0, "horses": 0.0, "swords": 0.0, "weapons": 0.0}
+	var st := {}
+	for g in Buildings.GOODS:
+		st[g] = 0.0
+	st.grain = 30.0
+	st.wood = 10.0
+	st.stone = 5.0
+	st.bread = 10.0
+	return st
 
 
 ## Прежние стены, фермы и добыча становятся постройками; столицы начинают с рынком и мэрией
@@ -2475,58 +2510,157 @@ func _build_month() -> void:
 			event.emit("built_b", {"sid": sb.id, "id": bid})
 
 
-## Производство за месяц: зерно, дерево, камень, железо, кони, мечи, оружие. Войско ест зерно
+## Что даёт добыча ресурса области
+const EXTRACT_GOODS := {"iron": ["ore", 3.0], "wood": ["wood", 3.0], "stone": ["stone", 3.0], "horses": ["horses", 2.0],
+	"fish": ["fish", 3.0], "furs": ["hides", 2.0], "wine": ["grapes", 3.0]}
+
+
+## Цена товара: обычная цена из справочника (мировой рынок будет её двигать)
+func price(g: String) -> float:
+	return float(w.get("prices", {}).get(g, Buildings.GOODS[g]["price"]))
+
+
+## Хозяйство за месяц. Сначала сырьё, потом мастерские по ступеням (мука раньше хлеба),
+## каждая берёт сырьё из запаса страны; без сырья мастерская стоит. Инструменты дают +20%.
+## Затем народ покупает еду, одежду, вино и инструменты, лишнее купцы увозят за море.
+## Выручка, зарплаты и доля покрытых нужд запоминаются в n.eco_m на месяц.
 func _produce_month() -> void:
 	var S: Array = w["subs"]
-	var gain := {}
+	# список работающих построек каждой страны
+	var works := {}
 	for n in w["nations"]:
 		if n.alive:
-			gain[n.id] = {}
+			works[n.id] = []
+			if not n.has("stock"):
+				n.stock = _new_stock()
+			for g in Buildings.GOODS:
+				if not n.stock.has(g):
+					n.stock[g] = 0.0
 	for p in w["provinces"]:
-		if p.owner < 0 or not gain.has(p.owner):
+		if p.owner < 0 or not works.has(p.owner):
 			continue
-		var g: Dictionary = gain[p.owner]
-		g["grain"] = float(g.get("grain", 0)) + 0.5
 		for sid in p.subs:
 			var sb: Dictionary = S[sid]
 			if sb.occ >= 0 and sb.occ != p.owner:
 				continue
 			for b in sb.get("bld", []):
-				if b == "extract" and p.get("res", "") in ["iron", "wood", "stone", "horses"]:
-					g[p.res] = float(g.get(p.res, 0)) + 2.0
-					continue
 				var D: Dictionary = Buildings.DEFS[b]
-				if not D.has("make"):
-					continue
-				var st: Dictionary = w["nations"][p.owner]["stock"]
-				var use: Dictionary = D.get("use", {})
-				var ok := true
-				for u in use:
-					if float(st.get(u, 0)) < float(use[u]):
-						ok = false
-				if not ok:
-					continue
-				for u in use:
-					st[u] = float(st[u]) - float(use[u])
-				for m in D.make:
-					g[m] = float(g.get(m, 0)) + float(D.make[m])
+				if b == "extract" or D.has("make"):
+					works[p.owner].append([b, p])
 	for n in w["nations"]:
 		if not n.alive:
 			continue
-		if not n.has("stock"):
-			n.stock = _new_stock()
 		var st: Dictionary = n.stock
-		var g: Dictionary = gain.get(n.id, {})
-		for k in g:
-			st[k] = minf(999.0, float(st.get(k, 0)) + float(g[k]))
+		var made := {}
+		var used := {}
+		var wages := 0.0
+		var idle := 0
+		var list: Array = works.get(n.id, [])
+		# крестьяне сами растят немного зерна в каждой области
+		made["grain"] = 0.8 * provinces_of(n.id).size()
+		st.grain = float(st.get("grain", 0)) + float(made.grain)
+		# инструменты: 0.1 на мастерскую в месяц, если есть — выпуск +20%
+		var t_need := 0.1 * list.size()
+		var t_cov := minf(1.0, float(st.get("tools", 0)) / t_need) if t_need > 0 else 0.0
+		st.tools = float(st.get("tools", 0)) - t_need * t_cov
+		used["tools"] = t_need * t_cov
+		var mult := 1.0 + 0.2 * t_cov
+		for tier in 3:
+			for wk in list:
+				var b: String = wk[0]
+				var p: Dictionary = wk[1]
+				var D: Dictionary = Buildings.DEFS[b]
+				var make: Dictionary = D.get("make", {})
+				if b == "extract":
+					make = {}
+					if EXTRACT_GOODS.has(p.get("res", "")):
+						var eg: Array = EXTRACT_GOODS[p.res]
+						make = {eg[0]: eg[1]}
+				if make.is_empty():
+					continue
+				# мастерская работает на ступени своего товара: сырьё → полуфабрикат → готовый товар
+				var t := 0
+				for g in make:
+					t = maxi(t, int(Buildings.GOODS[g]["tier"]))
+				if t != tier:
+					continue
+				wages += float(D.get("workers", 0)) * Buildings.WAGE
+				var use: Dictionary = D.get("use", {})
+				var k := 1.0
+				for u in use:
+					k = minf(k, float(st.get(u, 0)) / float(use[u]))
+				if k <= 0.0:
+					idle += 1
+					continue
+				for u in use:
+					st[u] = float(st[u]) - float(use[u]) * k
+					used[u] = float(used.get(u, 0)) + float(use[u]) * k
+				for g in make:
+					var q := float(make[g]) * k * mult
+					st[g] = float(st.get(g, 0)) + q
+					made[g] = float(made.get(g, 0)) + q
 		# Войско ест: 1 зерно в месяц на 25 тысяч воинов
-		st.grain = float(st.get("grain", 0)) - float(strength(n.id)) * 0.04
-		if st.grain < 0:
-			st.grain = 0.0
-		n.last_gain = g
+		var army_eat := float(strength(n.id)) * 0.04
+		var eat := minf(army_eat, float(st.grain))
+		st.grain = float(st.grain) - eat
+		used["grain"] = float(used.get("grain", 0)) + eat
+		# Народ покупает: еду (хлеб сытнее вдвое, потом рыба, потом зерно), одежду, вино, инструменты
+		var pop := 0.0
+		for p in provinces_of(n.id):
+			pop += float(p.pop)
+		var sales := 0.0
+		var food_need := pop / 10000.0
+		var food := 0.0
+		var reserve := army_eat * 3.0
+		for f in [["bread", 2.0], ["fish", 1.0], ["grain", 1.0]]:
+			var left := food_need - food
+			if left <= 0:
+				break
+			var avail := float(st.get(f[0], 0))
+			if f[0] == "grain":
+				avail = maxf(0.0, avail - reserve)
+			var q := minf(avail, left / f[1])
+			st[f[0]] = float(st[f[0]]) - q
+			used[f[0]] = float(used.get(f[0], 0)) + q
+			food += q * f[1]
+			sales += q * price(f[0])
+		var cover := {"food": food / food_need if food_need > 0 else 1.0}
+		var bread_share := 0.0
+		for need in [["clothes", pop / 25000.0], ["wine", pop / 30000.0], ["tools", pop / 60000.0]]:
+			var g: String = need[0]
+			var q := minf(float(st.get(g, 0)), float(need[1]))
+			st[g] = float(st[g]) - q
+			used[g] = float(used.get(g, 0)) + q
+			sales += q * price(g)
+			cover[g] = q / float(need[1]) if float(need[1]) > 0 else 1.0
+		# Лишнее купцы увозят за море по сниженной цене (до мирового рынка)
+		var exp_v := 0.0
+		var exported := {}
+		for g in Buildings.GOODS:
+			var keep := 60.0 if g in ["grain", "wood", "stone", "iron", "planks"] else (40.0 if g in ["swords", "weapons", "horses"] else 25.0)
+			if g == "ships":
+				keep = 5.0
+			var extra := float(st.get(g, 0)) - keep
+			if extra > 0:
+				var q := minf(extra, 8.0)
+				st[g] = float(st[g]) - q
+				exp_v += q * price(g) * 0.5
+				exported[g] = q
+		for g in st:
+			st[g] = clampf(float(st[g]), 0.0, 999.0)
+		n.last_gain = made
+		n.eco_m = {"sales": sales, "export": exp_v, "wages": wages, "made": made, "used": used, "exported": exported,
+			"cover": cover, "workers": _workers_of(list), "idle": idle, "pop": pop, "tools": t_cov}
 		var order: int = bld_count(n.id).get("townhall", 0)
 		if order > 0:
 			n.stability = minf(100, float(n.stability) + order * 0.1)
+
+
+func _workers_of(list: Array) -> int:
+	var k := 0
+	for wk in list:
+		k += int(Buildings.DEFS[wk[0]].get("workers", 0))
+	return k
 
 
 ## ИИ строит: в войну стены и казармы, в мир — доход и производство
@@ -2542,14 +2676,32 @@ func _ai_build(id: int) -> void:
 			start_build(id, p0.id, "dev")
 			return
 	var prefs: Array = ["wall_wood", "barracks", "wall_stone", "smithy", "castle", "stud", "farm"] if war else \
-		["market", "farm", "extract", "tavern", "sawmill", "quarry", "smithy", "treasury", "townhall", "fishery", "trade_port", "stud", "guild", "bank", "wall_wood", "armory", "lighthouse", "barracks"]
+		["market", "farm", "extract", "mill", "bakery", "pasture", "weaver", "tavern", "sawmill", "carpenter", "mine", "smelter", "toolsmith", "quarry", "fishery", "tailor", "tannery", "hunt", "vineyard", "winery", "smithy", "treasury", "townhall", "trade_port", "stud", "guild", "bank", "wall_wood", "armory", "shipyard", "lighthouse", "barracks"]
 	for _try in 8:
 		var p: Dictionary = own.pick_random()
 		var sid: int = p.subs.pick_random() if randf() < 0.5 else p.city
 		var bid: String = prefs[mini(prefs.size() - 1, int(pow(randf(), 1.6) * prefs.size()))]
+		if not _ai_inputs_ok(n, bid):
+			continue
 		if can_build_b(id, sid, bid).ok and n.gold > build_cost_b(w["subs"][sid], bid) + 60:
 			start_build_b(id, sid, bid)
 			return
+
+
+## ИИ ставит мастерскую, только если ей есть из чего работать: сырьё приходит или лежит в запасе
+func _ai_inputs_ok(n: Dictionary, bid: String) -> bool:
+	var use: Dictionary = Buildings.DEFS[bid].get("use", {})
+	if use.is_empty():
+		return true
+	var em: Dictionary = n.get("eco_m", {})
+	var made: Dictionary = em.get("made", {})
+	var used: Dictionary = em.get("used", {})
+	var st: Dictionary = n.get("stock", {})
+	for u in use:
+		var spare := float(made.get(u, 0)) - float(used.get(u, 0))
+		if spare < float(use[u]) * 0.8 and float(st.get(u, 0)) < float(use[u]) * 12.0:
+			return false
+	return true
 
 
 func _save_bld() -> Array:

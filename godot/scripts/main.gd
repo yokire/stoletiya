@@ -127,6 +127,10 @@ func _self_test() -> void:
 		print("лет прошло: ", years, ", союзы: ", world.get("blocs", []).map(func(b): return b.name + " " + str(b.members)))
 		for n in world["nations"]:
 			print(n.name, " живa=", n.alive, " правитель ", n.ruler.name, " прошлых ", n.lore.past.size())
+			var em0: Dictionary = n.get("eco_m", {})
+			if not em0.is_empty():
+				var cv: Dictionary = em0.cover
+				print("   хозяйство: работников ", em0.workers, " продажи ", snappedf(em0.sales, 0.1), " вывоз ", snappedf(em0.export, 0.1), " зарплаты ", snappedf(em0.wages, 0.1), " еда ", snappedf(cv.food, 0.01), " одежда ", snappedf(cv.clothes, 0.01), " вино ", snappedf(cv.wine, 0.01), " стоят ", em0.idle, " казна ", int(n.gold), " настроение ", int(n.mood))
 	var cap: int = world["nations"][game.player]["capital"]
 	var cs: Dictionary = world["subs"][world["provinces"][cap].city]
 	camera.position = Vector2(cs.x, cs.y) * WorldGen.CELL
@@ -144,11 +148,11 @@ func _self_test() -> void:
 	dialog.visible = false
 	if OS.has_environment("STOLETIYA_BLD"):
 		var cs0: Dictionary = world["subs"][world["provinces"][cap].city]
-		for b in ["market", "bank", "treasury", "guild", "tavern", "smithy", "armory", "castle", "wall_stone"]:
+		for b in ["market", "bank", "treasury", "mill", "bakery", "tailor", "smithy", "armory", "castle", "wall_stone", "weaver", "toolsmith"]:
 			if not cs0.bld.has(b):
 				cs0.bld.append(b)
 		var vs: Array = world["provinces"][cap].subs
-		var vb := [["farm", "stud", "outpost"], ["sawmill", "quarry", "tavern"], ["farm", "extract"], ["fishery", "lighthouse", "trade_port"]]
+		var vb := [["farm", "pasture", "mine", "smelter"], ["sawmill", "carpenter", "farm", "tannery", "hunt"], ["farm", "extract", "vineyard", "winery"], ["fishery", "pasture", "trade_port"]]
 		for j in mini(vs.size() - 1, vb.size()):
 			world["subs"][vs[j + 1]].bld = vb[j]
 		world["subs"][vs[1]].cons = {"id": "market", "left": 1, "total": 3}
@@ -163,6 +167,11 @@ func _self_test() -> void:
 			game.sim._recalc_region(pp)
 		game.sim._bdirty = true
 		map.update_province(cap)
+		var stk: Dictionary = world["nations"][game.player]["stock"]
+		for g0 in ["wool", "ore", "grapes", "hides", "flour", "cloth", "iron", "planks"]:
+			stk[g0] = float(stk.get(g0, 0)) + 12.0
+		for _m in 3:
+			game.sim.month()
 	if OS.has_environment("STOLETIYA_RUIN"):
 		var subs0: Array = world["provinces"][cap].subs
 		for j in mini(4, subs0.size()):
@@ -1442,6 +1451,9 @@ func _settlement_builds(p: Dictionary, sid: int) -> void:
 		if int(D.upkeep) > 0:
 			price += " · содержание %d в год" % int(D.upkeep)
 		v.add_child(_note(price, Color("#e8d9a8")))
+		if D.has("make"):
+			var e := Buildings.econ(bid, world.get("prices", {}))
+			v.add_child(_note("%s в месяц · работников %d · зарплаты %d в год · прибыль ≈ %s в год" % [Buildings.recipe(bid), e.workers, int(round(e.wages * 12)), ("+" if e.profit >= 0 else "") + str(int(round(e.profit * 12)))], Color("#9fd89a") if e.profit >= 0 else Color("#f0a090")))
 		if chk.ok:
 			var b2: String = bid
 			var bt := _btn("Строить", func():
@@ -1463,15 +1475,28 @@ func _panel_journal() -> void:
 	var gain: Dictionary = n.get("last_gain", {})
 	var eat := float(game.sim.strength(me)) * 0.04
 	side_body.add_child(_note("Запасы страны и сколько прибавилось за последний месяц."))
-	var tiles: Array = []
-	for g in Buildings.GOODS:
-		var d := float(gain.get(g, 0.0)) - (eat if g == "grain" else 0.0)
-		var sign := "+" if d >= 0 else ""
-		tiles.append([Buildings.GOODS[g]["name"], "%d  (%s%d)" % [int(st.get(g, 0)), sign, int(round(d))], Color("#7fd38a") if d > 0 else (Color("#ff8a7a") if d < 0 else UiTheme.TEXT)])
-	side_body.add_child(UiTheme.tiles(tiles, 2))
+	var em: Dictionary = n.get("eco_m", {})
+	var used: Dictionary = em.get("used", {})
+	var expd: Dictionary = em.get("exported", {})
+	for tier in [[0, "Сырьё"], [1, "Полуфабрикаты"], [2, "Готовые товары"]]:
+		side_body.add_child(UiTheme.group(tier[1]))
+		var tiles: Array = []
+		for g in Buildings.GOODS:
+			if int(Buildings.GOODS[g]["tier"]) != tier[0]:
+				continue
+			var d := float(gain.get(g, 0.0)) - float(used.get(g, 0.0)) - float(expd.get(g, 0.0)) if not em.is_empty() else float(gain.get(g, 0.0))
+			var sign := "+" if d >= 0 else ""
+			tiles.append([Buildings.GOODS[g]["name"], "%d  (%s%d)" % [int(st.get(g, 0)), sign, int(round(d))], Color("#7fd38a") if d > 0.5 else (Color("#ff8a7a") if d < -0.5 else UiTheme.TEXT), g])
+		side_body.add_child(UiTheme.tiles(tiles, 2))
 	var c := _card("Что дают запасы")
 	for g in Buildings.GOODS:
-		c.add_child(UiTheme.row(Buildings.GOODS[g]["name"], Buildings.GOODS[g]["note"]))
+		var gh := HBoxContainer.new()
+		gh.add_theme_constant_override("separation", 6)
+		gh.add_child(PixelIcons.rect(g, 24))
+		var gl := _note("%s — %s" % [Buildings.GOODS[g]["name"], Buildings.GOODS[g]["note"]], UiTheme.TEXT)
+		gl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gh.add_child(gl)
+		c.add_child(gh)
 	c.add_child(_note("Войско сейчас сильнее на %d%% благодаря мечам, коням и оружию." % int(round(game.sim.gear_bonus(me) * 100)), Color("#ffd84a")))
 	c.add_child(_note("Войско съедает %.1f зерна в месяц." % eat))
 	var bc := game.sim.bld_count(me)
@@ -1732,6 +1757,102 @@ func _panel_realm() -> void:
 	_region_flags_card(me)
 
 
+## Нужды народа: сколько еды, одежды, вина и инструментов он смог купить за месяц
+func _needs_card(id: int) -> void:
+	var em: Dictionary = world["nations"][id].get("eco_m", {})
+	var c := _card("Нужды народа")
+	if em.is_empty():
+		c.add_child(_note("Сведения появятся через месяц игры."))
+		return
+	var cov: Dictionary = em.get("cover", {})
+	for nd in [["food", "Еда", "bread", "хлеб, рыба и зерно"], ["clothes", "Одежда", "clothes", "сукно и кожа → портняжная"], ["wine", "Вино", "wine", "виноград → винодельня"], ["tools", "Инструменты", "tools", "железо и доски → инструментальная"]]:
+		var v := clampf(float(cov.get(nd[0], 0)), 0.0, 1.0)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 8)
+		h.add_child(PixelIcons.rect(nd[2], 24))
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 0)
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var top := HBoxContainer.new()
+		var l := UiTheme.label(nd[1], 14)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(l)
+		top.add_child(UiTheme.label("%d%%" % int(v * 100), 14, Color("#7fd38a") if v >= 0.95 else (Color("#e8d27a") if v >= 0.5 else Color("#ff8a7a"))))
+		vb.add_child(top)
+		var bar := ProgressBar.new()
+		bar.max_value = 1.0
+		bar.value = v
+		bar.show_percentage = false
+		bar.custom_minimum_size = Vector2(0, 6)
+		vb.add_child(bar)
+		vb.add_child(_note(nd[3]))
+		h.add_child(vb)
+		c.add_child(h)
+	c.add_child(_note("Народ покупает товары из запасов страны, выручка идёт в казну. Сытый и одетый народ растёт быстрее и довольнее."))
+
+
+## Мастерские страны: сколько их, работники, выпуск и прибыль в год по нынешним ценам
+func _workshops_card(id: int) -> void:
+	var bc := game.sim.bld_count(id)
+	var em: Dictionary = world["nations"][id].get("eco_m", {})
+	var c := _card("Мастерские и промыслы")
+	var any := false
+	var total := 0.0
+	var prices: Dictionary = world.get("prices", {})
+	for b in Buildings.DEFS:
+		var D: Dictionary = Buildings.DEFS[b]
+		if not bc.has(b) or not D.has("make"):
+			continue
+		any = true
+		var e := Buildings.econ(b, prices)
+		var k: int = bc[b]
+		total += e.profit * 12.0 * k
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 8)
+		var main_g: String = D.make.keys()[0]
+		h.add_child(PixelIcons.rect(main_g, 24))
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 0)
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var top := HBoxContainer.new()
+		var l := UiTheme.label("%s ×%d" % [D.name, k], 14)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(l)
+		var pr: float = e.profit * 12.0 * k
+		top.add_child(UiTheme.label(("+" if pr >= 0 else "") + _fmt(pr) + " в год", 14, Color("#7fd38a") if pr >= 0 else Color("#ff8a7a")))
+		vb.add_child(top)
+		vb.add_child(_note("%s · работников %d" % [Buildings.recipe(b), e.workers * k]))
+		h.add_child(vb)
+		c.add_child(h)
+	if not any:
+		c.add_child(_note("Мастерских пока нет. Постройте ферму, овчарню, рудник, а потом мельницу, ткацкую или плавильню (вкладки «Сырьё» и «Ремесло» в окне города)."))
+		return
+	c.add_child(UiTheme.row("Прибыль всех мастерских", ("+" if total >= 0 else "") + _fmt(total) + " в год"))
+	c.add_child(UiTheme.row("Работников в мастерских", "%d тыс." % int(float(em.get("workers", 0)) * 0.1 + 0.5) if int(em.get("workers", 0)) >= 10 else "%d чел." % (int(em.get("workers", 0)) * 100)))
+	if int(em.get("idle", 0)) > 0:
+		c.add_child(_note("Стоят без сырья: %d мастерских. Постройте промыслы, которые их кормят." % int(em.idle), Color("#f0a090")))
+	if float(em.get("tools", 0)) > 0.05:
+		c.add_child(_note("Инструменты прибавляют мастерским %d%% выпуска." % int(float(em.tools) * 20), Color("#7fd38a")))
+
+
+## Цепочки производства картинками: сырьё → мастерская → товар
+func _chains_card() -> void:
+	var c := _card("Цепочки производства")
+	for ch in Buildings.CHAINS:
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 3)
+		for i in ch.size():
+			var k: String = ch[i]
+			if i % 2 == 0:
+				var ic := PixelIcons.rect(k, 24)
+				ic.tooltip_text = Buildings.GOODS[k]["name"]
+				ic.mouse_filter = Control.MOUSE_FILTER_PASS
+				h.add_child(ic)
+			else:
+				h.add_child(UiTheme.label("→ " + Buildings.DEFS[k]["name"] + " →", 12, UiTheme.MUTED))
+		c.add_child(h)
+
+
 ## Флаги всех областей страны: косицы со знаками, по две в ряд
 func _region_flags_card(id: int) -> void:
 	var list: Array = game.sim.provinces_of(id)
@@ -1775,9 +1896,12 @@ func _panel_economy() -> void:
 	var n: Dictionary = world["nations"][me]
 	var eco := game.economy(me)
 	side_title.text = "Экономика"
-	side_body.add_child(UiTheme.tiles([["Казна", _fmt(n.gold)], ["Доход", "+" + _fmt(eco.income)], ["Войско", "−" + _fmt(eco.upkeep)]]))
+	side_body.add_child(UiTheme.tiles([["Казна", _fmt(n.gold)], ["Доход", "+" + _fmt(eco.income)], ["Расход", "−" + _fmt(eco.upkeep)]]))
 	var c := _card("Хозяйство")
 	c.add_child(UiTheme.row("Итого за год", ("+" if eco.net >= 0 else "") + _fmt(eco.net)))
+	c.add_child(UiTheme.row("Продажа товаров народу", "+" + _fmt(eco.get("sales", 0))))
+	c.add_child(UiTheme.row("Вывоз товаров за море", "+" + _fmt(eco.get("export", 0))))
+	c.add_child(UiTheme.row("Зарплаты мастеров", "−" + _fmt(eco.get("wages", 0))))
 	c.add_child(UiTheme.row("Торговля", "+" + _fmt(eco.trade)))
 	c.add_child(UiTheme.row("Размер городов", str(eco.dev)))
 	c.add_child(UiTheme.row("Народ", "%.1f млн" % (eco.pop * 100 / 1000000.0)))
@@ -1803,6 +1927,9 @@ func _panel_economy() -> void:
 			miss.append(Sim.RESOURCES[r]["name"].to_lower() + " (" + Sim.RESOURCES[r]["note"] + ")")
 	if miss.size() > 0:
 		rc.add_child(_note("Не хватает: " + "; ".join(miss) + ".", Color("#f0a090")))
+	_needs_card(me)
+	_workshops_card(me)
+	_chains_card()
 	_mood_card(me)
 
 
