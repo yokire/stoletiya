@@ -173,6 +173,18 @@ static func draw(ci: CanvasItem, id: String, o: Vector2, s: float, roof := Color
 			for x in [9.0, 11.5]:
 				ci.draw_rect(Rect2(o + Vector2(x - 1.2, -2.4) * s, Vector2(2.4, 2.4) * s), Color("#a87a44"))
 				ci.draw_rect(Rect2(o + Vector2(x - 1.2, -2.4) * s, Vector2(2.4, 2.4) * s), LINE, false, 0.4 * s)
+		"monastery":
+			_box(ci, o, s, 12, 7, 6, STONE.lightened(0.1), Color("#8a3a2a"))
+			_tower(ci, o + Vector2(6, -2) * s, s, 2.4, 10, STONE.lightened(0.1), Color("#8a3a2a"))
+			ci.draw_circle(o + Vector2(6, -11) * s, 0.9 * s, GOLD)
+			ci.draw_colored_polygon(_arch(o + Vector2(-2, 0) * s, 1.6 * s, 3.4 * s), Color("#3a2a1a"))
+		"university":
+			_shadow(ci, o, s, 11)
+			ci.draw_rect(Rect2(o + Vector2(-10, -7) * s, Vector2(20, 7) * s), Color("#efe4cc"))
+			ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-11, -7) * s, o + Vector2(0, -12) * s, o + Vector2(11, -7) * s]), Color("#3b5d9a"))
+			for x in [-8, -4, 0, 4, 8]:
+				ci.draw_rect(Rect2(o + Vector2(x - 0.6, -6.4) * s, Vector2(1.2, 6.4) * s), STONE)
+			ci.draw_circle(o + Vector2(0, -9) * s, 1.0 * s, GOLD)
 		"caravanserai":
 			_shadow(ci, o, s, 11)
 			ci.draw_rect(Rect2(o + Vector2(-10, -6) * s, Vector2(20, 6) * s), Color("#e3c99a"))

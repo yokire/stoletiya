@@ -997,6 +997,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	var tt := Time.get_ticks_msec() / 1000.0
 	if show_routes:
 		_draw_routes(ci, k, tt, view)
+	_draw_revolts(ci, k, tt, view)
 	for a in world.get("armies", []):
 		if a.owner != game.player or a.path.is_empty():
 			continue
@@ -2440,3 +2441,25 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		var ow := sim.strait_owner(st)
 		if ow >= 0:
 			Flags.draw(ci, world, ow, Rect2(pos + Vector2(sz * 0.45, -sz * 0.75), Vector2(10.5, 7) * k * 1.2))
+
+
+
+## Мятежные области: вилы с факелом над городом и число мятежников, факел мерцает
+func _draw_revolts(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
+	for p in world["provinces"]:
+		var rv = p.get("revolt")
+		if not rv or not _vis(p.id):
+			continue
+		var pos := _sub_pos(p.city) + Vector2(10, -14) * k
+		if not view.grow(30 * k).has_point(pos):
+			continue
+		var sz := (20.0 + sin(t * 5.0 + p.id) * 1.5) * k
+		ci.draw_circle(pos, sz * 0.62, Color(0.6, 0.1, 0.05, 0.55))
+		ci.draw_texture_rect(PixelIcons.tex("revolt"), Rect2(pos - Vector2(sz / 2, sz / 2), Vector2(sz, sz)), false)
+		var txt := "%dк" % int(rv.units)
+		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		ci.draw_set_transform(pos + Vector2(0, sz * 0.55), 0, Vector2(k, k))
+		var r := Rect2(Vector2(-tw / 2 - 4, 0), Vector2(tw + 8, 14))
+		ci.draw_rect(r, Color(0.45, 0.06, 0.04, 0.92))
+		ci.draw_string(_font, Vector2(-tw / 2, 11), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 0.92, 0.8))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)

@@ -818,6 +818,103 @@ def _(c):
     c.poly([(17, 2), (22, 9), (19, 9), (19, 19), (15, 19), (15, 9), (12, 9)], "red")
 
 
+# ---------- Сословия ----------
+
+@icon("est_peasants")
+def _(c):
+    # соломенная шляпа и вилы
+    c.line([(17, 3), (17, 22)], R["wood"][1], 1)
+    for x in (14, 17, 20):
+        c.line([(x, 1), (x, 6)], R["iron"][2])
+    c.line([(14, 6), (20, 6)], R["iron"][1])
+    c.ell((1, 9, 15, 15), "wheat")
+    c.ell((4, 5, 12, 12), "wheat")
+    c.line([(4, 11), (12, 11)], R["red"][1])
+    c.ell((4, 14, 12, 21), "skin")
+
+
+@icon("est_artisans")
+def _(c):
+    # молот над наковальней
+    c.poly([(3, 15), (20, 15), (17, 18), (6, 18)], "iron")
+    c.rect((9, 18, 14, 21), "iron")
+    c.rect((3, 21, 20, 22), "iron", edges=False)
+    c.line([(6, 3), (15, 12)], R["wood"][1], 2)
+    c.poly([(2, 4), (7, 0), (11, 4), (6, 8)], "steel")
+
+
+@icon("est_merchants")
+def _(c):
+    # кошель с монетами и весы
+    c.ell((3, 9, 16, 21), "red")
+    c.rect((7, 6, 12, 9), "red")
+    c.line([(6, 8), (13, 8)], R["wheat"][2])
+    for (x, y) in [(15, 15), (17, 18), (13, 19)]:
+        c.ell((x, y, x + 5, y + 3), "gold")
+    c.dot(9, 14, R["gold"][3])
+
+
+@icon("est_clergy")
+def _(c):
+    # свеча и раскрытая книга
+    c.poly([(1, 16), (11, 14), (11, 22), (1, 22)], "paper")
+    c.poly([(12, 14), (22, 16), (22, 22), (12, 22)], "paper")
+    c.line([(11, 14), (11, 22)], R["paper"][0])
+    c.rect((15, 6, 18, 14), "cloth")
+    c.ell((15, 1, 18, 6), "orange")
+    c.dot(16, 3, (255, 250, 200))
+
+
+@icon("est_nobles")
+def _(c):
+    # шлем с короной и пером
+    c.ell((4, 7, 19, 22), "steel")
+    c.rect((7, 14, 16, 15), "dark", edges=False)
+    c.poly([(5, 8), (7, 3), (9, 6), (11, 2), (13, 6), (15, 3), (18, 8)], "gold")
+    c.poly([(17, 8), (21, 1), (22, 3), (19, 9)], "red")
+
+
+@icon("est_scholars")
+def _(c):
+    # свиток, перо и чернильница
+    c.rect((2, 6, 16, 18), "paper")
+    c.ell((0, 5, 4, 19), "paper")
+    for y in (9, 12, 15):
+        c.line([(6, y), (14, y)], R["paper"][0])
+    c.rect((16, 16, 21, 21), "dark")
+    c.line([(20, 2), (18, 16)], R["cloth"][1], 1)
+    c.poly([(20, 1), (23, 3), (19, 10)], "cloth")
+
+
+@icon("revolt")
+def _(c):
+    # горящий факел и вилы крест-накрест
+    c.line([(4, 21), (18, 4)], R["wood"][1], 2)
+    c.line([(19, 21), (6, 6)], R["wood"][0], 2)
+    for x in (3, 6, 9):
+        c.line([(x, 2), (x + 2, 7)], R["iron"][2])
+    c.ell((15, 0, 22, 7), "orange")
+    c.ell((16, 1, 20, 5), "wheat")
+
+
+@icon("monastery")
+def _(c):
+    c.rect((2, 10, 21, 21), "stone")
+    c.poly([(1, 10), (11, 4), (22, 10)], "red")
+    c.rect((14, 2, 18, 10), "stone")
+    c.poly([(13, 3), (16, 0), (19, 3)], "red")
+    c.rect((9, 14, 13, 21), "dark")
+
+
+@icon("university")
+def _(c):
+    c.rect((2, 9, 21, 21), "cloth")
+    c.poly([(1, 9), (11, 2), (22, 9)], "blue")
+    for x in (4, 9, 14, 18):
+        c.rect((x, 11, x + 1, 20), "stone", edges=False)
+    c.rect((10, 4, 13, 7), "gold")
+
+
 # ---------- Медальон для заголовка окна ----------
 
 def medallion(inner):
@@ -847,7 +944,7 @@ def main():
     for tab, src in [("build", "build"), ("journal", "journal"), ("economy", "economy"), ("army", "army_tab"),
                      ("news", "news"), ("diplomacy", "diplomacy"), ("realm", "realm"), ("nation", "realm"),
                      ("province", "region"), ("history", "journal"), ("menu", "menu"), ("army_one", "army"),
-                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance")]:
+                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance"), ("estates", "est_nobles")]:
         medallion(made[src]).save(os.path.join(OUT, "emblem_%s.png" % tab))
     # лист для проверки глазами
     names = list(made)

@@ -75,6 +75,10 @@ const DEFS := {
 		"desc": "Товары лежат вдвое дольше и не портятся. Доставка в страну и из неё дешевле на 10%."},
 	"caravanserai": {"name": "Караван-сарай", "branch": "eco", "where": "city", "cost": 90, "months": 3, "income": 6, "upkeep": 3, "caravan": 1,
 		"desc": "Приют для караванов: доставка по суше и рекам дешевле на 15%, +6 монет в год."},
+	"monastery": {"name": "Монастырь", "branch": "eco", "where": "any", "cost": 80, "months": 3, "income": 4, "upkeep": 2,
+		"desc": "Духовенство довольнее и его больше, порядок крепче. +4 монеты в год."},
+	"university": {"name": "Университет", "branch": "eco", "where": "city", "cost": 200, "months": 6, "income": 0, "upkeep": 8,
+		"need": {"has": "townhall"}, "desc": "Растит учёных: стройки дешевле, мастерские работают лучше. Нужна мэрия."},
 	# ---- Производство ----
 	"farm": {"name": "Ферма", "branch": "prod", "where": "any", "cost": 40, "months": 2, "income": 6, "upkeep": 2,
 		"make": {"grain": 3}, "workers": 20, "desc": "Зерно +3 в месяц, людей в области больше."},

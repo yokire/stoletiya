@@ -131,6 +131,11 @@ func _self_test() -> void:
 			if not em0.is_empty():
 				var cv: Dictionary = em0.cover
 				print("   хозяйство: работников ", em0.workers, " продажи ", snappedf(em0.sales, 0.1), " вывоз ", snappedf(float(n.get("trade_m", {}).get("export", 0)), 0.1), " ввоз ", snappedf(float(n.get("trade_m", {}).get("import", 0)), 0.1), " зарплаты ", snappedf(em0.wages, 0.1), " еда ", snappedf(cv.food, 0.01), " одежда ", snappedf(cv.clothes, 0.01), " вино ", snappedf(cv.wine, 0.01), " стоят ", em0.idle, " казна ", int(n.gold), " настроение ", int(n.mood))
+				if n.has("estates"):
+					var el: Array = []
+					for ek in Sim.EST_ORDER:
+						el.append("%s %d/%d%%" % [ek.substr(0, 4), int(n.estates[ek].loy), int(round(float(n.estates[ek].share) * 100))])
+					print("   сословия: ", " ".join(el), " мятежей ", game.sim.provinces_of(n.id).filter(func(q): return q.get("revolt")).size(), " привилегий ", n.get("privileges", {}).size())
 				print("   казна: цены ", snappedf(float(n.get("price_lvl", 1.0)), 0.01), " монета ", n.get("coin", 1.0), " займов ", n.get("loans", []).size(), " долг ", int(game.sim.debt_of(n.id)), " доверие ", game.sim.credit_grade(n.id), " банкротств ", n.get("defaults", 0), " налоги ", n.get("tax_k", 1.0), " за год ", int(game.economy(n.id).net))
 	if years > 0 or OS.has_environment("STOLETIYA_ROUTES"):
 		var t0 := Time.get_ticks_msec()
@@ -171,6 +176,24 @@ func _self_test() -> void:
 				extra += 1
 	world["pending"].clear()
 	dialog.visible = false
+	if OS.has_environment("STOLETIYA_REVOLT"):
+		var pn: Dictionary = world["nations"][game.player]
+		game.sim._est_init(pn)
+		for ek in ["peasants", "nobles"]:
+			pn.estates[ek].loy = -95.0
+			game.sim._bump_estate(pn, ek, -60.0)
+		pn.tax_k = 1.4
+		for i in 24 * 150:
+			game._advance_hour()
+			if game.sim.provinces_of(game.player).any(func(q): return q.get("revolt")):
+				break
+		world["pending"].clear()
+		dialog.visible = false
+		var rq: Array = game.sim.provinces_of(game.player).filter(func(q): return q.get("revolt"))
+		print("мятежи у игрока: ", rq.map(func(q): return [q.name, q.revolt]))
+		if rq.size() > 0:
+			var rp: Dictionary = rq[0]
+			camera.position = Vector2(rp.x, rp.y) * WorldGen.CELL
 	if OS.has_environment("STOLETIYA_LOAN"):
 		var offs := game.sim.loan_offers(game.player)
 		if offs.size() > 0:
@@ -493,10 +516,10 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade"}.get(it[0], it[0]))
+		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles"}.get(it[0], it[0]))
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
@@ -658,6 +681,8 @@ const CARD_ICONS := {
 	"Провинции": "region", "Сейчас правит": "realm", "Ресурс": "gold", "Флаги": "region",
 	"Бюджет": "finance", "Монета": "coin_purity", "Цены": "prices", "Займы": "loan", "Если казна": "finance",
 	"Торговые пути": "routes", "Пошлина": "order", "Торговый союз": "alliance", "Эмбарго": "war",
+	"Крестьяне": "est_peasants", "Ремесленники": "est_artisans", "Купцы": "est_merchants", "Духовенство": "est_clergy",
+	"Знать": "est_nobles", "Учёные": "est_scholars", "Мятежи": "revolt",
 }
 
 
@@ -994,6 +1019,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_market()
 		"finance":
 			_panel_finance()
+		"estates":
+			_panel_estates()
 		"news":
 			_panel_news()
 		"build":
@@ -2069,6 +2096,87 @@ func _routes_card(me: int) -> void:
 				mine_st.append(st.name)
 	if mine_st.size() > 0:
 		rc.add_child(_note("Ваши проливы на торговых путях: %s. Чужие корабли платят вам за проход, а в войну вы закрываете их для врага." % ", ".join(mine_st), Color("#ffd84a")))
+
+
+## Сословия: доля, сила, верность и её причины; привилегии, подарки и поборы; мятежи
+func _panel_estates() -> void:
+	var me := game.player
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	sim._est_init(n)
+	side_title.text = "Сословия"
+	var rvs: Array = sim.provinces_of(me).filter(func(p): return p.get("revolt"))
+	var strongest := ""
+	var sp := -1.0
+	for k in Sim.EST_ORDER:
+		if float(n.estates[k].power) > sp:
+			sp = float(n.estates[k].power)
+			strongest = Sim.ESTATES[k].name
+	side_body.add_child(UiTheme.tiles([["Мятежи", str(rvs.size()), Color("#ff8a7a") if rvs.size() > 0 else UiTheme.TEXT, "revolt"],
+		["Привилегий", str(n.get("privileges", {}).size()), UiTheme.TEXT, "order"],
+		["Сильнее всех", strongest, UiTheme.TEXT, "est_nobles"]], 3))
+	side_body.add_child(_note("Верность каждого сословия тянется к тому, что ему нужно. Довольные помогают, обиженные вредят, а в гневе поднимают мятеж в одной из областей."))
+	if rvs.size() > 0:
+		var rc := _card("Мятежи")
+		for p in rvs:
+			var pid: int = p.id
+			var rv: Dictionary = p.revolt
+			rc.add_child(UiTheme.label("Область %s: %s, %d тыс. мятежников" % [p.name, Sim.ESTATES[rv.estate].name.to_lower(), int(rv.units)], 15, Color("#ff8a7a")))
+			rc.add_child(_note("Отложится через %d мес. Пошлите туда войско: если ваших воинов в области не меньше, чем мятежников, мятеж подавят. Или уступите." % maxi(0, Sim.REVOLT_MONTHS - int(rv.months))))
+			var g := _grid2()
+			rc.add_child(g)
+			g.add_child(_fit(_btn("Показать на карте", func():
+				_goto_province(pid))))
+			var c := sim.revolt_cost(n, p)
+			g.add_child(_fit(_btn("Уступить (−%s)" % _fmt(c), func():
+				sim.concede_revolt(me, pid)
+				_refresh_panel(), false, float(n.gold) < c)))
+	for k in Sim.EST_ORDER:
+		var kk: String = k
+		var E: Dictionary = Sim.ESTATES[k]
+		var e: Dictionary = n.estates[k]
+		var loy := float(e.loy)
+		var c2 := _card(E.name)
+		c2.add_child(UiTheme.row("Доля в народе", "%.1f%%" % (float(e.share) * 100.0)))
+		c2.add_child(UiTheme.row("Сила", "%d%%" % int(round(float(e.power)))))
+		var word := "в ярости" if loy < -50 else ("недовольны" if loy < -15 else ("спокойны" if loy < 25 else ("довольны" if loy < 60 else "преданы")))
+		var col := Color("#ff8a7a") if loy < -15 else (UiTheme.TEXT if loy < 25 else Color("#7fd38a"))
+		c2.add_child(UiTheme.label("Верность: %+d (%s)" % [int(round(loy)), word], 15, col))
+		var pb := ProgressBar.new()
+		pb.min_value = -100
+		pb.max_value = 100
+		pb.value = loy
+		pb.show_percentage = false
+		pb.custom_minimum_size = Vector2(0, 12)
+		c2.add_child(pb)
+		var tg: Array = sim.estate_target(me, k)
+		var why: Array = []
+		for pt in tg[1]:
+			why.append("%s %+d" % [pt[0], int(pt[1])])
+		c2.add_child(_note("Тянется к %+d: %s." % [int(tg[0]), ", ".join(why)]))
+		c2.add_child(_note("Когда довольны: %s." % E.good))
+		var has_p: bool = n.get("privileges", {}).has(k)
+		c2.add_child(_note("Привилегия «%s»: %s, зато %s, верность +30." % [E.priv, E.priv_cost, E.priv_gain], Color("#ffd84a") if has_p else UiTheme.MUTED))
+		var g2 := GridContainer.new()
+		g2.columns = 3
+		g2.add_theme_constant_override("h_separation", 4)
+		c2.add_child(g2)
+		var ac := sim.appease_cost(me, k)
+		var b1 := _btn("Задобрить −%s" % _fmt(ac), func():
+			sim.appease(me, kk)
+			_refresh_panel(), false, float(n.gold) < ac)
+		b1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		g2.add_child(b1)
+		var b2 := _danger(_btn("Прижать +%s" % _fmt(sim.squeeze_gain(me, k)), func():
+			sim.squeeze(me, kk)
+			_refresh_panel()))
+		b2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		g2.add_child(b2)
+		var b3 := _btn("Отнять права" if has_p else "Даровать права", func():
+			sim.toggle_privilege(me, kk)
+			_refresh_panel(), not has_p)
+		b3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		g2.add_child(b3)
 
 
 ## Казна: бюджет, монета, цены, займы и доверие банкиров
