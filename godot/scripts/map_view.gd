@@ -68,6 +68,9 @@ var _dragging := false
 var _pan_btn := false
 ## Рамка выбора левой кнопкой (во время игры); при выборе страны левая кнопка двигает карту
 var mode_select := false
+var show_routes := false
+var _rt_cache := {}
+var _rt_ver := -1
 var _press_pos := Vector2.ZERO
 var _moved := false
 var _touches := {}
@@ -486,7 +489,7 @@ func _process(_delta: float) -> void:
 			_light_dirty = false
 			_build_light()
 		_bench_add("borders_us", Time.get_ticks_usec() - _tb)
-	if game and not game.paused:
+	if game and (not game.paused or show_routes):
 		_redraw_dyn()
 	# Камера ушла за запас неподвижного слоя — перерисовать его
 	if camera and _static_zoom > 0:
@@ -992,6 +995,8 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	_atok.clear()
 	# Куда идут свои войска: тонкие золотые шевроны вдоль пути и точка в конце
 	var tt := Time.get_ticks_msec() / 1000.0
+	if show_routes:
+		_draw_routes(ci, k, tt, view)
 	for a in world.get("armies", []):
 		if a.owner != game.player or a.path.is_empty():
 			continue
@@ -2312,3 +2317,126 @@ func _toy_rider(ci: CanvasItem, o: Vector2, col: Color, c2: Color, cult: String,
 	_toy_hat(ci, head, cult, col)
 	ci.draw_line(rp + Vector2(1.6, -1.5), rp + Vector2(5.5, -13.5), Color("#5a3d22"), 0.9)
 	ci.draw_colored_polygon(PackedVector2Array([rp + Vector2(5.0, -13.2), rp + Vector2(6.1, -16.0), rp + Vector2(6.2, -12.8)]), Color("#d3d8df"))
+
+
+# ---------- Торговые пути на карте ----------
+## Свои пути видны всегда, чужие — только самые оживлённые. Море — синие линии и корабли,
+## река — бирюзовые и барки, суша — бурые пунктиры и караваны (верблюды у южных народов, повозки у рыцарей).
+## Проливы на путях отмечены цепью между башен и флагом хозяина.
+const ROUTE_COL := {"sea": Color(0.3, 0.6, 0.95), "river": Color(0.3, 0.82, 0.78), "land": Color(0.86, 0.62, 0.3)}
+
+
+func _route_line(rk: String, r: Dictionary) -> Array:
+	if _rt_ver != game.sim.routes_ver:
+		_rt_cache.clear()
+		_rt_ver = game.sim.routes_ver
+	if _rt_cache.has(rk):
+		return _rt_cache[rk]
+	var src: PackedVector2Array = r.pts
+	var pts := PackedVector2Array()
+	for v in src:
+		pts.append((v + Vector2(0.5, 0.5)) * CELL)
+	if pts.size() > 2:
+		pts = _chaikin(_chaikin(pts))
+	var acc := PackedFloat32Array([0.0])
+	for i in range(1, pts.size()):
+		acc.append(acc[i - 1] + pts[i].distance_to(pts[i - 1]))
+	var box := Rect2(pts[0], Vector2.ZERO)
+	for v in pts:
+		box = box.expand(v)
+	var res := [pts, acc, box]
+	_rt_cache[rk] = res
+	return res
+
+
+func _along(pts: PackedVector2Array, acc: PackedFloat32Array, d: float) -> Array:
+	var lo := 0
+	var hi := acc.size() - 1
+	while hi - lo > 1:
+		var mid := (lo + hi) / 2
+		if acc[mid] <= d:
+			lo = mid
+		else:
+			hi = mid
+	var seg := maxf(0.0001, acc[hi] - acc[lo])
+	var f := clampf((d - acc[lo]) / seg, 0.0, 1.0)
+	return [pts[lo].lerp(pts[hi], f), pts[hi] - pts[lo]]
+
+
+func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
+	var sim: Sim = game.sim
+	if sim.routes.is_empty():
+		return
+	var me := game.player
+	var flow: Dictionary = sim.route_flow
+	var top := 1.0
+	for f in flow.values():
+		top = maxf(top, float(f))
+	var used_st := {}
+	var later: Array = []
+	for rk in sim.routes:
+		var r: Dictionary = sim.routes[rk]
+		var mine: bool = r.a == me or r.b == me
+		var fl := float(flow.get(rk, 0.0))
+		if not mine and fl < top * 0.2:
+			continue
+		var L := _route_line(rk, r)
+		var pts: PackedVector2Array = L[0]
+		if pts.size() < 2 or not view.grow(60 * k).intersects(L[2]):
+			continue
+		var col: Color = ROUTE_COL.get(r.mode, Color.WHITE)
+		var share := sqrt(fl / top)
+		var wdt := (1.2 + 2.6 * share) * k
+		var a := 0.95 if mine else 0.5
+		ci.draw_polyline(pts, Color(0.08, 0.05, 0.02, 0.5 * a), wdt + 2.0 * k, true)
+		if r.mode == "land":
+			_dashed(ci, pts, Color(col, a), wdt, 7.0 * k)
+		else:
+			ci.draw_polyline(pts, Color(col, a), wdt, true)
+		for st in r.get("straits", []):
+			used_st[st] = true
+		if fl > 0.0 or mine:
+			later.append([r, L, fl])
+	# грузы в пути поверх линий
+	for it in later:
+		var r: Dictionary = it[0]
+		var pts: PackedVector2Array = it[1][0]
+		var acc: PackedFloat32Array = it[1][1]
+		var total := acc[acc.size() - 1]
+		if total < 1.0:
+			continue
+		var n := 1 + int(round(3.0 * float(it[2]) / top))
+		var ic := "route_ship"
+		if r.mode == "river":
+			ic = "route_barge"
+		elif r.mode == "land":
+			var st_a := PixelTroops.style_of(world["nations"][r.a])
+			ic = "route_camel" if st_a == "arabs" or st_a == "nomads" else "route_cart"
+		var tex := PixelIcons.tex(ic)
+		var sz := 22.0 * k * clampf(_zoom() / 2.0, 0.8, 1.4)
+		for i in n:
+			var back := i % 2 == 1
+			var f := fmod(t * 40.0 * k / total + float(i) / n, 1.0)
+			var d := (1.0 - f if back else f) * total
+			var pa := _along(pts, acc, d)
+			var pos: Vector2 = pa[0]
+			if not view.grow(20 * k).has_point(pos):
+				continue
+			var dir: Vector2 = pa[1] * (-1.0 if back else 1.0)
+			var flip := dir.x < 0
+			var rr := Rect2(pos - Vector2(sz / 2, sz * 0.8), Vector2(sz, sz))
+			if flip:
+				ci.draw_texture_rect(tex, Rect2(rr.position + Vector2(sz, 0), Vector2(-sz, sz)), false)
+			else:
+				ci.draw_texture_rect(tex, rr, false)
+	# проливы с хозяевами
+	for sid in used_st:
+		var st: Dictionary = sim.straits[sid]
+		var pos := Vector2(st.x, st.y) * CELL
+		if not view.grow(30 * k).has_point(pos):
+			continue
+		var sz := 18.0 * k
+		ci.draw_texture_rect(PixelIcons.tex("strait"), Rect2(pos - Vector2(sz / 2, sz / 2), Vector2(sz, sz)), false)
+		var ow := sim.strait_owner(st)
+		if ow >= 0:
+			Flags.draw(ci, world, ow, Rect2(pos + Vector2(sz * 0.45, -sz * 0.75), Vector2(10.5, 7) * k * 1.2))

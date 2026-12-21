@@ -165,6 +165,22 @@ static func draw(ci: CanvasItem, id: String, o: Vector2, s: float, roof := Color
 			ci.draw_circle(o + Vector2(0, -14.5) * s, 2.2 * s, Color(1.0, 0.85, 0.35, 0.95))
 			ci.draw_circle(o + Vector2(0, -14.5) * s, 4.0 * s, Color(1.0, 0.85, 0.35, 0.25))
 			ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-2.4, -16.5) * s, o + Vector2(0, -18.5) * s, o + Vector2(2.4, -16.5) * s]), roof)
+		"warehouse":
+			_box(ci, o, s, 13, 6, 6, Color("#c79a62"), DARK_WOOD)
+			ci.draw_rect(Rect2(o + Vector2(-2, -5) * s, Vector2(4, 5) * s), DARK_WOOD)
+			ci.draw_line(o + Vector2(-2, -5) * s, o + Vector2(2, 0) * s, Color("#c79a62"), 0.5 * s)
+			ci.draw_line(o + Vector2(2, -5) * s, o + Vector2(-2, 0) * s, Color("#c79a62"), 0.5 * s)
+			for x in [9.0, 11.5]:
+				ci.draw_rect(Rect2(o + Vector2(x - 1.2, -2.4) * s, Vector2(2.4, 2.4) * s), Color("#a87a44"))
+				ci.draw_rect(Rect2(o + Vector2(x - 1.2, -2.4) * s, Vector2(2.4, 2.4) * s), LINE, false, 0.4 * s)
+		"caravanserai":
+			_shadow(ci, o, s, 11)
+			ci.draw_rect(Rect2(o + Vector2(-10, -6) * s, Vector2(20, 6) * s), Color("#e3c99a"))
+			for i in 5:
+				ci.draw_rect(Rect2(o + Vector2(-10 + i * 4.4, -7.4) * s, Vector2(2.2, 1.4) * s), Color("#e3c99a"))
+			ci.draw_colored_polygon(_arch(o, 2.6 * s, 4.6 * s), Color("#3a2a1a"))
+			ci.draw_rect(Rect2(o + Vector2(-10, -6) * s, Vector2(20, 6) * s), LINE, false, 0.5 * s)
+			_horse(ci, o + Vector2(7, 0) * s, s)
 		_:
 			_box(ci, o, s, 9, 6, 5, WALL, roof)
 

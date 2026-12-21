@@ -677,6 +677,105 @@ def _(c):
     ICONS["alliance"](c)
 
 
+# ---------- Торговые пути ----------
+
+@icon("route_ship")
+def _(c):
+    # торговый когг: пузатый корпус с кормовой надстройкой, парус надут ветром, мачта видна
+    c.poly([(1, 14), (22, 14), (19, 20), (4, 20)], "wood")
+    c.rect((16, 11, 21, 14), "wood")
+    c.line([(3, 17), (20, 17)], R["wood"][0])
+    c.poly([(5, 3), (17, 3), (19, 7), (18, 12), (11, 13), (4, 12), (3, 7)], "cloth")
+    c.line([(4, 8), (18, 8)], R["red"][1])
+    c.line([(4, 9), (18, 9)], R["red"][2])
+    c.line([(11, 1), (11, 14)], R["bark"][0], 1)
+    c.line([(5, 3), (17, 3)], R["bark"][0], 1)
+    c.poly([(11, 0), (16, 1), (11, 2)], "red", edges=False)
+    c.line([(1, 21), (22, 21)], R["sea"][2])
+
+
+@icon("route_camel")
+def _(c):
+    # верблюд с тюками
+    c.ell((5, 8, 17, 15), "horse")
+    c.ell((8, 5, 13, 10), "horse")
+    c.poly([(16, 10), (19, 4), (21, 4), (21, 6), (19, 7), (18, 12)], "horse")
+    for x in (6, 9, 13, 16):
+        c.rect((x, 14, x + 1, 21), "horse", edges=False)
+    c.rect((5, 10, 8, 14), "red")
+    c.rect((14, 10, 16, 13), "cloth")
+    c.line([(5, 9), (17, 9)], R["wheat"][2])
+
+
+@icon("route_cart")
+def _(c):
+    # повозка с бочкой и мешком, впереди лошадка
+    c.rect((2, 11, 14, 15), "wood")
+    c.ell((3, 5, 9, 11), "wood")
+    c.line([(3, 8), (9, 8)], R["bark"][0])
+    c.ell((9, 6, 14, 11), "cloth")
+    c.ell((3, 14, 8, 19), "bark")
+    c.ell((9, 14, 14, 19), "bark")
+    c.dot(5, 16, R["iron"][3])
+    c.dot(11, 16, R["iron"][3])
+    c.ell((15, 9, 21, 14), "horse")
+    c.poly([(19, 10), (21, 5), (23, 6), (22, 11)], "horse")
+    c.rect((16, 13, 17, 19), "horse", edges=False)
+    c.rect((20, 13, 21, 19), "horse", edges=False)
+    c.line([(14, 12), (16, 11)], R["bark"][0])
+
+
+@icon("route_barge")
+def _(c):
+    # речная барка: плоское дно, тюки, гребец с шестом
+    c.poly([(1, 14), (22, 14), (20, 18), (3, 18)], "wood")
+    c.rect((4, 10, 9, 14), "cloth")
+    c.rect((10, 9, 14, 14), "wheat")
+    c.ell((16, 6, 19, 9), "skin")
+    c.rect((16, 9, 19, 14), "blue")
+    c.line([(21, 4), (15, 20)], R["bark"][1])
+    c.line([(0, 20), (23, 20)], R["sea"][2])
+
+
+@icon("strait")
+def _(c):
+    # проливная цепь между двух башен
+    c.rect((1, 6, 6, 21), "stone")
+    c.rect((17, 6, 22, 21), "stone")
+    for x in (1, 4):
+        c.rect((x, 4, x + 1, 6), "stone", edges=False)
+    for x in (17, 20):
+        c.rect((x, 4, x + 1, 6), "stone", edges=False)
+    for i, x in enumerate(range(6, 17, 3)):
+        c.ell((x, 11 + (1 if i in (1, 2) else 0), x + 3, 14 + (1 if i in (1, 2) else 0)), "iron")
+    c.line([(6, 20), (17, 20)], R["sea"][2])
+    c.line([(6, 22), (17, 22)], R["sea"][1])
+
+
+@icon("warehouse")
+def _(c):
+    c.poly([(1, 10), (12, 3), (22, 10)], "red")
+    c.rect((3, 10, 20, 21), "wood")
+    c.rect((9, 13, 14, 21), "bark")
+    c.line([(9, 13), (14, 21)], R["wood"][2])
+    c.line([(14, 13), (9, 21)], R["wood"][2])
+    c.rect((15, 16, 19, 20), "wheat")
+
+
+@icon("caravan")
+def _(c):
+    ICONS["route_camel"](c)
+
+
+@icon("routes")
+def _(c):
+    # карта с пунктирной дорогой
+    c.poly([(1, 4), (8, 2), (15, 4), (22, 2), (22, 20), (15, 22), (8, 20), (1, 22)], "paper")
+    for (x, y) in [(4, 18), (6, 15), (8, 13), (11, 12), (14, 10), (17, 8)]:
+        c.rect((x, y, x + 1, y + 1), "red", edges=False)
+    c.poly([(17, 4), (21, 6), (19, 10)], "red")
+
+
 # ---------- Медальон для заголовка окна ----------
 
 def medallion(inner):

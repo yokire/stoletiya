@@ -131,6 +131,30 @@ func _self_test() -> void:
 			if not em0.is_empty():
 				var cv: Dictionary = em0.cover
 				print("   хозяйство: работников ", em0.workers, " продажи ", snappedf(em0.sales, 0.1), " вывоз ", snappedf(float(n.get("trade_m", {}).get("export", 0)), 0.1), " ввоз ", snappedf(float(n.get("trade_m", {}).get("import", 0)), 0.1), " зарплаты ", snappedf(em0.wages, 0.1), " еда ", snappedf(cv.food, 0.01), " одежда ", snappedf(cv.clothes, 0.01), " вино ", snappedf(cv.wine, 0.01), " стоят ", em0.idle, " казна ", int(n.gold), " настроение ", int(n.mood))
+	if years > 0 or OS.has_environment("STOLETIYA_ROUTES"):
+		var t0 := Time.get_ticks_msec()
+		game.sim.refresh_routes()
+		var md := {}
+		var cs_sum := 0.0
+		var far := 0
+		for rk in game.sim.routes:
+			var rr: Dictionary = game.sim.routes[rk]
+			md[rr.mode] = int(md.get(rr.mode, 0)) + 1
+			cs_sum += float(rr.cost)
+			if float(rr.cost) + float(rr.get("toll", 0)) > Sim.ROUTE_MAX:
+				far += 1
+		var used_st := {}
+		for rk in game.sim.routes:
+			for st in game.sim.routes[rk].get("straits", []):
+				used_st[st] = true
+		print("пути: ", game.sim.routes.size(), " ", md, " средняя доставка ", snappedf(cs_sum / maxf(1, game.sim.routes.size()), 0.01), " слишком далеко ", far,
+			" проливов ", game.sim.straits.size(), " на путях ", used_st.size(), " за ", Time.get_ticks_msec() - t0, " мс, сетка ", game.sim._sea_W, "x", game.sim._sea_H)
+		if OS.has_environment("STOLETIYA_ROUTES"):
+			map.show_routes = true
+		for rk in game.sim.routes:
+			var rr2: Dictionary = game.sim.routes[rk]
+			if rr2.a == game.player or rr2.b == game.player:
+				print("   ", world["nations"][rr2.a].base, " — ", world["nations"][rr2.b].base, ": ", rr2.mode, " часов ", int(rr2.hours), " доставка ", snappedf(rr2.cost, 0.01), " проливы ", rr2.get("tolls", []))
 	var cap: int = world["nations"][game.player]["capital"]
 	var cs: Dictionary = world["subs"][world["provinces"][cap].city]
 	camera.position = Vector2(cs.x, cs.y) * WorldGen.CELL
@@ -1939,6 +1963,93 @@ func _panel_economy() -> void:
 
 # ---------- Мировой рынок ----------
 
+## Торговые пути страны: как везут товар к каждому партнёру, во что обходится доставка, проливы
+func _routes_card(me: int) -> void:
+	var sim := game.sim
+	if sim.routes.is_empty():
+		sim.refresh_routes()
+	var tm: Dictionary = world["nations"][me].get("trade_m", {})
+	var rc := _card("Торговые пути")
+	rc.add_child(_fit(_btn("Убрать пути с карты" if map.show_routes else "Показать пути на карте", func():
+		map.show_routes = not map.show_routes
+		map._redraw_dyn()
+		_refresh_panel(), not map.show_routes)))
+	var del_y := float(tm.get("delivery", 0)) * 12.0
+	var tp_y := float(tm.get("toll_paid", 0)) * 12.0
+	var tl_y := float(tm.get("tolls", 0)) * 12.0
+	rc.add_child(UiTheme.tiles([["Доставка", "−" + _fmt(del_y), UiTheme.TEXT, "route_cart"], ["Проливы", "−" + _fmt(tp_y), UiTheme.TEXT, "strait"],
+		["Сбор", "+" + _fmt(tl_y), Color("#7fd38a") if tl_y > 0 else UiTheme.TEXT, "coins"]], 3))
+	var port := sim.trade_port(me)
+	if port < 0:
+		rc.add_child(_note("У вас нет выхода к морю: товар ходит только караванами и по рекам.", Color("#ffb070")))
+	else:
+		var pb: Array = world["subs"][port].get("bld", [])
+		var kind := "торговый порт" if pb.has("trade_port") else ("пристань" if pb.has("fishery") or pb.has("shipyard") or pb.has("war_port") else "берег без пристани, морская доставка дороже")
+		rc.add_child(_note("Корабли уходят из %s (%s). Торговый порт, склад и караван-сарай удешевляют доставку. Значок у страны: корабль — морем, барка — по реке, караван — по суше." % [world["subs"][port].name, kind]))
+	var list: Array = []
+	for m in world["nations"]:
+		if not m.alive or m.id == me:
+			continue
+		var r: Dictionary = sim.route_of(me, m.id)
+		list.append([m, r, float(sim.route_flow.get(sim.key(me, m.id), 0.0))])
+	list.sort_custom(func(u, v): return u[2] > v[2] if u[2] != v[2] else (float(u[1].get("cost", 9)) < float(v[1].get("cost", 9))))
+	var shown := 0
+	for it in list:
+		if shown >= 8:
+			break
+		shown += 1
+		var m: Dictionary = it[0]
+		var r: Dictionary = it[1]
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var fr := FlagRect.new().setup(world, m.id, Vector2(27, 18))
+		fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(fr)
+		var nm := UiTheme.label(m.base, 14)
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(nm)
+		if r.is_empty():
+			h.add_child(UiTheme.label("пути нет", 13, Color("#ff8a7a")))
+		else:
+			var ic: String = {"sea": "route_ship", "river": "route_barge", "land": "route_cart"}.get(r.mode, "routes")
+			if r.mode == "land" and PixelTroops.style_of(world["nations"][me]) != "knights":
+				ic = "route_camel"
+			var ir := TextureRect.new()
+			ir.texture = PixelIcons.tex(ic)
+			ir.custom_minimum_size = Vector2(22, 22)
+			ir.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			ir.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			h.add_child(ir)
+			var tot := float(r.cost) + float(r.get("toll", 0.0))
+			var txt := "%d дн. +%d%%" % [maxi(1, int(round(float(r.hours) / 8.0))), int(round(tot * 100))]
+			var col := UiTheme.TEXT if tot <= Sim.ROUTE_MAX else Color("#ff8a7a")
+			var tl := UiTheme.label(txt, 13, col)
+			h.add_child(tl)
+			var tips: Array = ["Везут %s, в пути %d дн. Доставка дороже цены товара на %d%%." % [Sim.ROUTE_MODE[r.mode], maxi(1, int(round(float(r.hours) / 8.0))), int(round(float(r.cost) * 100))]]
+			for t2 in r.get("tolls", []):
+				var st: Dictionary = sim.straits[int(t2[0])]
+				tips.append("%s: страна %s берёт %d%% за проход." % [st.name, world["nations"][int(t2[1])]["base"], int(Sim.STRAIT_TOLL * 100)])
+			if tot > Sim.ROUTE_MAX:
+				tips.append("Слишком далеко: везти невыгодно, торговли нет.")
+			h.tooltip_text = "\n".join(tips)
+		rc.add_child(h)
+	if list.size() > shown:
+		rc.add_child(_note("Ещё %d стран дальше по списку." % (list.size() - shown)))
+	# свои проливы
+	var mine_st: Array = []
+	for st in sim.straits:
+		if sim.strait_owner(st) == me:
+			var on_route := false
+			for rk in sim.routes:
+				if sim.routes[rk].get("straits", []).has(st.id):
+					on_route = true
+					break
+			if on_route:
+				mine_st.append(st.name)
+	if mine_st.size() > 0:
+		rc.add_child(_note("Ваши проливы на торговых путях: %s. Чужие корабли платят вам за проход, а в войну вы закрываете их для врага." % ", ".join(mine_st), Color("#ffd84a")))
+
+
 func _panel_market() -> void:
 	var me := game.player
 	var sim := game.sim
@@ -1952,6 +2063,7 @@ func _panel_market() -> void:
 	side_body.add_child(UiTheme.tiles([["Вывоз", "+" + _fmt(exp_y), UiTheme.TEXT, "ships"], ["Ввоз", "−" + _fmt(imp_y), UiTheme.TEXT, "coins"],
 		["Пошлины", "+" + _fmt(dut_y), UiTheme.TEXT, "order"], ["Сальдо", ("+" if bal >= 0 else "") + _fmt(bal), Color("#7fd38a") if bal >= 0 else Color("#ff8a7a"), "income"]], 2))
 	side_body.add_child(_note("Суммы за год по прошлому месяцу. Излишки страна продаёт сама, а покупает то, чего не хватило народу и мастерским."))
+	_routes_card(me)
 	# пошлина
 	var tc := _card("Пошлина на ввоз: %d%%" % int(round(sim.tariff_of(me) * 100)))
 	tc.add_child(_note("Её платят чужие купцы в вашу казну. Торговые партнёры и страны вашего торгового союза не платят. Высокая пошлина злит продавцов и меньше товаров везут к вам."))

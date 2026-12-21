@@ -750,7 +750,7 @@ func economy(id: int) -> Dictionary:
 	mult *= 1.0 + minf(0.3, tax)
 	var em: Dictionary = n.get("eco_m", {})
 	var tm: Dictionary = n.get("trade_m", {})
-	var goods_inc := (float(em.get("sales", 0)) + float(tm.get("export", 0)) + float(tm.get("duties", 0)) - float(tm.get("import", 0))) * 12.0
+	var goods_inc := (float(em.get("sales", 0)) + float(tm.get("export", 0)) + float(tm.get("duties", 0)) + float(tm.get("tolls", 0)) - float(tm.get("import", 0))) * 12.0
 	var wages := float(em.get("wages", 0)) * 12.0
 	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult + goods_inc
 	var at_war_now := enemies_of(id).size() > 0
@@ -761,6 +761,8 @@ func economy(id: int) -> Dictionary:
 		"buildings": b_inc * mult, "b_upkeep": b_upk, "goods": goods_inc, "wages": wages,
 		"sales": float(em.get("sales", 0)) * 12.0, "export": float(tm.get("export", 0)) * 12.0,
 		"import": float(tm.get("import", 0)) * 12.0, "duties": float(tm.get("duties", 0)) * 12.0,
+		"delivery": float(tm.get("delivery", 0)) * 12.0, "tolls": float(tm.get("tolls", 0)) * 12.0,
+		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -2659,8 +2661,13 @@ func _produce_month() -> void:
 			short["grain"] = float(short.get("grain", 0)) + army_eat * 3.0 - float(st.grain)
 		var exp_v := 0.0
 		var exported := {}
+		# еда портится, на складе — почти нет
+		var keep_k := 0.995 if _bld_any(n.id, "warehouse") else 0.98
+		var cap := _store_cap(n)
 		for g in st:
-			st[g] = clampf(float(st[g]), 0.0, 999.0)
+			if g in ["grain", "bread", "fish", "flour"]:
+				st[g] = float(st[g]) * keep_k
+			st[g] = clampf(float(st[g]), 0.0, cap)
 		n.last_gain = made
 		n.eco_m = {"sales": sales, "export": exp_v, "wages": wages, "made": made, "used": used, "exported": exported,
 			"cover": cover, "workers": _workers_of(list), "idle": idle, "pop": pop, "tools": t_cov, "short": short}
@@ -2689,9 +2696,11 @@ func _ai_build(id: int) -> void:
 			start_build(id, p0.id, "dev")
 			return
 	var prefs: Array = ["wall_wood", "barracks", "wall_stone", "smithy", "castle", "stud", "farm"] if war else \
-		["market", "farm", "extract", "mill", "bakery", "pasture", "weaver", "tavern", "sawmill", "carpenter", "mine", "smelter", "toolsmith", "quarry", "fishery", "tailor", "tannery", "hunt", "vineyard", "winery", "smithy", "treasury", "townhall", "trade_port", "stud", "guild", "bank", "wall_wood", "armory", "shipyard", "lighthouse", "barracks"]
+		["market", "farm", "extract", "mill", "bakery", "pasture", "weaver", "tavern", "sawmill", "carpenter", "mine", "smelter", "toolsmith", "quarry", "fishery", "tailor", "tannery", "hunt", "vineyard", "winery", "smithy", "warehouse", "treasury", "townhall", "trade_port", "caravanserai", "stud", "guild", "bank", "wall_wood", "armory", "shipyard", "lighthouse", "barracks"]
 	# в мир купцы смотрят на рынок: ставят мастерскую, чей товар сейчас дороже всего окупается
 	var hot := "" if war else _ai_hot_workshop(n)
+	if hot == "" and not war:
+		hot = _ai_trade_build(n)
 	for _try in 8:
 		var p: Dictionary = own.pick_random()
 		var sid: int = p.subs.pick_random() if randf() < 0.5 else p.city
@@ -2703,6 +2712,33 @@ func _ai_build(id: int) -> void:
 		if can_build_b(id, sid, bid).ok and n.gold > build_cost_b(w["subs"][sid], bid) + 60:
 			start_build_b(id, sid, bid)
 			return
+
+
+## Доставка дорогая — ИИ ставит торговый порт, склад или караван-сарай
+func _ai_trade_build(n: Dictionary) -> String:
+	if randf() > 0.3:
+		return ""
+	var tm: Dictionary = n.get("trade_m", {})
+	var deliv := float(tm.get("delivery", 0.0))
+	if deliv < 3.0:
+		return ""
+	var bc := bld_count(n.id)
+	var sea := 0
+	var land := 0
+	for rk in routes:
+		var r: Dictionary = routes[rk]
+		if r.a == n.id or r.b == n.id:
+			if r.mode == "sea":
+				sea += 1
+			else:
+				land += 1
+	if not bc.has("warehouse"):
+		return "warehouse"
+	if sea >= land and not bc.has("trade_port"):
+		return "trade_port"
+	if land > sea and not bc.has("caravanserai"):
+		return "caravanserai"
+	return ""
 
 
 ## Самая выгодная по нынешним ценам мастерская, чей товар на рынке в нехватке (цена выше обычной)
@@ -2879,6 +2915,11 @@ func set_trade_rule(id: int, g: String, r: String) -> void:
 
 
 ## Сколько товара страна держит про запас и не продаёт
+## Сколько товара каждого вида может лежать в стране: со складом вдвое больше
+func _store_cap(n: Dictionary) -> float:
+	return 999.0 if _bld_any(n.id, "warehouse") else 500.0
+
+
 func keep_of(n: Dictionary, g: String) -> float:
 	var keep := 25.0
 	if g in ["clothes", "wine", "bread", "fish", "tools", "cloth", "leather", "flour"]:
@@ -2940,8 +2981,12 @@ func _market_month() -> void:
 		if not enemies_of(n.id).is_empty():
 			war_n += 1
 	var war_k := 1.0 + 0.05 * war_n
+	if routes.is_empty() or game.month == 0:
+		refresh_routes()
+	route_flow.clear()
 	for n in alive:
-		n.trade_m = {"export": 0.0, "import": 0.0, "duties": 0.0, "sold": {}, "bought": {}, "partners": {}}
+		n.trade_m = {"export": 0.0, "import": 0.0, "duties": 0.0, "sold": {}, "bought": {}, "partners": {},
+			"delivery": 0.0, "tolls": 0.0, "toll_paid": 0.0}
 	var mk: Dictionary = w["market"]
 	for g in Buildings.GOODS:
 		var p := price(g)
@@ -2958,9 +3003,10 @@ func _market_month() -> void:
 			var rule := trade_rule(n.id, g)
 			var extra := float(st.get(g, 0)) - keep_of(n, g)
 			if extra > 0.5 and rule != "no_export":
-				# дороже продают охотнее
-				var q := minf(extra * 0.5, 20.0) * clampf(p / base, 0.5, 1.5) * sm.y
-				sellers.append([n, q])
+				# дороже продают охотнее; со складом выставляют больше
+				var cap := 30.0 if _bld_any(n.id, "warehouse") else 20.0
+				var q := minf(extra * 0.5, cap) * clampf(p / base, 0.5, 1.5) * sm.y
+				sellers.append([n, q, q])
 				S += q
 			var want := float(n.get("eco_m", {}).get("short", {}).get(g, 0)) * wk * sm.x
 			if want > 0.2 and rule != "no_import":
@@ -2980,48 +3026,77 @@ func _market_month() -> void:
 		var traded := minf(S_all, D_all)
 		var fill_b := traded / D_all if D_all > 0 else 0.0
 		var fill_s := traded / S_all if S_all > 0 else 0.0
-		# сделки: каждый покупатель берёт у продавцов поровну по их доле, кроме закрытых пар
-		var ws := S_all
+		# сделки: покупатель берёт у продавцов по их доле, ближних (дешёвая доставка) охотнее;
+		# у заморских купцов доставка всегда около десятой части цены
 		for b in buyers:
 			var bn: Dictionary = b[0]
 			var got := float(b[1]) * fill_b
 			if got <= 0:
 				continue
+			var offer: Array = []
+			var wsum := ext_s / 1.21
+			for sl in sellers:
+				var sn: Dictionary = sl[0]
+				if sn.id == bn.id or not can_trade(sn.id, bn.id) or float(sl[2]) <= 0.001:
+					continue
+				var rc := route_cost(sn.id, bn.id)
+				if rc.is_empty():
+					continue
+				var wt := float(sl[1]) / pow(1.0 + float(rc[0]) + float(rc[1]), 2.0)
+				offer.append([sl, rc, wt])
+				wsum += wt
 			var paid := 0.0
 			var duty := 0.0
 			var taken := 0.0
-			for sl in sellers:
+			var deliv := 0.0
+			for of in offer:
+				var sl: Array = of[0]
 				var sn: Dictionary = sl[0]
-				if not can_trade(sn.id, bn.id):
-					continue
-				var q := got * float(sl[1]) / ws
+				var q := minf(got * float(of[2]) / wsum, float(sl[2]))
 				if q <= 0.001:
 					continue
+				sl[2] = float(sl[2]) - q
 				var v := q * p
 				var dr := duty_rate(sn.id, bn.id)
+				var rc: Array = of[1]
 				sn.stock[g] = maxf(0.0, float(sn.stock.get(g, 0)) - q)
 				sn.trade_m.export = float(sn.trade_m.export) + v * (1.0 - dr)
 				sn.trade_m.sold[g] = float(sn.trade_m.sold.get(g, 0)) + q
 				sn.trade_m.partners[bn.id] = float(sn.trade_m.partners.get(bn.id, 0)) + v
 				bn.trade_m.partners[sn.id] = float(bn.trade_m.partners.get(sn.id, 0)) + v
-				paid += v
+				var kk := key(sn.id, bn.id)
+				route_flow[kk] = float(route_flow.get(kk, 0.0)) + v
+				# доставку и проход проливами оплачивает покупатель
+				var dv := v * float(rc[0])
+				deliv += dv
+				if float(rc[1]) > 0:
+					var rt: Dictionary = routes.get(kk, {})
+					for tl in rt.get("tolls", []):
+						var ow: Dictionary = nation(int(tl[1]))
+						var tv := v * STRAIT_TOLL
+						ow.trade_m.tolls = float(ow.trade_m.get("tolls", 0.0)) + tv
+						bn.trade_m.toll_paid = float(bn.trade_m.get("toll_paid", 0.0)) + tv
+						paid += tv
+				paid += v + dv
 				duty += v * dr
 				taken += q
 				# пошлины злят продавца
 				if dr > 0.15 and randf() < 0.05:
 					add_rel(sn.id, bn.id, -1)
 			# доля заморских купцов
-			var qx := got * ext_s / ws
+			var qx := got * (ext_s / 1.21) / wsum
 			paid += qx * p * 1.1
+			deliv += qx * p * 0.1
 			taken += qx
-			bn.stock[g] = minf(999.0, float(bn.stock.get(g, 0)) + taken)
+			bn.stock[g] = minf(_store_cap(bn), float(bn.stock.get(g, 0)) + taken)
 			bn.trade_m.import = float(bn.trade_m.import) + paid
 			bn.trade_m.duties = float(bn.trade_m.duties) + duty
+			bn.trade_m.delivery = float(bn.trade_m.delivery) + deliv
 			bn.trade_m.bought[g] = float(bn.trade_m.bought.get(g, 0)) + taken
 		# заморские купцы скупают у продавцов свою долю
 		for sl in sellers:
 			var sn2: Dictionary = sl[0]
-			var qy := float(sl[1]) * fill_s * ext_d / D_all if D_all > 0 else 0.0
+			var qy := minf(float(sl[2]), float(sl[1]) * fill_s * ext_d / D_all) if D_all > 0 else 0.0
 			if qy <= 0.001:
 				continue
 			sn2.stock[g] = maxf(0.0, float(sn2.stock.get(g, 0)) - qy)
@@ -3234,3 +3309,419 @@ func apply_save(s: Dictionary) -> void:
 	else:
 		_migrate_buildings(false)
 	_bdirty = true
+
+
+# ---------- Торговые пути ----------
+## Товар едет от столицы продавца к столице покупателя самым дешёвым путём: караваном по суше,
+## баржами по рекам или кораблями по морю. Морской путь идёт от порта до порта; портом служит
+## поселение у моря с пристанью, верфью или торговым портом (у торгового порта дешевле), или
+## столица на берегу. Узкие проливы держит ближняя к ним страна: чужим она берёт за проход 5%,
+## а во время войны с ней пролив закрыт. Доставка дорожает с расстоянием, склады и караван-сараи
+## её удешевляют. Покупатель скорее берёт товар у ближнего продавца.
+
+const STRAIT_TOLL := 0.05
+const ROUTE_MAX := 0.75          # дороже этого везти невыгодно: торговли нет
+const HARBOR_BLD := ["trade_port", "shipyard", "war_port", "fishery"]
+
+var _rt_ready := false
+var _sea_R := 4
+var _sea_W := 0
+var _sea_H := 0
+var _sea := PackedByteArray()
+var _strait_of := PackedInt32Array()
+var straits: Array = []              # {id, name, x, y, region}
+var _sea_bfs := {}                   # клетка → [dist, prev]
+var _land_dij := {}                  # поселение → [dist, prev, river]
+var routes := {}                     # key(a, b) → путь
+var route_flow := {}                 # key(a, b) → сколько монет товара прошло за месяц
+var routes_ver := 0
+
+
+func _route_prep() -> void:
+	if _rt_ready or not w.has("prov_of"):
+		return
+	_rt_ready = true
+	var W: int = w["W"]
+	var H: int = w["H"]
+	var po: PackedInt32Array = w["prov_of"]
+	var lk: PackedInt32Array = w.get("lake_id", PackedInt32Array())
+	_sea_R = maxi(3, int(W / 220))
+	var R := _sea_R
+	_sea_W = int(ceil(W / float(R)))
+	_sea_H = int(ceil(H / float(R)))
+	_sea.resize(_sea_W * _sea_H)
+	for cy in _sea_H:
+		for cx in _sea_W:
+			var k := 0
+			for o in [Vector2i(R / 2, R / 2), Vector2i(0, 0), Vector2i(R - 1, 0), Vector2i(0, R - 1), Vector2i(R - 1, R - 1)]:
+				var x := mini(W - 1, cx * R + o.x)
+				var y := mini(H - 1, cy * R + o.y)
+				var i := y * W + x
+				if po[i] < 0 and (lk.is_empty() or lk[i] < 0):
+					k += 1
+			_sea[cy * _sea_W + cx] = 1 if k >= 2 else 0
+	# Узкие места: вода, где суша близко с двух сторон по одной линии
+	_strait_of.resize(_sea_W * _sea_H)
+	_strait_of.fill(-1)
+	var narrow := PackedByteArray()
+	narrow.resize(_sea_W * _sea_H)
+	var K := 3
+	for cy in _sea_H:
+		for cx in _sea_W:
+			if _sea[cy * _sea_W + cx] == 0:
+				continue
+			for d in [Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, -1)]:
+				if _land_within(cx, cy, d, K) and _land_within(cx, cy, -d, K):
+					narrow[cy * _sea_W + cx] = 1
+					break
+	# Проливы — связные кусочки узкой воды; у каждого есть хозяин — ближняя область
+	straits = []
+	for i in narrow.size():
+		if narrow[i] == 0 or _strait_of[i] >= 0:
+			continue
+		var sid := straits.size()
+		var stack: Array = [i]
+		_strait_of[i] = sid
+		var sx := 0.0
+		var sy := 0.0
+		var cnt := 0
+		while stack.size() > 0:
+			var c: int = stack.pop_back()
+			var cx := c % _sea_W
+			var cy := c / _sea_W
+			sx += cx
+			sy += cy
+			cnt += 1
+			for dy in [-1, 0, 1]:
+				for dx in [-1, 0, 1]:
+					var nx: int = cx + dx
+					var ny: int = cy + dy
+					if nx < 0 or ny < 0 or nx >= _sea_W or ny >= _sea_H:
+						continue
+					var j := ny * _sea_W + nx
+					if narrow[j] == 1 and _strait_of[j] < 0:
+						_strait_of[j] = sid
+						stack.append(j)
+		var px := (sx / cnt + 0.5) * R
+		var py := (sy / cnt + 0.5) * R
+		var reg := _nearest_land_region(px, py)
+		var nm := "Пролив" if reg < 0 else "Пролив у " + str(w["provinces"][reg].name)
+		straits.append({"id": sid, "name": nm, "x": px, "y": py, "region": reg, "size": cnt})
+	# Реки: поселения на реке возят товар баржами
+	var so: PackedInt32Array = w.get("sub_of", PackedInt32Array())
+	for sb in w["subs"]:
+		sb.river = false
+	if not so.is_empty():
+		for r in w.get("rivers", []):
+			var pts: PackedVector2Array = r.pts
+			for v in pts:
+				for o in [Vector2.ZERO, Vector2(2, 0), Vector2(-2, 0), Vector2(0, 2), Vector2(0, -2)]:
+					var x := int(v.x + o.x)
+					var y := int(v.y + o.y)
+					if x < 0 or y < 0 or x >= W or y >= H:
+						continue
+					var s2 := so[y * W + x]
+					if s2 >= 0:
+						w["subs"][s2].river = true
+
+
+func _land_within(cx: int, cy: int, d: Vector2i, K: int) -> bool:
+	for t in range(1, K + 1):
+		var x := cx + d.x * t
+		var y := cy + d.y * t
+		if x < 0 or y < 0 or x >= _sea_W or y >= _sea_H:
+			return false
+		if _sea[y * _sea_W + x] == 0:
+			return true
+	return false
+
+
+func _nearest_land_region(px: float, py: float) -> int:
+	var best := -1
+	var bd := INF
+	for p in w["provinces"]:
+		var d := Vector2(p.x - px, p.y - py).length_squared()
+		if d < bd:
+			bd = d
+			best = p.id
+	return best
+
+
+func strait_owner(st: Dictionary) -> int:
+	if int(st.region) < 0:
+		return -1
+	return int(w["provinces"][st.region].owner)
+
+
+## Ближняя к поселению клетка моря на крупной сетке
+func _sea_cell(sid: int) -> int:
+	var sb: Dictionary = w["subs"][sid]
+	var cx := int(sb.x / _sea_R)
+	var cy := int(sb.y / _sea_R)
+	var best := -1
+	var bd := 99
+	for dy in range(-3, 4):
+		for dx in range(-3, 4):
+			var x := cx + dx
+			var y := cy + dy
+			if x < 0 or y < 0 or x >= _sea_W or y >= _sea_H:
+				continue
+			if _sea[y * _sea_W + x] == 1 and absi(dx) + absi(dy) < bd:
+				bd = absi(dx) + absi(dy)
+				best = y * _sea_W + x
+	return best
+
+
+func _sea_from(cell: int) -> Array:
+	if _sea_bfs.has(cell):
+		return _sea_bfs[cell]
+	var n := _sea_W * _sea_H
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(-1)
+	var prev := PackedInt32Array()
+	prev.resize(n)
+	prev.fill(-1)
+	dist[cell] = 0
+	var q := PackedInt32Array([cell])
+	var qi := 0
+	while qi < q.size():
+		var c := q[qi]
+		qi += 1
+		var cx := c % _sea_W
+		var cy := c / _sea_W
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+			var x: int = cx + d.x
+			var y: int = cy + d.y
+			if x < 0 or y < 0 or x >= _sea_W or y >= _sea_H:
+				continue
+			var j := y * _sea_W + x
+			if _sea[j] == 1 and dist[j] < 0:
+				dist[j] = dist[c] + 1
+				prev[j] = c
+				q.append(j)
+	var res := [dist, prev]
+	_sea_bfs[cell] = res
+	return res
+
+
+## Дейкстра по поселениям от одного: часы пути и сколько из них по реке
+func _land_from(src: int) -> Array:
+	if _land_dij.has(src):
+		return _land_dij[src]
+	var S: Array = w["subs"]
+	var dist := {src: 0.0}
+	var riv := {src: 0.0}
+	var prev := {}
+	var done := {}
+	var hk: Array = [0.0]
+	var hv: Array = [src]
+	while hv.size() > 0:
+		var cur: int = hv[0]
+		_heap_pop(hk, hv)
+		if done.has(cur):
+			continue
+		done[cur] = true
+		for nb in S[cur].nb:
+			if done.has(nb):
+				continue
+			var e := edge_hours(cur, nb)
+			var on_r: bool = S[cur].get("river", false) and S[nb].get("river", false)
+			if on_r:
+				e *= 0.45
+			var nd: float = dist[cur] + e
+			if not dist.has(nb) or nd < dist[nb]:
+				dist[nb] = nd
+				riv[nb] = float(riv[cur]) + (e if on_r else 0.0)
+				prev[nb] = cur
+				_heap_push(hk, hv, nd, nb)
+	var res := [dist, prev, riv]
+	_land_dij[src] = res
+	return res
+
+
+func trade_hub(id: int) -> int:
+	var n := nation(id)
+	if n.capital < 0 or n.capital >= w["provinces"].size():
+		return -1
+	var p: Dictionary = w["provinces"][n.capital]
+	if p.owner != id:
+		var own := provinces_of(id)
+		if own.is_empty():
+			return -1
+		p = own[0]
+	return int(p.city)
+
+
+## Порт страны: торговый порт, иначе верфь, военный порт или пристань, иначе столица у моря
+func trade_port(id: int) -> int:
+	var best := -1
+	var best_v := -1.0
+	var hub := trade_hub(id)
+	for p in provinces_of(id):
+		for sid in p.subs:
+			var sb: Dictionary = w["subs"][sid]
+			if not sb.get("coast", false) or sb.occ >= 0:
+				continue
+			var b: Array = sb.get("bld", [])
+			var v := -1.0
+			if b.has("trade_port"):
+				v = 3.0
+			elif b.has("shipyard") or b.has("war_port"):
+				v = 2.0
+			elif b.has("fishery") or sid == hub:
+				v = 1.0
+			elif sb.kind == "city":
+				# без пристани: лодки грузят с берега, дороже
+				v = 0.3
+			if v < 0:
+				continue
+			if hub >= 0:
+				v -= _sub_dist(sid, hub) * 0.001
+			if v > best_v:
+				best_v = v
+				best = sid
+	return best
+
+
+func _bld_any(id: int, bid: String) -> bool:
+	return bld_count(id).get(bid, 0) > 0
+
+
+## Сколько стоит доставка от a к b, доля цены, и сам путь
+func _make_route(a: int, b: int) -> Dictionary:
+	var ha := trade_hub(a)
+	var hb := trade_hub(b)
+	if ha < 0 or hb < 0:
+		return {}
+	var land_k := 1.0
+	for x in [a, b]:
+		if _bld_any(x, "caravanserai"):
+			land_k -= 0.15
+		if _bld_any(x, "warehouse"):
+			land_k -= 0.1
+	var best := {}
+	# по суше и рекам
+	var L := _land_from(ha)
+	if L[0].has(hb):
+		var hrs: float = L[0][hb]
+		var rv: float = L[2][hb]
+		var pts := PackedVector2Array()
+		var c := hb
+		while c != ha and L[1].has(c):
+			pts.append(Vector2(w["subs"][c].x, w["subs"][c].y))
+			c = L[1][c]
+		pts.append(Vector2(w["subs"][ha].x, w["subs"][ha].y))
+		pts.reverse()
+		var mode := "river" if rv > hrs * 0.35 else "land"
+		best = {"a": a, "b": b, "mode": mode, "hours": hrs, "cost": hrs * 0.004 * land_k, "pts": pts, "straits": []}
+	# по морю
+	var pa := trade_port(a)
+	var pb := trade_port(b)
+	if pa >= 0 and pb >= 0:
+		var ca := _sea_cell(pa)
+		var cb := _sea_cell(pb)
+		if ca >= 0 and cb >= 0:
+			var B := _sea_from(ca)
+			var steps: int = B[0][cb]
+			if steps >= 0:
+				var sea_k := 1.0
+				for x in [[a, pa], [b, pb]]:
+					var pb2: Array = w["subs"][x[1]].get("bld", [])
+					if pb2.has("trade_port"):
+						sea_k -= 0.15
+					elif not (pb2.has("shipyard") or pb2.has("war_port") or pb2.has("fishery")) and x[1] != trade_hub(x[0]):
+						sea_k += 0.3
+					if _bld_any(x[0], "warehouse"):
+						sea_k -= 0.1
+				var hrs := steps * _sea_R * 0.22 * 0.3 + 8.0
+				# до порта своей страны и от порта — по суше
+				var la: Dictionary = _land_from(ha)[0]
+				var lb: Dictionary = _land_from(hb)[0]
+				var inland := float(la.get(pa, 30.0)) + float(lb.get(pb, 30.0))
+				if _sea_pirates():
+					sea_k *= 1.3
+				var cost := (hrs * 0.004 + 0.03) * sea_k + inland * 0.004 * land_k
+				var sts := {}
+				var pts2 := PackedVector2Array()
+				var c2 := cb
+				while c2 >= 0:
+					pts2.append(Vector2((c2 % _sea_W + 0.5) * _sea_R, (c2 / _sea_W + 0.5) * _sea_R))
+					if _strait_of[c2] >= 0:
+						sts[_strait_of[c2]] = true
+					if c2 == ca:
+						break
+					c2 = B[1][c2]
+				pts2.reverse()
+				var sp: Dictionary = w["subs"][pa]
+				var sq: Dictionary = w["subs"][pb]
+				pts2.insert(0, Vector2(sp.x, sp.y))
+				pts2.append(Vector2(sq.x, sq.y))
+				# пролив под врагом закрыт; чужой пролив берёт плату
+				var closed := false
+				var tolls: Array = []
+				for st_id in sts:
+					var ow := strait_owner(straits[st_id])
+					if ow < 0 or ow == a or ow == b:
+						continue
+					if at_war(ow, a) or at_war(ow, b) or embargoed(ow, a) or embargoed(ow, b):
+						closed = true
+					elif not (trading(ow, b) or same_union(ow, b) or allied(ow, b)):
+						tolls.append([st_id, ow])
+				if not closed:
+					var tc := cost + STRAIT_TOLL * tolls.size()
+					if best.is_empty() or tc < float(best.cost) + float(best.get("toll", 0.0)):
+						best = {"a": a, "b": b, "mode": "sea", "hours": hrs + inland, "cost": cost, "pts": _thin(pts2, 3),
+							"straits": sts.keys(), "tolls": tolls, "toll": STRAIT_TOLL * tolls.size(), "ports": [pa, pb]}
+	if best.is_empty():
+		return {}
+	best.cost = clampf(float(best.cost), 0.02, 1.5)
+	return best
+
+
+func _thin(pts: PackedVector2Array, k: int) -> PackedVector2Array:
+	if pts.size() <= 4:
+		return pts
+	var out := PackedVector2Array()
+	for i in pts.size():
+		if i % k == 0 or i == pts.size() - 1:
+			out.append(pts[i])
+	return out
+
+
+func _sea_pirates() -> bool:
+	for sh in w.get("shocks", []):
+		if sh.g == "ships":
+			return true
+	return false
+
+
+## Пути пересчитывают раз в год (и после загрузки): порты, склады и войны меняются
+func refresh_routes() -> void:
+	_route_prep()
+	_land_dij.clear()
+	routes.clear()
+	routes_ver += 1
+	var alive: Array = w["nations"].filter(func(x): return x.alive)
+	for i in alive.size():
+		for j in range(i + 1, alive.size()):
+			var a: int = alive[i].id
+			var b: int = alive[j].id
+			var r := _make_route(a, b)
+			if not r.is_empty():
+				routes[key(a, b)] = r
+
+
+## Доставка от продавца к покупателю: [доля цены, плата за проливы] или [] — не довезти
+func route_cost(seller: int, buyer: int) -> Array:
+	var r: Dictionary = routes.get(key(seller, buyer), {})
+	if r.is_empty() or float(r.cost) + float(r.get("toll", 0.0)) > ROUTE_MAX:
+		return []
+	return [float(r.cost), float(r.get("toll", 0.0))]
+
+
+func route_of(a: int, b: int) -> Dictionary:
+	return routes.get(key(a, b), {})
+
+
+const ROUTE_MODE := {"land": "караваном", "river": "по реке", "sea": "морем"}
