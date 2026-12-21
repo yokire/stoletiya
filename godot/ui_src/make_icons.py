@@ -706,7 +706,7 @@ def main():
     for tab, src in [("build", "build"), ("journal", "journal"), ("economy", "economy"), ("army", "army_tab"),
                      ("news", "news"), ("diplomacy", "diplomacy"), ("realm", "realm"), ("nation", "realm"),
                      ("province", "region"), ("history", "journal"), ("menu", "menu"), ("army_one", "army"),
-                     ("army_group", "army_tab")]:
+                     ("army_group", "army_tab"), ("market", "trade")]:
         medallion(made[src]).save(os.path.join(OUT, "emblem_%s.png" % tab))
     # лист для проверки глазами
     names = list(made)

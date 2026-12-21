@@ -130,7 +130,7 @@ func _self_test() -> void:
 			var em0: Dictionary = n.get("eco_m", {})
 			if not em0.is_empty():
 				var cv: Dictionary = em0.cover
-				print("   хозяйство: работников ", em0.workers, " продажи ", snappedf(em0.sales, 0.1), " вывоз ", snappedf(em0.export, 0.1), " зарплаты ", snappedf(em0.wages, 0.1), " еда ", snappedf(cv.food, 0.01), " одежда ", snappedf(cv.clothes, 0.01), " вино ", snappedf(cv.wine, 0.01), " стоят ", em0.idle, " казна ", int(n.gold), " настроение ", int(n.mood))
+				print("   хозяйство: работников ", em0.workers, " продажи ", snappedf(em0.sales, 0.1), " вывоз ", snappedf(float(n.get("trade_m", {}).get("export", 0)), 0.1), " ввоз ", snappedf(float(n.get("trade_m", {}).get("import", 0)), 0.1), " зарплаты ", snappedf(em0.wages, 0.1), " еда ", snappedf(cv.food, 0.01), " одежда ", snappedf(cv.clothes, 0.01), " вино ", snappedf(cv.wine, 0.01), " стоят ", em0.idle, " казна ", int(n.gold), " настроение ", int(n.mood))
 	var cap: int = world["nations"][game.player]["capital"]
 	var cs: Dictionary = world["subs"][world["provinces"][cap].city]
 	camera.position = Vector2(cs.x, cs.y) * WorldGen.CELL
@@ -456,17 +456,17 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.icon = PixelIcons.tex("army_tab" if it[0] == "army" else it[0])
+		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade"}.get(it[0], it[0]))
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 		b.add_theme_constant_override("icon_max_width", 24)
 		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		b.add_theme_font_size_override("font_size", UiTheme.fs(12))
-		b.custom_minimum_size = Vector2(80, 50)
+		b.custom_minimum_size = Vector2(74, 50)
 		_nav_style(b, false)
 		if it[0] == "menu":
 			b.pressed.connect(_show_game_menu)
@@ -951,6 +951,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_diplomacy()
 		"economy":
 			_panel_economy()
+		"market":
+			_panel_market()
 		"news":
 			_panel_news()
 		"build":
@@ -1900,7 +1902,9 @@ func _panel_economy() -> void:
 	var c := _card("Хозяйство")
 	c.add_child(UiTheme.row("Итого за год", ("+" if eco.net >= 0 else "") + _fmt(eco.net)))
 	c.add_child(UiTheme.row("Продажа товаров народу", "+" + _fmt(eco.get("sales", 0))))
-	c.add_child(UiTheme.row("Вывоз товаров за море", "+" + _fmt(eco.get("export", 0))))
+	c.add_child(UiTheme.row("Вывоз на мировой рынок", "+" + _fmt(eco.get("export", 0))))
+	c.add_child(UiTheme.row("Ввоз с рынка", "−" + _fmt(eco.get("import", 0))))
+	c.add_child(UiTheme.row("Пошлины в казну", "+" + _fmt(eco.get("duties", 0))))
 	c.add_child(UiTheme.row("Зарплаты мастеров", "−" + _fmt(eco.get("wages", 0))))
 	c.add_child(UiTheme.row("Торговля", "+" + _fmt(eco.trade)))
 	c.add_child(UiTheme.row("Размер городов", str(eco.dev)))
@@ -1931,6 +1935,167 @@ func _panel_economy() -> void:
 	_workshops_card(me)
 	_chains_card()
 	_mood_card(me)
+
+
+# ---------- Мировой рынок ----------
+
+func _panel_market() -> void:
+	var me := game.player
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	side_title.text = "Мировой рынок"
+	var tm: Dictionary = n.get("trade_m", {})
+	var exp_y := float(tm.get("export", 0)) * 12.0
+	var imp_y := float(tm.get("import", 0)) * 12.0
+	var dut_y := float(tm.get("duties", 0)) * 12.0
+	var bal := exp_y + dut_y - imp_y
+	side_body.add_child(UiTheme.tiles([["Вывоз", "+" + _fmt(exp_y), UiTheme.TEXT, "ships"], ["Ввоз", "−" + _fmt(imp_y), UiTheme.TEXT, "coins"],
+		["Пошлины", "+" + _fmt(dut_y), UiTheme.TEXT, "order"], ["Сальдо", ("+" if bal >= 0 else "") + _fmt(bal), Color("#7fd38a") if bal >= 0 else Color("#ff8a7a"), "income"]], 2))
+	side_body.add_child(_note("Суммы за год по прошлому месяцу. Излишки страна продаёт сама, а покупает то, чего не хватило народу и мастерским."))
+	# пошлина
+	var tc := _card("Пошлина на ввоз: %d%%" % int(round(sim.tariff_of(me) * 100)))
+	tc.add_child(_note("Её платят чужие купцы в вашу казну. Торговые партнёры и страны вашего торгового союза не платят. Высокая пошлина злит продавцов и меньше товаров везут к вам."))
+	var tg := _grid2()
+	tc.add_child(tg)
+	for d in [-0.05, 0.05]:
+		var dd: float = d
+		tg.add_child(_fit(_btn(("Снизить на 5%" if d < 0 else "Поднять на 5%"), func():
+			sim.set_tariff(me, sim.tariff_of(me) + dd)
+			_refresh_panel(), false, (d < 0 and sim.tariff_of(me) <= 0.0) or (d > 0 and sim.tariff_of(me) >= Sim.TARIFF_MAX - 0.001))))
+	# торговый союз
+	var uc := _card("Торговый союз")
+	var ui := sim.union_of(me)
+	if ui >= 0:
+		var un: Dictionary = world["unions"][ui]
+		var uh := HBoxContainer.new()
+		uh.add_theme_constant_override("separation", 4)
+		var ul := UiTheme.label("«%s»" % un.name, 15, Color("#ffd84a"))
+		ul.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		uh.add_child(ul)
+		for m in un.members:
+			var fr := FlagRect.new().setup(world, int(m), Vector2(27, 18))
+			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			fr.tooltip_text = world["nations"][int(m)]["name"]
+			uh.add_child(fr)
+		uc.add_child(uh)
+		uc.add_child(_note("Внутри союза пошлин нет, и союзники покупают друг у друга в первую очередь."))
+		uc.add_child(_danger(_btn("Выйти из союза", func():
+			sim.leave_union(me)
+			_refresh_panel())))
+	else:
+		uc.add_child(_note("Вы не в торговом союзе. Позвать страну можно в её окне, на вкладке «Торговля»."))
+	var others: Array = []
+	for i in world["unions"].size():
+		if i != ui:
+			var u2: Dictionary = world["unions"][i]
+			others.append("«%s» (%d стран)" % [u2.name, u2.members.size()])
+	if others.size() > 0:
+		uc.add_child(_note("В мире: " + ", ".join(others)))
+	# эмбарго
+	var ec := _card("Эмбарго")
+	var anyem := false
+	for m in world["nations"]:
+		if m.alive and m.id != me and sim.embargoed(me, m.id):
+			anyem = true
+			var mid: int = m.id
+			var eh := HBoxContainer.new()
+			eh.add_theme_constant_override("separation", 6)
+			eh.add_child(FlagRect.new().setup(world, mid, Vector2(27, 18)))
+			var el := UiTheme.label(m.base, 14)
+			el.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			eh.add_child(el)
+			var lb := _btn("Снять", func():
+				sim.set_embargo(me, mid, false)
+				_refresh_panel())
+			lb.autowrap_mode = TextServer.AUTOWRAP_OFF
+			eh.add_child(lb)
+			ec.add_child(eh)
+	if not anyem:
+		ec.add_child(_note("Эмбарго нет. Ввести его можно в окне страны, на вкладке «Торговля»: торговля с ней закроется, отношения упадут."))
+	# события рынка
+	var shocks: Array = world.get("shocks", [])
+	if shocks.size() > 0:
+		var sc := _card("События на рынке")
+		for sh in shocks:
+			var sh_h := HBoxContainer.new()
+			sh_h.add_theme_constant_override("separation", 6)
+			sh_h.add_child(PixelIcons.rect(sh.g, 24))
+			var sl := _note("%s Ещё %d мес." % [sh.text, int(sh.left)], UiTheme.TEXT)
+			sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			sh_h.add_child(sl)
+			sc.add_child(sh_h)
+	# цены
+	var pc := _card("Цены мирового рынка")
+	pc.add_child(_note("Линия — цена за 3 года, пунктир — обычная цена. Кнопки запрещают вывоз или ввоз товара."))
+	var sold: Dictionary = tm.get("sold", {})
+	var bought: Dictionary = tm.get("bought", {})
+	for g in Buildings.GOODS:
+		var m: Dictionary = world["market"].get(g, {})
+		var p := sim.price(g)
+		var base := float(Buildings.GOODS[g]["price"])
+		var h: Array = m.get("hist", [p])
+		var old := float(h[maxi(0, h.size() - 13)])
+		var ch := (p - old) / maxf(0.01, old) * 100.0
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		row.add_child(PixelIcons.rect(g, 24))
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 0)
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var top := HBoxContainer.new()
+		var nl := UiTheme.label(Buildings.GOODS[g]["name"], 14)
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(nl)
+		var arrow := "▲" if ch > 2 else ("▼" if ch < -2 else "•")
+		top.add_child(UiTheme.label("%s %s  %s%d%%" % [_price_txt(p), arrow, "+" if ch >= 0 else "", int(round(ch))], 14, Color("#ff9a7a") if p > base * 1.15 else (Color("#7fd38a") if p < base * 0.87 else UiTheme.TEXT)))
+		vb.add_child(top)
+		var info := "спрос %d · предложение %d" % [int(m.get("d", 0)), int(m.get("s", 0))]
+		if float(sold.get(g, 0)) > 0.1:
+			info += " · вы продали %d" % int(round(float(sold[g])))
+		if float(bought.get(g, 0)) > 0.1:
+			info += " · купили %d" % int(round(float(bought[g])))
+		vb.add_child(_note(info))
+		var rules := HBoxContainer.new()
+		rules.add_theme_constant_override("separation", 4)
+		var rule := sim.trade_rule(me, g)
+		for rr in [["no_export", "Не вывозить"], ["no_import", "Не ввозить"]]:
+			var key: String = rr[0]
+			var gg: String = g
+			var on := rule == key
+			var b := Button.new()
+			b.text = rr[1]
+			b.add_theme_font_size_override("font_size", UiTheme.fs(11))
+			b.custom_minimum_size = Vector2(0, 26)
+			if on:
+				UiTheme.primary(b)
+			b.pressed.connect(func():
+				sim.set_trade_rule(me, gg, "" if on else key)
+				_refresh_panel())
+			rules.add_child(b)
+		vb.add_child(rules)
+		row.add_child(vb)
+		row.add_child(Spark.new().setup(h, base))
+		pc.add_child(row)
+	# с кем торгуем
+	var parts: Dictionary = tm.get("partners", {})
+	if not parts.is_empty():
+		var tc2 := _card("Главные торговые партнёры за месяц")
+		var ids: Array = parts.keys()
+		ids.sort_custom(func(a, b): return float(parts[a]) > float(parts[b]))
+		for id in ids.slice(0, 6):
+			var nn: Dictionary = world["nations"][int(id)]
+			var ph := HBoxContainer.new()
+			ph.add_theme_constant_override("separation", 6)
+			ph.add_child(FlagRect.new().setup(world, int(id), Vector2(27, 18)))
+			var pl := UiTheme.label(nn.base, 14)
+			pl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ph.add_child(pl)
+			ph.add_child(UiTheme.label(_fmt(float(parts[id])) + " мон.", 14, UiTheme.MUTED))
+			tc2.add_child(ph)
+
+
+func _price_txt(p: float) -> String:
+	return ("%.1f" % p) if p < 10 else str(int(round(p)))
 
 
 func _panel_build() -> void:
@@ -2197,7 +2362,27 @@ func _panel_nation(id: int) -> void:
 					_after_action())))
 			else:
 				box.add_child(_note("Купцы ходят между странами, обе получают монеты каждый год. Без договоров доход ниже."))
-				box.add_child(PixelIcons.on(_btn("Предложить торговый договор", func(): _propose("trade", id), true), "trade"))
+				if not sim.embargoed(me, id):
+					box.add_child(PixelIcons.on(_btn("Предложить торговый договор", func(): _propose("trade", id), true), "trade"))
+			box.add_child(UiTheme.row("Их пошлина на ввоз", "%d%%" % int(round(sim.tariff_of(id) * 100))))
+			var ui2 := sim.union_of(id)
+			box.add_child(UiTheme.row("Торговый союз", ("«%s»" % world["unions"][ui2].name) if ui2 >= 0 else "нет"))
+			if sim.same_union(me, id):
+				box.add_child(_note("Вы в одном торговом союзе: пошлин между вами нет.", Color("#7fd38a")))
+			elif not sim.embargoed(me, id):
+				box.add_child(PixelIcons.on(_btn("Позвать в торговый союз", func():
+					var ru := sim.invite_union(me, id)
+					toast("Торговый союз заключён." if ru.ok else ru.why)
+					_after_action()), "alliance"))
+			if sim.embargoed(me, id):
+				box.add_child(_note("Эмбарго: торговли между вами нет.", Color("#ff8a7a")))
+				box.add_child(PixelIcons.on(_btn("Снять эмбарго", func():
+					sim.set_embargo(me, id, false)
+					_after_action()), "peace"))
+			else:
+				box.add_child(_danger(PixelIcons.on(_btn("Ввести эмбарго", func():
+					sim.set_embargo(me, id, true)
+					_after_action()), "war")))
 		"union":
 			if sim.allied(me, id):
 				box.add_child(_note("Вы союзники: защищаете друг друга."))

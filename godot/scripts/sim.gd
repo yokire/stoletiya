@@ -222,6 +222,7 @@ func init_state() -> void:
 	w["log_total"] = 0
 	w["turn"] = 0
 	w["spy_ops"] = []
+	_init_market()
 	_init_fog()
 	for n in w["nations"]:
 		n.manpower = 20.0
@@ -748,7 +749,8 @@ func economy(id: int) -> Dictionary:
 		tax += float(D.get("tax", 0.0)) * bc[b]
 	mult *= 1.0 + minf(0.3, tax)
 	var em: Dictionary = n.get("eco_m", {})
-	var goods_inc := (float(em.get("sales", 0)) + float(em.get("export", 0))) * 12.0
+	var tm: Dictionary = n.get("trade_m", {})
+	var goods_inc := (float(em.get("sales", 0)) + float(tm.get("export", 0)) + float(tm.get("duties", 0)) - float(tm.get("import", 0))) * 12.0
 	var wages := float(em.get("wages", 0)) * 12.0
 	var income := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult + goods_inc
 	var at_war_now := enemies_of(id).size() > 0
@@ -757,7 +759,8 @@ func economy(id: int) -> Dictionary:
 	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
 		"buildings": b_inc * mult, "b_upkeep": b_upk, "goods": goods_inc, "wages": wages,
-		"sales": float(em.get("sales", 0)) * 12.0, "export": float(em.get("export", 0)) * 12.0,
+		"sales": float(em.get("sales", 0)) * 12.0, "export": float(tm.get("export", 0)) * 12.0,
+		"import": float(tm.get("import", 0)) * 12.0, "duties": float(tm.get("duties", 0)) * 12.0,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -1697,6 +1700,7 @@ func month() -> void:
 	_repair_month()
 	_build_month()
 	_produce_month()
+	_market_month()
 	_world_news()
 	_ai_chatter()
 	var ids: Array = []
@@ -2633,24 +2637,33 @@ func _produce_month() -> void:
 			used[g] = float(used.get(g, 0)) + q
 			sales += q * price(g)
 			cover[g] = q / float(need[1]) if float(need[1]) > 0 else 1.0
-		# Лишнее купцы увозят за море по сниженной цене (до мирового рынка)
+		# Чего не хватило: народу (по нуждам) и мастерским (по сырью) — это купят на мировом рынке
+		var short := {}
+		var fneed := food_need - food
+		if fneed > 0.05:
+			short["bread"] = fneed / 2.0 * 0.5
+			short["grain"] = fneed * 0.5
+		for need in [["clothes", pop / 25000.0], ["wine", pop / 30000.0], ["tools", pop / 60000.0 + t_need]]:
+			var miss: float = float(need[1]) * (1.0 - float(cover.get(need[0], 1.0)))
+			if need[0] == "tools":
+				miss = maxf(0.0, float(need[1]) - float(used.get("tools", 0)))
+			if miss > 0.05:
+				short[need[0]] = float(short.get(need[0], 0)) + miss
+		for wk in list:
+			var use2: Dictionary = Buildings.DEFS[wk[0]].get("use", {})
+			for u in use2:
+				var lack := float(use2[u]) - float(st.get(u, 0))
+				if lack > 0:
+					short[u] = float(short.get(u, 0)) + lack
+		if float(st.grain) < army_eat * 3.0:
+			short["grain"] = float(short.get("grain", 0)) + army_eat * 3.0 - float(st.grain)
 		var exp_v := 0.0
 		var exported := {}
-		for g in Buildings.GOODS:
-			var keep := 60.0 if g in ["grain", "wood", "stone", "iron", "planks"] else (40.0 if g in ["swords", "weapons", "horses"] else 25.0)
-			if g == "ships":
-				keep = 5.0
-			var extra := float(st.get(g, 0)) - keep
-			if extra > 0:
-				var q := minf(extra, 8.0)
-				st[g] = float(st[g]) - q
-				exp_v += q * price(g) * 0.5
-				exported[g] = q
 		for g in st:
 			st[g] = clampf(float(st[g]), 0.0, 999.0)
 		n.last_gain = made
 		n.eco_m = {"sales": sales, "export": exp_v, "wages": wages, "made": made, "used": used, "exported": exported,
-			"cover": cover, "workers": _workers_of(list), "idle": idle, "pop": pop, "tools": t_cov}
+			"cover": cover, "workers": _workers_of(list), "idle": idle, "pop": pop, "tools": t_cov, "short": short}
 		var order: int = bld_count(n.id).get("townhall", 0)
 		if order > 0:
 			n.stability = minf(100, float(n.stability) + order * 0.1)
@@ -2677,15 +2690,382 @@ func _ai_build(id: int) -> void:
 			return
 	var prefs: Array = ["wall_wood", "barracks", "wall_stone", "smithy", "castle", "stud", "farm"] if war else \
 		["market", "farm", "extract", "mill", "bakery", "pasture", "weaver", "tavern", "sawmill", "carpenter", "mine", "smelter", "toolsmith", "quarry", "fishery", "tailor", "tannery", "hunt", "vineyard", "winery", "smithy", "treasury", "townhall", "trade_port", "stud", "guild", "bank", "wall_wood", "armory", "shipyard", "lighthouse", "barracks"]
+	# в мир купцы смотрят на рынок: ставят мастерскую, чей товар сейчас дороже всего окупается
+	var hot := "" if war else _ai_hot_workshop(n)
 	for _try in 8:
 		var p: Dictionary = own.pick_random()
 		var sid: int = p.subs.pick_random() if randf() < 0.5 else p.city
 		var bid: String = prefs[mini(prefs.size() - 1, int(pow(randf(), 1.6) * prefs.size()))]
+		if hot != "" and _try < 4:
+			bid = hot
 		if not _ai_inputs_ok(n, bid):
 			continue
 		if can_build_b(id, sid, bid).ok and n.gold > build_cost_b(w["subs"][sid], bid) + 60:
 			start_build_b(id, sid, bid)
 			return
+
+
+## Самая выгодная по нынешним ценам мастерская, чей товар на рынке в нехватке (цена выше обычной)
+func _ai_hot_workshop(n: Dictionary) -> String:
+	if randf() > 0.45:
+		return ""
+	var best := ""
+	var best_v := 0.0
+	var pr: Dictionary = w.get("prices", {})
+	for bid in Buildings.DEFS:
+		var D: Dictionary = Buildings.DEFS[bid]
+		var make: Dictionary = D.get("make", {})
+		if make.is_empty():
+			continue
+		var hot := false
+		for g in make:
+			if float(pr.get(g, Buildings.GOODS[g]["price"])) > float(Buildings.GOODS[g]["price"]) * 1.15:
+				hot = true
+		if not hot or not _ai_inputs_ok(n, bid):
+			continue
+		var e := Buildings.econ(bid, pr)
+		var v := float(e.profit) / maxf(1.0, float(D.get("cost", 100)) / 100.0)
+		if v > best_v:
+			best_v = v
+			best = bid
+	return best
+
+
+# ---------- Мировой рынок ----------
+## Один рынок на весь мир. Страны выставляют излишки и покупают то, чего не хватило народу
+## и мастерским. Цена каждого товара идёт вверх, когда спрос больше предложения, и вниз, когда
+## товара много; понемногу тянется к обычной цене. Заморские купцы немного продают и покупают
+## всегда, поэтому рынок не пустеет. Войны, неурожаи и другие события сдвигают спрос и предложение.
+## Пошлину платит продавец в казну страны-покупателя. Между торговыми партнёрами и в торговом
+## союзе пошлин нет. Эмбарго и война закрывают торговлю между странами.
+
+const TARIFF_MAX := 0.4
+const HIST := 36
+
+
+func _init_market() -> void:
+	if not w.has("prices") or w["prices"].is_empty():
+		w["prices"] = {}
+	if not w.has("market"):
+		w["market"] = {}
+	for g in Buildings.GOODS:
+		if not w["prices"].has(g):
+			w["prices"][g] = float(Buildings.GOODS[g]["price"])
+		if not w["market"].has(g):
+			w["market"][g] = {"s": 0.0, "d": 0.0, "traded": 0.0, "hist": [float(Buildings.GOODS[g]["price"])]}
+	if not w.has("embargo"):
+		w["embargo"] = {}
+	if not w.has("unions"):
+		w["unions"] = []
+	if not w.has("shocks"):
+		w["shocks"] = []
+
+
+func tariff_of(id: int) -> float:
+	return float(nation(id).get("tariff", 0.1))
+
+
+func set_tariff(id: int, t: float) -> void:
+	nation(id).tariff = clampf(t, 0.0, TARIFF_MAX)
+
+
+func embargoed(a: int, b: int) -> bool:
+	return w.get("embargo", {}).has(key(a, b))
+
+
+func set_embargo(a: int, b: int, on: bool) -> void:
+	if on:
+		w["embargo"][key(a, b)] = true
+		end_trade(a, b)
+		add_rel(a, b, -25)
+		add_log("%s объявила эмбарго стране %s: торговля между ними закрыта." % [nation(a).name, nation(b).name], "dip", [a, b])
+	else:
+		w["embargo"].erase(key(a, b))
+		add_log("%s сняла эмбарго со страны %s." % [nation(a).name, nation(b).name], "dip", [a, b])
+
+
+func union_of(id: int) -> int:
+	var un: Array = w.get("unions", [])
+	for i in un.size():
+		if un[i].members.has(id):
+			return i
+	return -1
+
+
+func same_union(a: int, b: int) -> bool:
+	var u := union_of(a)
+	return u >= 0 and u == union_of(b)
+
+
+const UNION_NAMES := ["Ганза Срединного моря", "Союз караванных путей", "Лига вольных гаваней", "Северная торговая лига",
+	"Союз Шёлка и Соли", "Купеческий союз Запада", "Союз Янтарного берега", "Лига Пряностей"]
+
+
+## Торговый союз: без пошлин внутри, свои товары союзникам в первую очередь
+func join_union(a: int, b: int) -> void:
+	var ua := union_of(a)
+	var ub := union_of(b)
+	if ua >= 0 and ua == ub:
+		return
+	if ua < 0 and ub < 0:
+		var used: Array = w["unions"].map(func(u): return u.name)
+		var nm := "Торговый союз %d" % (w["unions"].size() + 1)
+		for c in UNION_NAMES:
+			if not used.has(c):
+				nm = c
+				break
+		w["unions"].append({"name": nm, "members": [a, b], "since": game.year})
+		add_log("%s и %s основали торговый союз «%s»." % [nation(a).name, nation(b).name, nm], "dip", [a, b])
+	elif ua >= 0 and ub < 0:
+		w["unions"][ua].members.append(b)
+		add_log("%s вступила в торговый союз «%s»." % [nation(b).name, w["unions"][ua].name], "dip", [a, b])
+	elif ub >= 0 and ua < 0:
+		w["unions"][ub].members.append(a)
+		add_log("%s вступила в торговый союз «%s»." % [nation(a).name, w["unions"][ub].name], "dip", [a, b])
+	add_rel(a, b, 10)
+
+
+## Позвать страну в свой торговый союз (или создать союз вдвоём)
+func invite_union(a: int, b: int) -> Dictionary:
+	if same_union(a, b):
+		return {"ok": false, "why": "Вы уже в одном торговом союзе."}
+	if not can_trade(a, b):
+		return {"ok": false, "why": "С ними нельзя торговать: война или эмбарго."}
+	if union_of(b) >= 0 and union_of(a) >= 0:
+		return {"ok": false, "why": "Они уже в другом торговом союзе."}
+	var need := 25 if trading(a, b) else 45
+	if rel(a, b) < need:
+		return {"ok": false, "why": "Они отказались: нужны отношения от %+d (сейчас %+d)." % [need, rel(a, b)]}
+	join_union(a, b)
+	return {"ok": true}
+
+
+func leave_union(id: int) -> void:
+	var u := union_of(id)
+	if u < 0:
+		return
+	var un: Dictionary = w["unions"][u]
+	un.members.erase(id)
+	add_log("%s вышла из торгового союза «%s»." % [nation(id).name, un.name], "dip", [id])
+	if un.members.size() < 2:
+		w["unions"].remove_at(u)
+
+
+## Можно ли торговать напрямую: не война и не эмбарго
+func can_trade(a: int, b: int) -> bool:
+	return a != b and not at_war(a, b) and not embargoed(a, b)
+
+
+## Пошлина, которую платит продавец seller, продавая в страну buyer
+func duty_rate(seller: int, buyer: int) -> float:
+	if seller < 0 or buyer < 0 or trading(seller, buyer) or same_union(seller, buyer):
+		return 0.0
+	return tariff_of(buyer)
+
+
+## Запрет игрока (или ИИ) на ввоз или вывоз товара: "" — можно, "no_export", "no_import"
+func trade_rule(id: int, g: String) -> String:
+	return str(nation(id).get("trade_rules", {}).get(g, ""))
+
+
+func set_trade_rule(id: int, g: String, r: String) -> void:
+	var n := nation(id)
+	if not n.has("trade_rules"):
+		n.trade_rules = {}
+	if r == "":
+		n.trade_rules.erase(g)
+	else:
+		n.trade_rules[g] = r
+
+
+## Сколько товара страна держит про запас и не продаёт
+func keep_of(n: Dictionary, g: String) -> float:
+	var keep := 25.0
+	if g in ["clothes", "wine", "bread", "fish", "tools", "cloth", "leather", "flour"]:
+		keep = 10.0
+	elif g in ["grain", "wood", "stone", "iron", "planks"]:
+		keep = 60.0
+	elif g in ["swords", "weapons", "horses"]:
+		keep = 40.0
+	elif g == "ships":
+		keep = 5.0
+	var short: Dictionary = n.get("eco_m", {}).get("short", {})
+	return keep + float(short.get(g, 0)) * 3.0
+
+
+## Сдвиги спроса и предложения от событий: [товар, множитель спроса, множитель предложения, месяцев, текст]
+func _shock_mult(g: String) -> Vector2:
+	var v := Vector2.ONE
+	for sh in w.get("shocks", []):
+		if sh.g == g:
+			v.x *= float(sh.d)
+			v.y *= float(sh.s)
+	return v
+
+
+const SHOCKS := [
+	["grain", 1.5, 0.6, "Неурожай: зерна мало, цены на хлеб растут."],
+	["grain", 0.8, 1.5, "Обильный урожай: зерно дешевеет."],
+	["wool", 1.3, 0.6, "Мор овец: шерсть и сукно дорожают."],
+	["horses", 1.4, 0.6, "Конский падёж: кони в цене."],
+	["ore", 0.8, 1.6, "Найдена богатая жила: руда дешевеет."],
+	["wine", 1.5, 0.7, "Виноградники побил град: вино дорожает."],
+	["fish", 1.3, 0.6, "Шторма: рыбаки сидят на берегу."],
+	["cloth", 1.6, 1.0, "Мода на сукно: купцы скупают ткани."],
+	["ships", 1.6, 1.0, "Пираты топят корабли: корабли в цене."],
+	["tools", 1.4, 1.0, "Большая стройка храмов: инструменты в цене."],
+]
+
+
+func _market_shocks() -> void:
+	var keep: Array = []
+	for sh in w["shocks"]:
+		sh.left = int(sh.left) - 1
+		if int(sh.left) > 0:
+			keep.append(sh)
+	w["shocks"] = keep
+	if randf() < 0.08 and keep.size() < 3:
+		var e: Array = SHOCKS.pick_random()
+		w["shocks"].append({"g": e[0], "d": e[1], "s": e[2], "left": randi_range(6, 14), "text": e[3]})
+		add_log("Рынок: " + str(e[3]), "economy", [])
+
+
+func _market_month() -> void:
+	_init_market()
+	_market_shocks()
+	var alive: Array = w["nations"].filter(func(x): return x.alive)
+	# войны: армии скупают оружие, коней и зерно
+	var war_n := 0
+	for n in alive:
+		if not enemies_of(n.id).is_empty():
+			war_n += 1
+	var war_k := 1.0 + 0.05 * war_n
+	for n in alive:
+		n.trade_m = {"export": 0.0, "import": 0.0, "duties": 0.0, "sold": {}, "bought": {}, "partners": {}}
+	var mk: Dictionary = w["market"]
+	for g in Buildings.GOODS:
+		var p := price(g)
+		var base := float(Buildings.GOODS[g]["price"])
+		var sm := _shock_mult(g)
+		var wk := war_k if g in ["swords", "weapons", "horses", "grain"] else 1.0
+		# продавцы и покупатели
+		var sellers: Array = []
+		var buyers: Array = []
+		var S := 0.0
+		var D := 0.0
+		for n in alive:
+			var st: Dictionary = n.get("stock", {})
+			var rule := trade_rule(n.id, g)
+			var extra := float(st.get(g, 0)) - keep_of(n, g)
+			if extra > 0.5 and rule != "no_export":
+				# дороже продают охотнее
+				var q := minf(extra * 0.5, 20.0) * clampf(p / base, 0.5, 1.5) * sm.y
+				sellers.append([n, q])
+				S += q
+			var want := float(n.get("eco_m", {}).get("short", {}).get(g, 0)) * wk * sm.x
+			if want > 0.2 and rule != "no_import":
+				# казна тратит на ввоз не больше пятой части денег в месяц
+				var afford := maxf(0.0, float(n.gold) * 0.2) / maxf(0.1, p)
+				var q2 := minf(minf(want, afford), 30.0) * clampf(base / p, 0.5, 1.5)
+				if q2 > 0.2:
+					buyers.append([n, q2])
+					D += q2
+		# заморские купцы: продают дорого, покупают дёшево
+		# заморских купцов больше, когда в мире больше стран
+		var ext_k := 3.0 + alive.size() * 0.5
+		var ext_s := ext_k * clampf(p / base, 0.3, 2.5) * sm.y
+		var ext_d := ext_k * 0.8 * clampf(base / p, 0.3, 2.5) * sm.x * wk
+		var S_all := S + ext_s
+		var D_all := D + ext_d
+		var traded := minf(S_all, D_all)
+		var fill_b := traded / D_all if D_all > 0 else 0.0
+		var fill_s := traded / S_all if S_all > 0 else 0.0
+		# сделки: каждый покупатель берёт у продавцов поровну по их доле, кроме закрытых пар
+		var ws := S_all
+		for b in buyers:
+			var bn: Dictionary = b[0]
+			var got := float(b[1]) * fill_b
+			if got <= 0:
+				continue
+			var paid := 0.0
+			var duty := 0.0
+			var taken := 0.0
+			for sl in sellers:
+				var sn: Dictionary = sl[0]
+				if not can_trade(sn.id, bn.id):
+					continue
+				var q := got * float(sl[1]) / ws
+				if q <= 0.001:
+					continue
+				var v := q * p
+				var dr := duty_rate(sn.id, bn.id)
+				sn.stock[g] = maxf(0.0, float(sn.stock.get(g, 0)) - q)
+				sn.trade_m.export = float(sn.trade_m.export) + v * (1.0 - dr)
+				sn.trade_m.sold[g] = float(sn.trade_m.sold.get(g, 0)) + q
+				sn.trade_m.partners[bn.id] = float(sn.trade_m.partners.get(bn.id, 0)) + v
+				bn.trade_m.partners[sn.id] = float(bn.trade_m.partners.get(sn.id, 0)) + v
+				paid += v
+				duty += v * dr
+				taken += q
+				# пошлины злят продавца
+				if dr > 0.15 and randf() < 0.05:
+					add_rel(sn.id, bn.id, -1)
+			# доля заморских купцов
+			var qx := got * ext_s / ws
+			paid += qx * p * 1.1
+			taken += qx
+			bn.stock[g] = minf(999.0, float(bn.stock.get(g, 0)) + taken)
+			bn.trade_m.import = float(bn.trade_m.import) + paid
+			bn.trade_m.duties = float(bn.trade_m.duties) + duty
+			bn.trade_m.bought[g] = float(bn.trade_m.bought.get(g, 0)) + taken
+		# заморские купцы скупают у продавцов свою долю
+		for sl in sellers:
+			var sn2: Dictionary = sl[0]
+			var qy := float(sl[1]) * fill_s * ext_d / D_all if D_all > 0 else 0.0
+			if qy <= 0.001:
+				continue
+			sn2.stock[g] = maxf(0.0, float(sn2.stock.get(g, 0)) - qy)
+			sn2.trade_m.export = float(sn2.trade_m.export) + qy * p * 0.9
+			sn2.trade_m.sold[g] = float(sn2.trade_m.sold.get(g, 0)) + qy
+		# новая цена
+		var ex := (D_all - S_all) / (D_all + S_all + 1.0)
+		var np := p * (1.0 + 0.12 * ex)
+		np += (base - np) * 0.03
+		np = clampf(np, base * 0.35, base * 3.5)
+		w["prices"][g] = snappedf(np, 0.01)
+		var m: Dictionary = mk[g]
+		m.s = S_all
+		m.d = D_all
+		m.traded = traded
+		var h: Array = m.get("hist", [])
+		h.append(snappedf(np, 0.01))
+		while h.size() > HIST:
+			h.pop_front()
+		m.hist = h
+	_ai_market()
+
+
+## ИИ: пошлины по нраву, торговые союзы с друзьями, эмбарго врагам
+func _ai_market() -> void:
+	if int(w["turn"]) % 6 != 0:
+		return
+	for n in w["nations"]:
+		if not n.alive or n.id == game.player:
+			continue
+		if not n.has("tariff"):
+			n.tariff = clampf(0.05 + float(n.get("caution", 0.5)) * 0.2, 0.0, TARIFF_MAX)
+		# торговый союз с близким торговым партнёром
+		if union_of(n.id) < 0 or randf() < 0.3:
+			for m in partners_of(n.id):
+				if m.id != game.player and rel(n.id, m.id) >= 40 and not same_union(n.id, m.id) and randf() < 0.25:
+					if union_of(n.id) < 0 or union_of(m.id) < 0:
+						join_union(n.id, m.id)
+						break
+		# эмбарго давнему врагу
+		for m in w["nations"]:
+			if m.alive and m.id != n.id and rel(n.id, m.id) <= -70 and not embargoed(n.id, m.id) and randf() < 0.1:
+				set_embargo(n.id, m.id, true)
+				break
 
 
 ## ИИ ставит мастерскую, только если ей есть из чего работать: сырьё приходит или лежит в запасе
@@ -2739,6 +3119,8 @@ func to_save() -> Dictionary:
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
 		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
 		"blocs": w.get("blocs", []), "ruins": ruins, "bld": _save_bld(),
+		"market": w.get("market", {}), "prices": w.get("prices", {}), "embargo": w.get("embargo", {}),
+		"unions": w.get("unions", []), "shocks": w.get("shocks", []),
 	}
 
 
@@ -2804,6 +3186,23 @@ func apply_save(s: Dictionary) -> void:
 			w["explored"] = exp
 			w["known"] = known
 	w["spy_ops"] = s.get("spy_ops", [])
+	_init_market()
+	if s.has("prices"):
+		for g in s.prices:
+			if Buildings.GOODS.has(g):
+				w["prices"][g] = float(s.prices[g])
+		for g in s.get("market", {}):
+			if Buildings.GOODS.has(g):
+				w["market"][g] = s.market[g]
+		w["embargo"] = s.get("embargo", {})
+		var un: Array = []
+		for u in s.get("unions", []):
+			var mem: Array = []
+			for m in u.members:
+				mem.append(int(m))
+			un.append({"name": u.name, "members": mem, "since": int(u.get("since", 0))})
+		w["unions"] = un
+		w["shocks"] = s.get("shocks", [])
 	var blocs: Array = []
 	for b in s.get("blocs", []):
 		var mem: Array = []
