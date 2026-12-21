@@ -915,6 +915,41 @@ def _(c):
     c.rect((10, 4, 13, 7), "gold")
 
 
+# ---------- Гильдии, компании, вложения ----------
+
+@icon("guild")
+def _(c):
+    # цеховой щит с молотом и ключом над ним
+    c.poly([(3, 3), (20, 3), (20, 12), (11, 21), (3, 12)], "blue")
+    c.line([(7, 7), (15, 15)], R["wood"][2], 2)
+    c.rect((5, 5, 9, 8), "steel")
+    c.line([(15, 7), (8, 14)], R["gold"][2], 1)
+    c.ell((14, 5, 18, 9), "gold")
+
+
+@icon("company")
+def _(c):
+    # знамя компании на мачте и тюк с печатью
+    c.line([(5, 2), (5, 22)], R["wood"][1], 1)
+    c.poly([(6, 2), (19, 4), (15, 7), (19, 10), (6, 10)], "red")
+    c.ell((9, 4, 13, 8), "gold")
+    c.rect((9, 13, 21, 21), "cloth")
+    c.line([(9, 17), (21, 17)], R["wood"][1])
+    c.line([(15, 13), (15, 21)], R["wood"][1])
+    c.ell((13, 15, 17, 19), "red")
+
+
+@icon("invest")
+def _(c):
+    # мешок монет переходит в мастерскую: стрелка между ними
+    c.rect((12, 10, 22, 21), "wood")
+    c.poly([(11, 10), (17, 5), (23, 10)], "red")
+    c.rect((15, 14, 18, 21), "bark")
+    c.ell((1, 11, 10, 21), "gold")
+    c.rect((4, 9, 7, 11), "gold")
+    c.poly([(4, 3), (10, 3), (10, 1), (13, 4), (10, 7), (10, 5), (4, 5)], "green")
+
+
 # ---------- Медальон для заголовка окна ----------
 
 def medallion(inner):
@@ -944,7 +979,7 @@ def main():
     for tab, src in [("build", "build"), ("journal", "journal"), ("economy", "economy"), ("army", "army_tab"),
                      ("news", "news"), ("diplomacy", "diplomacy"), ("realm", "realm"), ("nation", "realm"),
                      ("province", "region"), ("history", "journal"), ("menu", "menu"), ("army_one", "army"),
-                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance"), ("estates", "est_nobles")]:
+                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance"), ("estates", "est_nobles"), ("guilds", "guild")]:
         medallion(made[src]).save(os.path.join(OUT, "emblem_%s.png" % tab))
     # лист для проверки глазами
     names = list(made)

@@ -136,6 +136,7 @@ func _self_test() -> void:
 					for ek in Sim.EST_ORDER:
 						el.append("%s %d/%d%%" % [ek.substr(0, 4), int(n.estates[ek].loy), int(round(float(n.estates[ek].share) * 100))])
 					print("   сословия: ", " ".join(el), " мятежей ", game.sim.provinces_of(n.id).filter(func(q): return q.get("revolt")).size(), " привилегий ", n.get("privileges", {}).size())
+				print("   гильдии: ", Sim.GUILDS.keys().filter(func(gk): return game.sim.guild_status(n, gk) != "").map(func(gk): return gk + ":" + game.sim.guild_status(n, gk)), " компаний ", n.get("companies", []).size(), " вложений наших ", game.sim.investments_of(n.id, false).size(), " чужих ", game.sim.investments_of(n.id, true).size())
 				print("   казна: цены ", snappedf(float(n.get("price_lvl", 1.0)), 0.01), " монета ", n.get("coin", 1.0), " займов ", n.get("loans", []).size(), " долг ", int(game.sim.debt_of(n.id)), " доверие ", game.sim.credit_grade(n.id), " банкротств ", n.get("defaults", 0), " налоги ", n.get("tax_k", 1.0), " за год ", int(game.economy(n.id).net))
 	if years > 0 or OS.has_environment("STOLETIYA_ROUTES"):
 		var t0 := Time.get_ticks_msec()
@@ -176,6 +177,31 @@ func _self_test() -> void:
 				extra += 1
 	world["pending"].clear()
 	dialog.visible = false
+	if OS.has_environment("STOLETIYA_GUILD"):
+		var gn: Dictionary = world["nations"][game.player]
+		gn.gold = float(gn.gold) + 3000.0
+		game.sim._bdirty = true
+		game.sim.set_guild(game.player, "smiths", "charter")
+		game.sim.set_guild(game.player, "bakers", "banned")
+		var tgs := game.sim.company_targets(game.player)
+		for tq in tgs.slice(0, 2):
+			game.sim.found_company(game.player, tq)
+		for m in world["nations"]:
+			if m.alive and m.id != game.player and game.sim.rel(game.player, m.id) >= 0:
+				game.sim.add_rel(game.player, m.id, 40)
+		for m in world["nations"]:
+			if m.alive and m.id != game.player and game.sim.invest_abroad(game.player, m.id):
+				break
+		for m in world["nations"]:
+			if m.alive and m.id != game.player:
+				var pl := game.sim.invest_plan(m.id, game.player)
+				if not pl.is_empty():
+					game.sim._place_investment(m.id, game.player, int(pl.sub), String(pl.bld))
+					break
+		for i in 24 * 60:
+			game._advance_hour()
+		world["pending"].clear()
+		dialog.visible = false
 	if OS.has_environment("STOLETIYA_REVOLT"):
 		var pn: Dictionary = world["nations"][game.player]
 		game.sim._est_init(pn)
@@ -516,10 +542,10 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["guilds", "Гильдии"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles"}.get(it[0], it[0]))
+		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles", "guilds": "guild"}.get(it[0], it[0]))
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
@@ -683,6 +709,7 @@ const CARD_ICONS := {
 	"Торговые пути": "routes", "Пошлина": "order", "Торговый союз": "alliance", "Эмбарго": "war",
 	"Крестьяне": "est_peasants", "Ремесленники": "est_artisans", "Купцы": "est_merchants", "Духовенство": "est_clergy",
 	"Знать": "est_nobles", "Учёные": "est_scholars", "Мятежи": "revolt",
+	"Гильдии": "guild", "Торговые компании": "company", "Чужие мастерские": "invest", "Наши вложения": "invest",
 }
 
 
@@ -1021,6 +1048,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_finance()
 		"estates":
 			_panel_estates()
+		"guilds":
+			_panel_guilds()
 		"news":
 			_panel_news()
 		"build":
@@ -2098,6 +2127,185 @@ func _routes_card(me: int) -> void:
 		rc.add_child(_note("Ваши проливы на торговых путях: %s. Чужие корабли платят вам за проход, а в войну вы закрываете их для врага." % ", ".join(mine_st), Color("#ffd84a")))
 
 
+## Гильдии, торговые компании, вложения в чужие страны и чужие мастерские у нас
+func _panel_guilds() -> void:
+	var me := game.player
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	var eco := game.economy(me)
+	side_title.text = "Гильдии и компании"
+	side_body.add_child(UiTheme.tiles([["Компании", "+" + _fmt(eco.get("div", 0)), UiTheme.TEXT, "company"],
+		["Вложения", "+" + _fmt(eco.get("inv_in", 0)), UiTheme.TEXT, "invest"],
+		["Чужим", "−" + _fmt(eco.get("inv_out", 0)), UiTheme.TEXT, "coins"]], 3))
+	side_body.add_child(_note("Суммы за год: доля казны в прибыли компаний, доход с наших мастерских за границей и то, что забирают чужие купцы. Гильдии собираются сами, когда в стране две мастерские одного ремесла."))
+	# гильдии
+	var gc := _card("Гильдии")
+	var any_g := false
+	for g in Sim.GUILDS:
+		var G: Dictionary = Sim.GUILDS[g]
+		var st := sim.guild_status(n, g)
+		var size := sim.guild_size(me, g)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var ir := TextureRect.new()
+		ir.texture = PixelIcons.tex(G.icon)
+		ir.custom_minimum_size = Vector2(24, 24)
+		ir.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ir.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		h.add_child(ir)
+		var txt := "%s: %s" % [G.name, ("нет, мастерских %d из 2" % size) if st == "" else ("%s, мастерских %d" % [Sim.GUILD_STATUS[st], size])]
+		var l := UiTheme.label(txt, 14, UiTheme.MUTED if st == "" else (Color("#ffd84a") if st == "charter" else (Color("#ff8a7a") if st == "banned" else UiTheme.TEXT)))
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		gc.add_child(h)
+		if st == "":
+			continue
+		any_g = true
+		var gg := GridContainer.new()
+		gg.columns = 3
+		gg.add_theme_constant_override("h_separation", 4)
+		gc.add_child(gg)
+		for opt in [["charter", "Грамота"], ["free", "Вольная"], ["banned", "Запрет"]]:
+			var o2: String = opt[0]
+			var gk: String = g
+			var b := _btn(opt[1], func():
+				sim.set_guild(me, gk, o2)
+				_refresh_panel(), false, st == o2)
+			if o2 == "banned":
+				_danger(b)
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			gg.add_child(b)
+	gc.add_child(_note("Вольная: выпуск +5%. С грамотой: выпуск +15%, товар дороже на 10%, ремесленники довольны, но новые мастерские этого ремесла дороже на четверть. Запрет: выпуск −5%, мастерские дешевле на 10%, ремесленники злятся."))
+	if not any_g:
+		gc.add_child(_note("Гильдий пока нет: постройте две мастерские одного ремесла (ткачи, кузнецы, пекари, виноделы, плотники, кожевники)."))
+	# компании
+	var cc := _card("Торговые компании")
+	var cs: Array = n.get("companies", [])
+	for i in cs.size():
+		var c: Dictionary = cs[i]
+		var idx: int = i
+		var h2 := HBoxContainer.new()
+		h2.add_theme_constant_override("separation", 6)
+		if int(c.target) >= 0:
+			var fr := FlagRect.new().setup(world, int(c.target), Vector2(27, 18))
+			fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			h2.add_child(fr)
+		else:
+			var ir2 := TextureRect.new()
+			ir2.texture = PixelIcons.tex("route_ship")
+			ir2.custom_minimum_size = Vector2(24, 24)
+			ir2.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			ir2.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			h2.add_child(ir2)
+		var l2 := UiTheme.label("%s\nприбыль %s в год, доля казны %d%%%s" % [c.name, _fmt(float(c.profit) * 12.0), int(round(float(c.share) * 100)),
+			(", без торговли %d мес." % int(c.idle)) if int(c.idle) > 0 else ""], 13)
+		l2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h2.add_child(l2)
+		var hs: Array = c.get("hist", [])
+		if hs.size() >= 2:
+			h2.add_child(Spark.new().setup(hs, 0.0, Vector2(54, 22)))
+		cc.add_child(h2)
+		var g3 := _grid2()
+		cc.add_child(g3)
+		var v := sim.company_value(c) * 0.1
+		g3.add_child(_fit(_btn("Продать +%s" % _fmt(v), func():
+			sim.trade_shares(me, idx, true)
+			_refresh_panel(), false, float(c.share) < 0.1)))
+		g3.add_child(_fit(_btn("Выкупить −%s" % _fmt(v * 1.1), func():
+			sim.trade_shares(me, idx, false)
+			_refresh_panel(), false, float(c.share) > 0.91 or float(n.gold) < v * 1.1)))
+	if cs.is_empty():
+		cc.add_child(_note("Компаний нет."))
+	cc.add_child(_note("Компания торгует с одной страной или за морем: доставка туда дешевле на 30%%, 4%% оборота — прибыль, казна получает свою долю, купцы довольны. Год без торговли — разорится. Кнопки продают или выкупают десятую часть доли казны. Основать: %s." % _fmt(sim.company_cost(me))))
+	var tg: Array = sim.company_targets(me)
+	tg.sort_custom(func(a, b): return float(game.sim.route_flow.get(game.sim.key(me, a), 0.0)) > float(game.sim.route_flow.get(game.sim.key(me, b), 0.0)) if a >= 0 and b >= 0 else a < b)
+	for t in tg.slice(0, 5):
+		var tt: int = t
+		var h3 := HBoxContainer.new()
+		h3.add_theme_constant_override("separation", 6)
+		var nm: String = "за море (заморские купцы)" if t < 0 else String(world["nations"][t]["base"])
+		var fl := float(world["nations"][me].get("trade_m", {}).get("ext", 0.0)) if t < 0 else float(sim.route_flow.get(sim.key(me, t), 0.0))
+		var l3 := UiTheme.label("%s, оборот %s в год" % [nm, _fmt(fl * 12.0)], 13)
+		l3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l3.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		h3.add_child(l3)
+		var fb := _btn("Основать", func():
+			sim.found_company(me, tt)
+			_refresh_panel(), false, float(n.gold) < sim.company_cost(me))
+		fb.autowrap_mode = TextServer.AUTOWRAP_OFF
+		h3.add_child(fb)
+		cc.add_child(h3)
+	# чужие мастерские у нас
+	var ic := _card("Чужие мастерские")
+	var here := sim.investments_of(me, true)
+	for iv in here:
+		var ivd: Dictionary = iv
+		var h4 := HBoxContainer.new()
+		h4.add_theme_constant_override("separation", 6)
+		var fr2 := FlagRect.new().setup(world, int(iv.inv), Vector2(27, 18))
+		fr2.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h4.add_child(fr2)
+		var l4 := UiTheme.label("%s в городе %s: им %s в год" % [Buildings.DEFS[iv.bld].name, world["subs"][int(iv.sub)].name, _fmt(sim.invest_share(iv) * 12.0)], 13)
+		l4.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l4.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h4.add_child(l4)
+		var nb := _danger(_btn("Отобрать", func():
+			sim.nationalize(me, ivd)
+			_refresh_panel()))
+		nb.autowrap_mode = TextServer.AUTOWRAP_OFF
+		h4.add_child(nb)
+		ic.add_child(h4)
+	if here.is_empty():
+		ic.add_child(_note("Чужих мастерских нет. Богатые друзья иногда предлагают построить мастерскую за свой счёт и забирать половину прибыли."))
+	else:
+		ic.add_child(_note("Отобрать можно, но хозяева обидятся, купцы испугаются, а доверие банкиров упадёт."))
+	# наши вложения
+	var oc := _card("Наши вложения")
+	var ours := sim.investments_of(me, false)
+	for iv in ours:
+		var h5 := HBoxContainer.new()
+		h5.add_theme_constant_override("separation", 6)
+		var fr3 := FlagRect.new().setup(world, int(iv.host), Vector2(27, 18))
+		fr3.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h5.add_child(fr3)
+		var l5 := UiTheme.label("%s в городе %s: нам %s в год" % [Buildings.DEFS[iv.bld].name, world["subs"][int(iv.sub)].name, _fmt(sim.invest_share(iv) * 12.0)], 13)
+		l5.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l5.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h5.add_child(l5)
+		oc.add_child(h5)
+	oc.add_child(_note("Вложить в друга: казна платит за стройку мастерской в его стране и получает половину её прибыли, пока нет войны и эмбарго."))
+	var shown := 0
+	for m in world["nations"]:
+		if shown >= 4:
+			break
+		if not m.alive or m.id == me or sim.rel(me, m.id) < 10 or sim.at_war(me, m.id):
+			continue
+		var pl := sim.invest_plan(me, m.id)
+		if pl.is_empty():
+			continue
+		shown += 1
+		var mid: int = m.id
+		var h6 := HBoxContainer.new()
+		h6.add_theme_constant_override("separation", 6)
+		var fr4 := FlagRect.new().setup(world, mid, Vector2(27, 18))
+		fr4.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h6.add_child(fr4)
+		var l6 := UiTheme.label("%s: %s, нам ~%s в год" % [m.base, Buildings.DEFS[pl.bld].name, _fmt(float(pl.profit) * 6.0)], 13)
+		l6.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l6.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h6.add_child(l6)
+		var ib := _btn("Вложить −" + _fmt(pl.cost), func():
+			sim.invest_abroad(me, mid)
+			_refresh_panel(), false, float(n.gold) < float(pl.cost))
+		ib.autowrap_mode = TextServer.AUTOWRAP_OFF
+		h6.add_child(ib)
+		oc.add_child(h6)
+	if shown == 0:
+		oc.add_child(_note("Сейчас вложиться не во что: нужны друзья (отношения от +10) без войны с вами."))
+
+
 ## Сословия: доля, сила, верность и её причины; привилегии, подарки и поборы; мятежи
 func _panel_estates() -> void:
 	var me := game.player
@@ -2845,6 +3053,11 @@ func _show_pending() -> void:
 	h.add_theme_constant_override("separation", 10)
 	h.add_child(FlagRect.new().setup(world, int(r.from), Vector2(30, 20)))
 	texts["marriage"] = "предлагает свадьбу: наследник женится на принцессе вашего дома. Отношения станут намного лучше."
+	if r.type == "invest":
+		var ibld := String(r.get("bld", ""))
+		var isb: Dictionary = world["subs"][int(r.get("sub", 0))]
+		var yr := game.sim.invest_share({"bld": ibld}) * 12.0
+		texts["invest"] = "предлагает за свой счёт построить у вас мастерскую «%s» в городе %s. Вам — работа для людей, товар и продажи, а их купцам — половина прибыли, около %d монет в год." % [Buildings.DEFS[ibld].name, isb.name, int(yr)]
 	texts["tribute"] = "требует дань: %d %s. Если откажете, отношения испортятся, а сильный сосед может напасть." % [int(r.get("amount", 0)), Sim.plural(int(r.get("amount", 0)), "монету", "монеты", "монет")]
 	var l := _note("%s %s" % [world["nations"][int(r.from)]["name"], texts.get(r.type, "")], UiTheme.TEXT)
 	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
