@@ -69,6 +69,9 @@ var _pan_btn := false
 ## Рамка выбора левой кнопкой (во время игры); при выборе страны левая кнопка двигает карту
 var mode_select := false
 var show_routes := false
+var map_mode := ""
+var _mode_turn := -1
+var _mode_cache := {}
 var _rt_cache := {}
 var _rt_ver := -1
 var _press_pos := Vector2.ZERO
@@ -371,6 +374,10 @@ func _write_region(pid: int) -> void:
 	elif o == -1:
 		tint = FREE_TINT
 		tint.a = 0.18 if relief_map else 0.35
+	if map_mode != "" and _vis(pid):
+		var mc := mode_color(pid, o)
+		if mc.a > 0:
+			tint = mc
 	_pal_img.set_pixel(pid, 0, tint)
 	var fog := 0.0
 	if not _vis(pid):
@@ -491,6 +498,10 @@ func _process(_delta: float) -> void:
 		_bench_add("borders_us", Time.get_ticks_usec() - _tb)
 	if game and (not game.paused or show_routes):
 		_redraw_dyn()
+	# раз в месяц режим карты перекрашивается
+	if map_mode != "" and game and int(world.get("turn", 0)) != _mode_turn:
+		_mode_turn = int(world.get("turn", 0))
+		_repaint_mode()
 	# Камера ушла за запас неподвижного слоя — перерисовать его
 	if camera and _static_zoom > 0:
 		var v := _view_rect()
@@ -2463,3 +2474,162 @@ func _draw_revolts(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		ci.draw_rect(r, Color(0.45, 0.06, 0.04, 0.92))
 		ci.draw_string(_font, Vector2(-tw / 2, 11), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 0.92, 0.8))
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+
+
+# ---------- Режимы карты ----------
+## Страны (обычный), богатство, люди, торговля, верность, отношения, замыслы ИИ, цены, ресурсы.
+## Каждая область окрашивается по своему числу: от красного (мало, плохо) через жёлтый к зелёному.
+const MODES := [
+	["", "Страны", "mode_political"], ["wealth", "Богатство областей", "coins"], ["pop", "Люди", "people"],
+	["trade", "Торговля стран", "trade"], ["loyalty", "Верность и мятежи", "revolt"], ["relations", "Отношения с вами", "relation"],
+	["strategy", "Замыслы стран", "strategy"], ["prices", "Рост цен", "prices"], ["resources", "Ресурсы", "ore"],
+]
+const STRAT_COL := {"merchant": Color("#3f8fd8"), "conqueror": Color("#c8342b"), "industrial": Color("#d88a2a"),
+	"banker": Color("#e6c33a"), "isolation": Color("#7a5aa8")}
+const RES_COL := {"strategic": Color("#8c8c94"), "luxury": Color("#a05ad0"), "food": Color("#4aa84a")}
+
+
+func set_mode(m: String) -> void:
+	map_mode = m
+	_mode_turn = -1
+	if m == "trade":
+		show_routes = true
+	_repaint_mode()
+
+
+func _repaint_mode() -> void:
+	_mode_cache.clear()
+	m_prep()
+	if _pal_img:
+		for p in world["provinces"]:
+			_write_region(p.id)
+		_pal_tex.update(_pal_img)
+	_redraw()
+
+
+func m_prep() -> bool:
+	if map_mode == "":
+		return false
+	var top := 0.0001
+	match map_mode:
+		"wealth":
+			for p in world["provinces"]:
+				var v := _wealth(p)
+				_mode_cache[p.id] = v
+				top = maxf(top, v)
+		"pop":
+			for p in world["provinces"]:
+				var v2 := float(p.pop) / maxf(1.0, float(p.cells))
+				_mode_cache[p.id] = v2
+				top = maxf(top, v2)
+		"trade":
+			for n in world["nations"]:
+				if n.alive:
+					var tm: Dictionary = n.get("trade_m", {})
+					var v3 := float(tm.get("export", 0)) + float(tm.get("import", 0))
+					_mode_cache["n%d" % n.id] = v3
+					top = maxf(top, v3)
+	_mode_cache["top"] = top
+	return true
+
+
+func _wealth(p: Dictionary) -> float:
+	var v := float(p.dev) * 14.0 + float(p.pop) / 1000.0 * 1.2
+	for sid in p.subs:
+		for b in world["subs"][sid].get("bld", []):
+			v += float(Buildings.DEFS[b].get("income", 0)) + float(Buildings.DEFS[b].get("workers", 0)) * 0.3
+	return v
+
+
+## Красный → жёлтый → зелёный по доле 0..1
+static func ramp(t: float) -> Color:
+	t = clampf(t, 0.0, 1.0)
+	var c: Color
+	if t < 0.5:
+		c = Color("#b8342a").lerp(Color("#e8c64a"), t * 2.0)
+	else:
+		c = Color("#e8c64a").lerp(Color("#3fa84a"), (t - 0.5) * 2.0)
+	c.a = 0.72
+	return c
+
+
+func mode_color(pid: int, o: int) -> Color:
+	var p: Dictionary = world["provinces"][pid]
+	var top := float(_mode_cache.get("top", 1.0))
+	var none := Color(0.2, 0.18, 0.15, 0.55)
+	match map_mode:
+		"wealth":
+			if o < 0:
+				return none
+			return ramp(sqrt(float(_mode_cache.get(pid, 0.0)) / top))
+		"pop":
+			if o < 0:
+				return none
+			return ramp(sqrt(float(_mode_cache.get(pid, 0.0)) / top))
+		"trade":
+			if o < 0:
+				return none
+			return ramp(sqrt(float(_mode_cache.get("n%d" % o, 0.0)) / top))
+		"loyalty":
+			if o < 0:
+				return none
+			if p.get("revolt"):
+				return Color(0.85, 0.1, 0.05, 0.85)
+			var n: Dictionary = world["nations"][o]
+			var lo := 100.0
+			for k in n.get("estates", {}):
+				lo = minf(lo, float(n.estates[k].loy))
+			if lo >= 100.0:
+				lo = 0.0
+			return ramp((lo + 60.0) / 120.0)
+		"relations":
+			if o < 0:
+				return none
+			if o == game.player:
+				return Color(0.45, 0.7, 1.0, 0.75)
+			if game.sim.at_war(o, game.player):
+				return Color(0.75, 0.08, 0.05, 0.85)
+			return ramp((game.sim.rel(game.player, o) + 100.0) / 200.0)
+		"strategy":
+			if o < 0:
+				return none
+			if o == game.player:
+				return Color(0.95, 0.95, 0.9, 0.7)
+			var c: Color = STRAT_COL[game.sim.strategy_of(o)]
+			c.a = 0.72
+			return c
+		"prices":
+			if o < 0:
+				return none
+			var pl := float(world["nations"][o].get("price_lvl", 1.0))
+			return ramp(1.0 - (pl - 1.0) / 1.0)
+		"resources":
+			var r := String(p.get("res", ""))
+			if r == "":
+				return Color(0.22, 0.2, 0.17, 0.5)
+			var rc: Color = RES_COL.get(Sim.RESOURCES[r]["kind"], Color.WHITE)
+			rc.a = 0.8 if p.get("mine", 0) > 0 else 0.5
+			return rc
+	return Color(0, 0, 0, 0)
+
+
+## Подпись к режиму: [[цвет, текст], ...]
+func mode_legend() -> Array:
+	match map_mode:
+		"wealth", "pop", "trade":
+			return [[ramp(0.0), "мало"], [ramp(0.5), "средне"], [ramp(1.0), "больше всех"]]
+		"loyalty":
+			return [[Color(0.85, 0.1, 0.05), "мятеж"], [ramp(0.0), "сословие в ярости"], [ramp(0.5), "спокойно"], [ramp(1.0), "все довольны"]]
+		"relations":
+			return [[Color(0.75, 0.08, 0.05), "война"], [ramp(0.0), "вражда"], [ramp(0.5), "ровно"], [ramp(1.0), "дружба"], [Color(0.45, 0.7, 1.0), "вы"]]
+		"strategy":
+			var out: Array = []
+			for k in STRAT_COL:
+				out.append([STRAT_COL[k], Sim.STRATEGIES[k].name])
+			return out
+		"prices":
+			return [[ramp(1.0), "цены как прежде"], [ramp(0.5), "в полтора раза"], [ramp(0.0), "вдвое и выше"]]
+		"resources":
+			return [[RES_COL.strategic, "военные (железо, кони, лес, камень)"], [RES_COL.luxury, "ценные"], [RES_COL.food, "еда"]]
+	return []

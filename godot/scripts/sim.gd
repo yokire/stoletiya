@@ -1757,6 +1757,7 @@ func month() -> void:
 	_weary_month()
 	_mood_month()
 	_estates_month()
+	_stats_month()
 	_occupation_cleanup()
 	_repair_month()
 	_build_month()
@@ -5167,3 +5168,33 @@ func econ_power(id: int) -> float:
 	for g in made:
 		v += float(made[g]) * price(g)
 	return float(n.get("last_income", 0.0)) + v * 12.0
+
+
+
+# ---------- Летопись в числах ----------
+## Каждый месяц страны записывают главные числа; хранится десять лет. По ним рисуют графики.
+const STATS_KEEP := 120
+const STATS_KEYS := ["income", "upkeep", "gold", "pop", "army", "export", "import", "price", "mood", "power", "stab"]
+
+
+func _stats_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var eco := economy(n.id)
+		var tm: Dictionary = n.get("trade_m", {})
+		var v := {"income": eco.income, "upkeep": eco.upkeep, "gold": float(n.gold), "pop": float(eco.pop) * 100.0 / 1000000.0,
+			"army": float(strength(n.id)), "export": float(tm.get("export", 0)) * 12.0, "import": float(tm.get("import", 0)) * 12.0,
+			"price": float(n.get("price_lvl", 1.0)), "mood": float(n.get("mood", 0)), "power": econ_power(n.id), "stab": float(n.stability)}
+		if not n.has("stats"):
+			n.stats = {}
+		for k in STATS_KEYS:
+			var h: Array = n.stats.get(k, [])
+			h.append(snappedf(float(v[k]), 0.01))
+			while h.size() > STATS_KEEP:
+				h.pop_front()
+			n.stats[k] = h
+
+
+func stat(id: int, k: String) -> Array:
+	return nation(id).get("stats", {}).get(k, [])

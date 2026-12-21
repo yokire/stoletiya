@@ -40,6 +40,9 @@ var pick_nation := -1
 var panel := ""
 var panel_arg := -1
 var nation_tab := {}
+var mode_btns := {}
+var mode_legend: PanelContainer
+var mode_legend_box: VBoxContainer
 var news_tab := "all"
 var _toast_t := 0.0
 var _history: Array = []
@@ -178,6 +181,8 @@ func _self_test() -> void:
 				extra += 1
 	world["pending"].clear()
 	dialog.visible = false
+	if OS.has_environment("STOLETIYA_MODE"):
+		_set_map_mode(OS.get_environment("STOLETIYA_MODE"))
 	if OS.has_environment("STOLETIYA_GUILD"):
 		var gn: Dictionary = world["nations"][game.player]
 		gn.gold = float(gn.gold) + 3000.0
@@ -466,6 +471,78 @@ func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 
 # ---------- Интерфейс: каркас ----------
 
+## Режимы карты: столбик кнопок слева и подпись к режиму внизу
+func _build_mode_bar() -> void:
+	var mp := PanelContainer.new()
+	mp.add_theme_stylebox_override("panel", UiTheme.card_skin())
+	mp.position = Vector2(8, 128)
+	ui.add_child(mp)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 3)
+	mp.add_child(vb)
+	for md in MapView.MODES:
+		var key: String = md[0]
+		var b := Button.new()
+		b.icon = PixelIcons.tex(md[2])
+		b.expand_icon = true
+		b.custom_minimum_size = Vector2(36, 36)
+		b.tooltip_text = "Карта: " + String(md[1]).to_lower()
+		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		b.pressed.connect(func(): _set_map_mode(key))
+		vb.add_child(b)
+		mode_btns[key] = b
+	mode_legend = PanelContainer.new()
+	mode_legend.add_theme_stylebox_override("panel", UiTheme.card_skin())
+	mode_legend.anchor_top = 1.0
+	mode_legend.anchor_bottom = 1.0
+	mode_legend.offset_left = 8
+	mode_legend.offset_top = -150
+	mode_legend.offset_bottom = -8
+	mode_legend.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	mode_legend.visible = false
+	ui.add_child(mode_legend)
+	mode_legend_box = VBoxContainer.new()
+	mode_legend_box.custom_minimum_size = Vector2(190, 0)
+	mode_legend_box.add_theme_constant_override("separation", 2)
+	mode_legend.add_child(mode_legend_box)
+	_mark_mode_btns()
+
+
+func _mark_mode_btns() -> void:
+	var mm: String = map.map_mode if map else ""
+	for k in mode_btns:
+		var b: Button = mode_btns[k]
+		b.modulate = Color(1, 1, 1) if k == mm else Color(0.62, 0.6, 0.56)
+
+
+func _set_map_mode(m: String) -> void:
+	map.set_mode(m)
+	_mark_mode_btns()
+	_clear(mode_legend_box)
+	mode_legend.visible = m != ""
+	if m == "":
+		return
+	var title := ""
+	for md in MapView.MODES:
+		if md[0] == m:
+			title = md[1]
+	mode_legend_box.add_child(UiTheme.label(title, 15, Color("#ffd84a")))
+	for it in map.mode_legend():
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var cr := ColorRect.new()
+		var c: Color = it[0]
+		c.a = 1.0
+		cr.color = c
+		cr.custom_minimum_size = Vector2(14, 14)
+		cr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(cr)
+		h.add_child(UiTheme.label(String(it[1]), 13))
+		mode_legend_box.add_child(h)
+	if m == "trade":
+		mode_legend_box.add_child(UiTheme.label("Линии — торговые пути", 12, UiTheme.MUTED))
+
+
 func _build_ui() -> void:
 	# Атмосфера: слой между картой и интерфейсом
 	var al := CanvasLayer.new()
@@ -549,7 +626,7 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["guilds", "Гильдии"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["guilds", "Гильдии"], ["stats", "Числа"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
 		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles", "guilds": "guild"}.get(it[0], it[0]))
@@ -559,7 +636,7 @@ func _build_ui() -> void:
 		b.add_theme_constant_override("icon_max_width", 24)
 		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		b.add_theme_font_size_override("font_size", UiTheme.fs(12))
-		b.custom_minimum_size = Vector2(74, 50)
+		b.custom_minimum_size = Vector2(68, 50)
 		_nav_style(b, false)
 		if it[0] == "menu":
 			b.pressed.connect(_show_game_menu)
@@ -567,6 +644,8 @@ func _build_ui() -> void:
 			b.pressed.connect(_open_panel.bind(it[0]))
 		nav.add_child(b)
 		nav_btns[it[0]] = b
+
+	_build_mode_bar()
 
 	side = PanelContainer.new()
 	side.anchor_left = 1.0
@@ -717,6 +796,8 @@ const CARD_ICONS := {
 	"Крестьяне": "est_peasants", "Ремесленники": "est_artisans", "Купцы": "est_merchants", "Духовенство": "est_clergy",
 	"Знать": "est_nobles", "Учёные": "est_scholars", "Мятежи": "revolt",
 	"Гильдии": "guild", "Торговые компании": "company", "Чужие мастерские": "invest", "Наши вложения": "invest",
+	"Доход и расход": "income", "Вывоз и ввоз": "trade", "Народ и порядок": "people", "Сила хозяйства": "stats",
+	"Мировые цены": "prices", "Что делаем": "build", "С кем торгуем": "trade",
 }
 
 
@@ -1057,6 +1138,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_estates()
 		"guilds":
 			_panel_guilds()
+		"stats":
+			_panel_stats()
 		"news":
 			_panel_news()
 		"build":
@@ -2190,6 +2273,88 @@ func _routes_card(me: int) -> void:
 				mine_st.append(st.name)
 	if mine_st.size() > 0:
 		rc.add_child(_note("Ваши проливы на торговых путях: %s. Чужие корабли платят вам за проход, а в войну вы закрываете их для врага." % ", ".join(mine_st), Color("#ffd84a")))
+
+
+## Числа: графики хозяйства страны за десять лет, сравнение с соседями, что делаем и с кем торгуем
+func _panel_stats() -> void:
+	var me := game.player
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	side_title.text = "Числа и графики"
+	var alive: Array = world["nations"].filter(func(x): return x.alive)
+	alive.sort_custom(func(a, b): return sim.econ_power(a.id) > sim.econ_power(b.id))
+	var rank := 1
+	for i in alive.size():
+		if alive[i].id == me:
+			rank = i + 1
+	var inc: Array = sim.stat(me, "income")
+	var gr := 0.0
+	if inc.size() >= 13:
+		gr = float(inc[inc.size() - 1]) / maxf(1.0, float(inc[inc.size() - 13])) - 1.0
+	side_body.add_child(UiTheme.tiles([["Место", "%d/%d" % [rank, alive.size()], UiTheme.TEXT, "coins"],
+		["Доход", "%+.0f%%" % (gr * 100.0), Color("#7fd38a") if gr >= 0 else Color("#ff8a7a"), "income"],
+		["Сила", _fmt(sim.econ_power(me)), UiTheme.TEXT, "stats"]], 3))
+	side_body.add_child(_note("Место среди всех стран по силе хозяйства, рост дохода за год. Записи за последние десять лет, по месяцам. Сила хозяйства — доход за год и стоимость всего, что сделали мастерские."))
+	var c1 := _card("Доход и расход")
+	c1.add_child(LineChart.new().setup([{"data": sim.stat(me, "income"), "color": Color("#7fd38a"), "name": "доход"},
+		{"data": sim.stat(me, "upkeep"), "color": Color("#ff8a7a"), "name": "расход"}], 150.0, false, "10 лет назад"))
+	var c2 := _card("Казна")
+	c2.add_child(LineChart.new().setup([{"data": sim.stat(me, "gold"), "color": Color("#f5c518"), "name": "казна"}], 110.0, true))
+	var c3 := _card("Вывоз и ввоз")
+	c3.add_child(LineChart.new().setup([{"data": sim.stat(me, "export"), "color": Color("#6fb8ff"), "name": "вывоз"},
+		{"data": sim.stat(me, "import"), "color": Color("#e8a04a"), "name": "ввоз"}], 130.0))
+	var c4 := _card("Народ и порядок")
+	c4.add_child(LineChart.new().setup([{"data": sim.stat(me, "mood"), "color": Color("#d8a0ff"), "name": "настроение"},
+		{"data": sim.stat(me, "stab"), "color": Color("#9cc3ff"), "name": "порядок"}], 130.0, true))
+	c4.add_child(LineChart.new().setup([{"data": sim.stat(me, "pop"), "color": Color("#7fd38a"), "name": "народ, млн"}], 90.0))
+	# сравнение с соседями и сильнейшими
+	var cmp: Array = []
+	var cols := [Color("#f5c518"), Color("#6fb8ff"), Color("#ff8a7a"), Color("#7fd38a"), Color("#d8a0ff")]
+	cmp.append(n)
+	for a in alive:
+		if cmp.size() >= 5:
+			break
+		if a.id != me:
+			cmp.append(a)
+	var c5 := _card("Сила хозяйства: вы и сильнейшие")
+	var ser: Array = []
+	for i in cmp.size():
+		ser.append({"data": sim.stat(cmp[i].id, "power"), "color": cols[i], "name": "вы" if cmp[i].id == me else String(cmp[i].base)})
+	c5.add_child(LineChart.new().setup(ser, 170.0))
+	# цены главных товаров
+	var c6 := _card("Мировые цены за три года")
+	var pser: Array = []
+	var pc := [["grain", Color("#e8c64a")], ["cloth", Color("#ff8a7a")], ["iron", Color("#9cc3ff")], ["wine", Color("#d8a0ff")]]
+	for it in pc:
+		pser.append({"data": world["market"].get(it[0], {}).get("hist", []), "color": it[1], "name": Buildings.GOODS[it[0]]["name"].to_lower()})
+	c6.add_child(LineChart.new().setup(pser, 140.0))
+	# что делаем
+	var made: Dictionary = n.get("eco_m", {}).get("made", {})
+	var mr: Array = []
+	for g in made:
+		if float(made[g]) > 0.05:
+			mr.append([g, Buildings.GOODS[g]["name"], float(made[g]) * sim.price(g) * 12.0, Color("#c9a24a")])
+	mr.sort_custom(func(a, b): return a[2] > b[2])
+	var c7 := _card("Что делаем: стоимость за год")
+	if mr.is_empty():
+		c7.add_child(_note("Мастерских пока нет."))
+	else:
+		c7.add_child(BarChart.new().setup(mr.slice(0, 8)))
+	# с кем торгуем
+	var pt: Dictionary = n.get("trade_m", {}).get("partners", {})
+	var tr: Array = []
+	for k in pt:
+		var m: Dictionary = world["nations"][int(k)]
+		tr.append(["", m.base, float(pt[k]) * 12.0, m.color])
+	var ext := float(n.get("trade_m", {}).get("ext", 0.0)) * 12.0
+	if ext > 0.5:
+		tr.append(["route_ship", "заморье", ext, Color("#6fb8ff")])
+	tr.sort_custom(func(a, b): return a[2] > b[2])
+	var c8 := _card("С кем торгуем: оборот за год")
+	if tr.is_empty():
+		c8.add_child(_note("Торговли пока нет."))
+	else:
+		c8.add_child(BarChart.new().setup(tr.slice(0, 8)))
 
 
 ## Гильдии, торговые компании, вложения в чужие страны и чужие мастерские у нас

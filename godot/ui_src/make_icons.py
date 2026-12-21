@@ -950,6 +950,35 @@ def _(c):
     c.poly([(4, 3), (10, 3), (10, 1), (13, 4), (10, 7), (10, 5), (4, 5)], "green")
 
 
+# ---------- Режимы карты и статистика ----------
+
+@icon("stats")
+def _(c):
+    # свиток с ломаной линией и столбиками
+    c.rect((2, 3, 21, 20), "paper")
+    for x, h in [(5, 6), (9, 9), (13, 5), (17, 11)]:
+        c.rect((x, 18 - h, x + 2, 18), "blue")
+    c.line([(4, 13), (8, 9), (12, 11), (16, 6), (20, 4)], R["red"][1], 1)
+
+
+@icon("strategy")
+def _(c):
+    # шахматный конь
+    c.poly([(7, 20), (7, 13), (5, 11), (8, 4), (12, 2), (17, 6), (18, 12), (14, 11), (15, 20)], "stone")
+    c.rect((4, 19, 18, 22), "stone")
+    c.dot(11, 6, R["dark"][0])
+
+
+@icon("mode_political")
+def _(c):
+    # карта, раскрашенная в цвета стран
+    c.poly([(1, 4), (8, 2), (15, 4), (22, 2), (22, 20), (15, 22), (8, 20), (1, 22)], "paper")
+    c.poly([(3, 5), (8, 4), (10, 11), (3, 12)], "red")
+    c.poly([(11, 5), (20, 4), (20, 11), (11, 12)], "blue")
+    c.poly([(3, 13), (12, 13), (12, 19), (3, 20)], "green")
+    c.poly([(13, 13), (20, 12), (20, 19), (13, 20)], "wheat")
+
+
 # ---------- Медальон для заголовка окна ----------
 
 def medallion(inner):
@@ -979,7 +1008,7 @@ def main():
     for tab, src in [("build", "build"), ("journal", "journal"), ("economy", "economy"), ("army", "army_tab"),
                      ("news", "news"), ("diplomacy", "diplomacy"), ("realm", "realm"), ("nation", "realm"),
                      ("province", "region"), ("history", "journal"), ("menu", "menu"), ("army_one", "army"),
-                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance"), ("estates", "est_nobles"), ("guilds", "guild")]:
+                     ("army_group", "army_tab"), ("market", "trade"), ("finance", "finance"), ("estates", "est_nobles"), ("guilds", "guild"), ("stats", "stats")]:
         medallion(made[src]).save(os.path.join(OUT, "emblem_%s.png" % tab))
     # лист для проверки глазами
     names = list(made)
