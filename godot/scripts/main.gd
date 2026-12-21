@@ -150,6 +150,13 @@ func _self_test() -> void:
 		for j in mini(vs.size() - 1, vb.size()):
 			world["subs"][vs[j + 1]].bld = vb[j]
 		world["subs"][vs[1]].cons = {"id": "market", "left": 1, "total": 3}
+		for pp2 in game.sim.provinces_of(game.player):
+			for sid2 in pp2.subs:
+				var s2: Dictionary = world["subs"][sid2]
+				if s2.get("coast", false):
+					s2.bld = ["fishery", "trade_port", "war_port"] if s2.kind == "city" else ["fishery", "trade_port"]
+					if OS.has_environment("STOLETIYA_PORTVIEW"):
+						camera.position = Vector2(s2.x, s2.y) * WorldGen.CELL
 		for pp in world["provinces"]:
 			game.sim._recalc_region(pp)
 		game.sim._bdirty = true

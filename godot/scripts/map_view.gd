@@ -561,6 +561,7 @@ func _build_paper() -> void:
 	var top := Node2D.new()
 	top.name = "Top"
 	top.z_index = 2
+	top.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	top.draw.connect(_draw_top.bind(top))
 	add_child(top)
 	var dyn := Node2D.new()
@@ -930,6 +931,8 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if spied and not _vis(sb.region):
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
+			if z >= 2.4 and sb.get("coast", false) and _owner_of(sb.region) >= 0:
+				_draw_docked(ci, sb, k * clampf(z / 1.9, 1.3, 3.2))
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
@@ -983,7 +986,15 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	var k := 1.0 / z
 	var view := _view_rect()
 	_atok.clear()
-	# Путь и направление войск не показываем: куда идёт войско, видно по его ходу
+	# Куда идут свои войска: тонкие золотые шевроны вдоль пути и точка в конце
+	var tt := Time.get_ticks_msec() / 1000.0
+	for a in world.get("armies", []):
+		if a.owner != game.player or a.path.is_empty():
+			continue
+		var pts := PackedVector2Array([army_pos(a)])
+		for sid in a.path:
+			pts.append(_sub_pos(sid))
+		_chevrons(ci, pts, k, sel_armies.has(a.id), tt)
 	var t := Time.get_ticks_msec() / 1000.0
 	# Дым над разорёнными и горящими поселениями
 	if z >= 1.2:
@@ -1521,9 +1532,135 @@ func _wall_ring(ci: CanvasItem, r: float, levels: int) -> void:
 	ci.draw_polyline(pts_bot, Color(0.15, 0.1, 0.06, 0.8), 0.7, true)
 
 
+static var _art_cache := {}
+
+
+## Картинка из res://art (поселения, постройки из Canva); null, если её нет
+static func _art(name: String) -> Texture2D:
+	if _art_cache.has(name):
+		return _art_cache[name]
+	var path := "res://art/%s.png" % name
+	var t: Texture2D = null
+	if ResourceLoader.exists(path):
+		var img: Image = (load(path) as Texture2D).get_image()
+		if img:
+			img.decompress()
+			img.generate_mipmaps()
+			t = ImageTexture.create_from_image(img)
+	_art_cache[name] = t
+	return t
+
+
+## Шевроны вдоль пути: одинаковый шаг на экране, медленно бегут вперёд
+func _chevrons(ci: CanvasItem, pts: PackedVector2Array, k: float, bright: bool, t: float) -> void:
+	var step := 15.0 * k
+	var sz := 3.6 * k
+	var col := Color(1.0, 0.86, 0.35, 0.95 if bright else 0.6)
+	var dark := Color(0.08, 0.05, 0.02, 0.55 if bright else 0.35)
+	var offset := fmod(t * 9.0 * k, step)
+	var left := offset
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var seg := a.distance_to(b)
+		if seg < 0.001:
+			continue
+		var d := (b - a) / seg
+		var nrm := Vector2(-d.y, d.x)
+		var pos := left
+		while pos < seg:
+			var c := a + d * pos
+			# не рисуем у самого войска
+			if i > 0 or pos > step * 0.8:
+				var tip := c + d * sz * 0.6
+				var arm1 := c - d * sz * 0.5 + nrm * sz * 0.75
+				var arm2 := c - d * sz * 0.5 - nrm * sz * 0.75
+				ci.draw_polyline(PackedVector2Array([arm1, tip, arm2]), dark, 2.6 * k, true)
+				ci.draw_polyline(PackedVector2Array([arm1, tip, arm2]), col, 1.3 * k, true)
+			pos += step
+		left = pos - seg
+	var end := pts[pts.size() - 1]
+	ci.draw_circle(end, 3.2 * k, dark)
+	ci.draw_circle(end, 2.2 * k, col)
+
+
+## Корабли у причала: рыбацкая пристань — лодка, торговый порт — когг, военный порт — галера и большой корабль
+func _draw_docked(ci: CanvasItem, sb: Dictionary, lscale: float) -> void:
+	var b: Array = sb.get("bld", [])
+	var ships: Array = []
+	if b.has("fishery"):
+		ships.append(0)
+	if b.has("trade_port"):
+		ships.append(1)
+	if b.has("war_port"):
+		ships.append(2)
+		if sb.kind == "city":
+			ships.append(3)
+	if ships.is_empty():
+		return
+	if not sb.has("sea_dir"):
+		sb.sea_dir = _sea_dir(sb)
+	var sv: Vector2 = sb.sea_dir
+	if sv == Vector2.ZERO:
+		return
+	var d := sv.normalized()
+	# до воды и чуть дальше от берега, в единицах рисунка поселения
+	var base := (sv + d * 2.5) * CELL / lscale
+	for i in ships.size():
+		var tex := _art("ships_%d" % ships[i])
+		if not tex:
+			continue
+		var sc := 0.42
+		var sz := Vector2(tex.get_width(), tex.get_height()) * sc
+		var o: Vector2 = base + d * (i * 6.0) + Vector2(d.y, -d.x) * (i - (ships.size() - 1) / 2.0) * 10.0
+		# корабль только на воде: если попал на берег, отводим его дальше от суши
+		var on_water := false
+		for _t in 10:
+			var wc := Vector2(sb.x, sb.y) + o * lscale / CELL
+			var wi := int(round(wc.y)) * int(world["W"]) + int(round(wc.x))
+			if wi >= 0 and wi < world["prov_of"].size() and world["prov_of"][wi] < 0:
+				on_water = true
+				break
+			o += d * CELL / lscale
+		if not on_water:
+			continue
+		var r := Rect2(o - Vector2(sz.x / 2, sz.y * 0.85), sz)
+		if d.x < 0:
+			r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+		ci.draw_colored_polygon(_ell(o + Vector2(0, 0.5), sz.x * 0.45, 2.2, 12), Color(0.9, 0.95, 1.0, 0.35))
+		ci.draw_texture_rect(tex, r, false)
+
+
+## В какую сторону от поселения ближайшее море (в клетках карты), Vector2.ZERO — моря рядом нет
+func _sea_dir(sb: Dictionary) -> Vector2:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var po: PackedInt32Array = world["prov_of"]
+	var lake = world.get("lake_id", PackedInt32Array())
+	var best := Vector2.ZERO
+	var best_d := INF
+	for dy in range(-6, 7):
+		for dx in range(-6, 7):
+			var x: int = sb.x + dx
+			var y: int = sb.y + dy
+			if x < 0 or y < 0 or x >= W or y >= H:
+				continue
+			var i := y * W + x
+			if po[i] >= 0 or (lake.size() == W * H and lake[i] >= 0):
+				continue
+			var dd := float(dx * dx + dy * dy)
+			if dd < best_d:
+				best_d = dd
+				best = Vector2(dx, dy)
+	return best if best_d < INF else Vector2.ZERO
+
+
 ## Постройки вокруг поселения: чем больше построено, тем шире разрастается город
 func _draw_blds(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
-	var list: Array = sb.get("bld", []).filter(func(b): return b != "wall_wood" and b != "wall_stone")
+	# Стены видны у самого города, а пристани и порты — кораблями у берега
+	var docks: bool = _art("ships_0") != null and sb.get("coast", false)
+	var list: Array = sb.get("bld", []).filter(func(b): return b != "wall_wood" and b != "wall_stone" \
+		and not (docks and b in ["fishery", "trade_port", "war_port"]))
 	var cons = sb.get("cons")
 	var n := list.size() + (1 if cons else 0)
 	if n == 0:
@@ -1583,6 +1720,31 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 				ci.draw_line(off + Vector2(1.5, -11), off + Vector2(-1.5, -7), Color("#5a3a1e"), 0.8)
 		return
 	var roof: Color = world["nations"][owner]["color"]
+	# Картинки поселений из Canva: западный и славянский вид, у других народов — свои рисованные
+	var cult: String = world["nations"][owner].get("culture", "west")
+	var style := ""
+	if cult in ["west", "republic", "highland", "priest"]:
+		style = "west"
+	elif cult in ["tsar", "north"]:
+		style = "slav"
+	if style != "":
+		var idx := 0 if sb.kind == "city" else (1 if sb.kind == "town" else 2)
+		var tex := _art("city_%s_%d" % [style, idx])
+		if tex:
+			var sc: float = [0.5, 0.42, 0.38][idx]
+			var sz := Vector2(tex.get_width(), tex.get_height()) * sc
+			var ruin0: float = sb.get("ruin", 0.0)
+			var mod := Color(1, 1, 1).lerp(Color(0.45, 0.4, 0.36), clampf(ruin0, 0.0, 1.0) * 0.8)
+			var r := Rect2(Vector2(-sz.x / 2, -sz.y * 0.78), sz)
+			# Одинаковые города не стоят одинаково: половина зеркально
+			if (sb.id * 7919) % 2 == 1:
+				r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+			ci.draw_texture_rect(tex, r, false, mod)
+			if sb.kind == "city" and world["nations"][owner]["capital"] == p.id:
+				var ft := Vector2(0, -sz.y * 0.78 - 4)
+				ci.draw_line(ft, ft + Vector2(0, -9), Color(0.15, 0.1, 0.06), 1.0)
+				Flags.draw(ci, world, owner, Rect2(ft + Vector2(0, -9), Vector2(10.5, 7)))
+			return
 	# Разрушения после занятия: часть домов в руинах, пока их не отстроят
 	var ruin: float = sb.get("ruin", 0.0)
 	var ruin_n := 0
@@ -1941,10 +2103,8 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	# Подставка-подсветка для выбранного отряда
 	if picked:
 		ci.draw_polyline(_ell(Vector2(0, 0), 14, 5.5, 26) + PackedVector2Array([Vector2(14, 0)]), Color("#fff3c4"), 2.0, true)
-	var spots: Array = [Vector2(-7, -3), Vector2(7, -3), Vector2(0, 3)] if kind != "horse" else [Vector2(-6, -2.5), Vector2(6, 2.5)]
-	# Издалека — один солдатик вместо отряда: так быстрее
-	if _zoom() < 1.3:
-		spots = [Vector2(0, 0)]
+	# Один крупный воин на отряд: так картинка не двоится и не наезжает сама на себя
+	var spots: Array = [Vector2(0, 0)]
 	# Пиксельные солдаты: свой вид у каждой страны, четыре кадра шага, смотрят туда, куда идут
 	var left := false
 	if not a.path.is_empty():
@@ -1952,7 +2112,7 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	for i in spots.size():
 		var fr := (int(t * 7.0 + i * 1.7 + float(a.id)) % 4) if moving else 0
 		var tex: Texture2D = PixelTroops.frame(world, a.owner, kind, fr)
-		var pxs := 22.0 / float(tex.get_height()) if kind != "horse" else 30.0 / float(tex.get_width())
+		var pxs := 26.0 / float(tex.get_height()) if kind != "horse" else 34.0 / float(tex.get_width())
 		var sz := Vector2(tex.get_width(), tex.get_height()) * pxs
 		var o: Vector2 = spots[i]
 		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.8, 12), Color(0.05, 0.04, 0.02, 0.4))
@@ -1961,7 +2121,7 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 			r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
 		ci.draw_texture_rect(tex, r, false)
 	# Знамя за отрядом (с флагом страны)
-	var bp: Vector2 = spots[0] + Vector2(-6.5, -1)
+	var bp: Vector2 = spots[0] + Vector2(-11.0, 0)
 	var sway := sin(t * 3.0 + a.id) * 0.8 if moving else 0.0
 	ci.draw_line(bp, bp + Vector2(0, -27), Color("#4a3320"), 1.0)
 	ci.draw_circle(bp + Vector2(0, -27.5), 0.9, Color("#e5b83a"))

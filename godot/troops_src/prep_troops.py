@@ -87,18 +87,61 @@ def run(name, tol):
     key_out(src, tol)
     despeckle(src)
     despeckle(src)
-    fw = src.width // FRAMES
-    # общая рамка для всех кадров, чтобы фигура не прыгала
-    boxes = [src.crop((i * fw, 0, (i + 1) * fw, src.height)).getbbox() for i in range(FRAMES)]
-    boxes = [b for b in boxes if b]
-    x0 = min(b[0] for b in boxes)
-    y0 = min(b[1] for b in boxes)
-    x1 = max(b[2] for b in boxes)
-    y1 = max(b[3] for b in boxes)
-    cw, ch = x1 - x0, y1 - y0
+    # Кадры делим не по сетке, а по самим фигурам: куски (копьё, хвост), что залезли
+    # в соседнюю клетку, остаются у своей фигуры — так картинка не двоится
+    w, h = src.size
+    px0 = src.load()
+    comp = {}
+    comps = []
+    for y in range(h):
+        for x in range(w):
+            if px0[x, y][3] and (x, y) not in comp:
+                cid = len(comps)
+                pts = []
+                st = [(x, y)]
+                comp[(x, y)] = cid
+                while st:
+                    cx, cy = st.pop()
+                    pts.append((cx, cy))
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            q = (cx + dx, cy + dy)
+                            if 0 <= q[0] < w and 0 <= q[1] < h and q not in comp and px0[q][3]:
+                                comp[q] = cid
+                                st.append(q)
+                comps.append(pts)
+    big = sorted(range(len(comps)), key=lambda i: -len(comps[i]))[:FRAMES]
+    big.sort(key=lambda i: sum(p[0] for p in comps[i]) / len(comps[i]))
+    centers = [sum(p[0] for p in comps[i]) / len(comps[i]) for i in big]
+    groups = [[] for _ in big]
+    for i, pts in enumerate(comps):
+        if len(pts) < 3 and i not in big:
+            continue
+        mx = sum(p[0] for p in pts) / len(pts)
+        k = min(range(len(big)), key=lambda j: abs(centers[j] - mx))
+        groups[k] += pts
+    frames = []
+    for g in groups:
+        xs = [p[0] for p in g]
+        ys = [p[1] for p in g]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs) + 1, max(ys) + 1
+        fr = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+        fp = fr.load()
+        for (x, y) in g:
+            fp[x - x0, y - y0] = px0[x, y]
+        sx = n = 0
+        for (x, y) in g:
+            if y - y0 >= (y1 - y0) // 3:
+                sx += x - x0
+                n += 1
+        frames.append((fr, sx / max(1, n)))
+    left = max(c for _, c in frames)
+    right = max(f.width - c for f, c in frames)
+    cw = int(left + right) + 2
+    ch = max(f.height for f, _ in frames)
     sheet = Image.new("RGBA", (cw * FRAMES, ch), (0, 0, 0, 0))
-    for i in range(FRAMES):
-        sheet.alpha_composite(src.crop((i * fw + x0, y0, i * fw + x1, y1)), (i * cw, 0))
+    for i, (fr, c) in enumerate(frames):
+        sheet.alpha_composite(fr, (i * cw + int(round(left - c)) + 1, ch - fr.height))
     os.makedirs(OUT, exist_ok=True)
     sheet.save(os.path.join(OUT, name + ".png"))
     masks(sheet, name).save(os.path.join(OUT, name + "_mask.png"))

@@ -588,10 +588,64 @@ func _make_subs(world: Dictionary) -> void:
 	for p in P:
 		total += p.cells
 	var avg := float(total) / maxi(1, P.size())
+	# Сколько шагов от каждой клетки до края её области: города и деревни ставим не у самой границы
+	var bd := PackedInt32Array()
+	bd.resize(N)
+	bd.fill(-1)
+	var front: Array = []
+	for i in N:
+		var pi := po[i]
+		if pi < 0:
+			continue
+		var x := i % W
+		var edge := x == 0 or x == W - 1 or i < W or i >= N - W
+		if not edge:
+			for j in [i - 1, i + 1, i - W, i + W]:
+				if po[j] != pi:
+					edge = true
+					break
+		if edge:
+			bd[i] = 0
+			front.append(i)
+	var dstep := 0
+	while front.size() > 0:
+		dstep += 1
+		var nxt: Array = []
+		for i: int in front:
+			var x: int = i % W
+			for j: int in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+				if j >= 0 and j < N and bd[j] < 0 and po[j] == po[i]:
+					bd[j] = dstep
+					nxt.append(j)
+		front = nxt
 	var subs: Array = []
 	var seeds_of: Array = []
 	for p in P:
-		var cl: PackedInt32Array = cells_of[p.id]
+		var cl_all: PackedInt32Array = cells_of[p.id]
+		var maxd := 0
+		var sx := 0.0
+		var sy := 0.0
+		for c in cl_all:
+			maxd = maxi(maxd, bd[c])
+			sx += c % W
+			sy += c / W
+		var need := clampi(int(maxd * 0.4), 1, 4)
+		var cl := PackedInt32Array()
+		for c in cl_all:
+			if bd[c] >= need:
+				cl.append(c)
+		if cl.is_empty():
+			cl = cl_all
+		# Главный город — у середины области, чуть в сторону наугад
+		var cxm := sx / maxf(1.0, cl_all.size()) + rng.randf_range(-0.3, 0.3) * maxd
+		var cym := sy / maxf(1.0, cl_all.size()) + rng.randf_range(-0.3, 0.3) * maxd
+		var city_c: int = cl[0]
+		var city_d := INF
+		for c in cl:
+			var dd := Vector2(c % W - cxm, c / W - cym).length_squared() - bd[c] * 0.5
+			if dd < city_d:
+				city_d = dd
+				city_c = c
 		# В области 5–7 провинций, смотря по её размеру; на малых островах меньше
 		var k := 5
 		if p.cells > avg * 1.35:
@@ -600,7 +654,7 @@ func _make_subs(world: Dictionary) -> void:
 			k = 6
 		if p.cells < avg * 0.35:
 			k = clampi(int(p.cells / 22), 1, 4)
-		var chosen: Array = [p.y * W + p.x]
+		var chosen: Array = [city_c]
 		var stepc := maxi(1, cl.size() / 300)
 		while chosen.size() < k:
 			var best := -1

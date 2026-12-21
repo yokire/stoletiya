@@ -1090,6 +1090,40 @@ func path_hours(path: Array, from: int) -> float:
 
 func order_move(a: Dictionary, dest: int) -> Dictionary:
 	var start: int = a.at
+	# Войско уже в пути между поселениями: новый приказ — с того места, где оно стоит сейчас.
+	# Либо идёт дальше к следующему поселению, либо разворачивается назад — что быстрее
+	if not a.path.is_empty() and float(a.prog) > 0.0:
+		var nxt: int = a.path[0]
+		var e: float = maxf(1.0, float(a.edge))
+		var done: float = clampf(float(a.prog), 0.0, e)
+		var best_cost := INF
+		var best_path: Array = []
+		var back := false
+		# вперёд
+		var pf: Array = [] if dest == nxt else find_path(a.owner, nxt, dest)
+		if dest == nxt or not pf.is_empty():
+			best_cost = (e - done) + (path_hours(pf, nxt) if not pf.is_empty() else 0.0)
+			best_path = [nxt] + pf
+		# назад
+		var pb: Array = [] if dest == start else find_path(a.owner, start, dest)
+		if dest == start or not pb.is_empty():
+			var cb: float = done + (path_hours(pb, start) if not pb.is_empty() else 0.0)
+			if cb < best_cost:
+				best_cost = cb
+				best_path = [start] + pb
+				back = true
+		if best_path.is_empty():
+			var o2: int = w["provinces"][w["subs"][dest].region].owner
+			if o2 >= 0 and o2 != a.owner and not at_war(a.owner, o2) and not allied(a.owner, o2):
+				return {"ok": false, "why": "С этой страной нет войны. Сначала объявите войну в «Дипломатии»."}
+			return {"ok": false, "why": "Туда не пройти по суше."}
+		if back:
+			# Разворот на месте: та же дорога, но в обратную сторону
+			a.at = nxt
+			a.edge = edge_hours(nxt, start)
+			a.prog = maxf(0.0, a.edge * (1.0 - done / e))
+		a.path = best_path
+		return {"ok": true, "hours": best_cost}
 	var path := find_path(a.owner, start, dest)
 	if path.is_empty():
 		var o: int = w["provinces"][w["subs"][dest].region].owner
@@ -2576,12 +2610,15 @@ func apply_save(s: Dictionary) -> void:
 		p.mine = int(d[7]) if d.size() > 7 else 0
 	for sb in w["subs"]:
 		sb.occ = -1
+	var ns: int = w["subs"].size()
 	for o in s.occ:
-		w["subs"][int(o[0])].occ = int(o[1])
+		if int(o[0]) < ns:
+			w["subs"][int(o[0])].occ = int(o[1])
 	for sb in w["subs"]:
 		sb.ruin = 0.0
 	for r in s.get("ruins", []):
-		w["subs"][int(r[0])].ruin = float(r[1])
+		if int(r[0]) < ns:
+			w["subs"][int(r[0])].ruin = float(r[1])
 	var arm: Array = []
 	for a in s.armies:
 		a.id = int(a.id)
@@ -2594,6 +2631,9 @@ func apply_save(s: Dictionary) -> void:
 		for x in a.path:
 			path.append(int(x))
 		a.path = path
+		# Сохранение со старой картой: войско с чужим номером поселения не грузим
+		if a.at >= ns or path.any(func(v): return v >= ns):
+			continue
 		arm.append(a)
 	w["armies"] = arm
 	for k in ["next_army", "rel", "wars", "allies", "naps", "truces", "trades", "pending", "log", "log_total", "turn"]:
@@ -2627,6 +2667,8 @@ func apply_save(s: Dictionary) -> void:
 			sb.bld = []
 			sb.cons = null
 		for e in s.bld:
+			if int(e[0]) >= w["subs"].size():
+				continue
 			var sb: Dictionary = w["subs"][int(e[0])]
 			var list: Array = []
 			for b in e[1]:
