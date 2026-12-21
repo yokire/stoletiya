@@ -136,6 +136,7 @@ func _self_test() -> void:
 					for ek in Sim.EST_ORDER:
 						el.append("%s %d/%d%%" % [ek.substr(0, 4), int(n.estates[ek].loy), int(round(float(n.estates[ek].share) * 100))])
 					print("   сословия: ", " ".join(el), " мятежей ", game.sim.provinces_of(n.id).filter(func(q): return q.get("revolt")).size(), " привилегий ", n.get("privileges", {}).size())
+				print("   замысел: ", n.get("strategy", "-"), " торговых войн ", n.get("tariff_vs", {}).size(), " субсидий ", n.get("subsidies", []).size(), " зависимость ", n.get("dep", {}))
 				print("   гильдии: ", Sim.GUILDS.keys().filter(func(gk): return game.sim.guild_status(n, gk) != "").map(func(gk): return gk + ":" + game.sim.guild_status(n, gk)), " компаний ", n.get("companies", []).size(), " вложений наших ", game.sim.investments_of(n.id, false).size(), " чужих ", game.sim.investments_of(n.id, true).size())
 				print("   казна: цены ", snappedf(float(n.get("price_lvl", 1.0)), 0.01), " монета ", n.get("coin", 1.0), " займов ", n.get("loans", []).size(), " долг ", int(game.sim.debt_of(n.id)), " доверие ", game.sim.credit_grade(n.id), " банкротств ", n.get("defaults", 0), " налоги ", n.get("tax_k", 1.0), " за год ", int(game.economy(n.id).net))
 	if years > 0 or OS.has_environment("STOLETIYA_ROUTES"):
@@ -304,7 +305,13 @@ func _self_test() -> void:
 		_select_armies([])
 		map.fit_view()
 		var tid := int(OS.get_environment("STOLETIYA_ID")) if OS.has_environment("STOLETIYA_ID") else 0
+		if OS.has_environment("STOLETIYA_TAB"):
+			nation_tab[tid] = OS.get_environment("STOLETIYA_TAB")
 		_open_panel("nation", tid)
+		if OS.has_environment("STOLETIYA_SCROLL"):
+			for _i in 4:
+				await get_tree().process_frame
+			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 		return
 	if what == "build":
 		_select_armies([])
@@ -1180,11 +1187,69 @@ func _nation_head(id: int, right := "") -> void:
 	v.add_child(nm)
 	var gov: Dictionary = WorldGen.GOVS[n.gov]
 	v.add_child(_note(gov.name + " · " + PixelTroops.STYLE_NAMES[PixelTroops.style_of(n)] + " · " + gov.note))
+	if id != game.player and n.has("strategy"):
+		var stg: Dictionary = Sim.STRATEGIES[game.sim.strategy_of(id)]
+		v.add_child(_note("Замысел: %s — %s." % [stg.name.to_lower(), stg.desc], Color("#ffd84a")))
 	h.add_child(v)
 	if right != "":
 		h.add_child(UiTheme.label(right, 16, _rel_color(game.sim.rel(game.player, id))))
 	side_body.add_child(h)
 	side_body.add_child(HSeparator.new())
+
+
+## Хозяйственные связи с другой страной: кто от кого зависит, торговая война, субсидия, займ, давление
+func _econ_links(box: VBoxContainer, me: int, id: int) -> void:
+	var sim := game.sim
+	box.add_child(UiTheme.group_icon("Хозяйственные связи", "trade"))
+	var d_me := sim.depends(me, id)
+	var d_them := sim.depends(id, me)
+	box.add_child(UiTheme.row("Ваша торговля с ними", "%d%% всей вашей" % int(round(d_me * 100))))
+	box.add_child(UiTheme.row("Их торговля с вами", "%d%% всей их" % int(round(d_them * 100))))
+	if d_them >= 0.18:
+		box.add_child(_note("Они зависят от вас: на вас не нападут, и можно потребовать уступок.", Color("#7fd38a")))
+	elif d_me >= 0.18:
+		box.add_child(_note("Вы зависите от них: они могут потребовать от вас уступок под угрозой эмбарго.", Color("#ffb070")))
+	if sim.trade_war(id, me):
+		box.add_child(_note("Они ведут с вами торговую войну: ваши товары облагают особой пошлиной 25%.", Color("#ff8a7a")))
+	var g := _grid2()
+	box.add_child(g)
+	if sim.trade_war(me, id):
+		g.add_child(_fit(_btn("Кончить торговую войну", func():
+			sim.set_trade_war(me, id, false)
+			_after_action())))
+	else:
+		g.add_child(_fit(_danger(_btn("Торговая война", func():
+			sim.set_trade_war(me, id, true)
+			_after_action(), false, sim.embargoed(me, id)))))
+	var sd := sim.subsidy_of(me, id)
+	var amt := roundf(maxf(10.0, float(world["nations"][me].gold) * 0.01))
+	if sd.is_empty():
+		g.add_child(_fit(_btn("Субсидия %s/мес" % _fmt(amt), func():
+			sim.start_subsidy(me, id, amt)
+			_after_action(), false, sim.at_war(me, id))))
+	else:
+		g.add_child(_fit(_btn("Снять субсидию", func():
+			sim.stop_subsidy(me, id)
+			_after_action())))
+	g.add_child(_fit(_btn("Дать в долг 500", func():
+		var r := sim.lend_to(me, id, 500.0)
+		toast("Займ выдан под %d%%." % int(round(sim.lend_rate(me, id) * 100)) if r.ok else r.why)
+		_after_action(), false, float(world["nations"][me].gold) < 500)))
+	var pchk := sim.pressure_ok(me, id)
+	var pb := _btn("Потребовать уступок", func():
+		var r := sim.econ_pressure(me, id)
+		if not r.ok:
+			toast(r.why)
+		elif r.get("yield", false):
+			toast("Уступили: %d монет и без пошлин для ваших купцов." % int(r.amount))
+		else:
+			toast("Отказали. Отношения испорчены.")
+		_after_action(), false, not pchk.ok)
+	pb.tooltip_text = "" if pchk.ok else pchk.why
+	g.add_child(_fit(pb))
+	if not sd.is_empty():
+		box.add_child(_note("Вы платите им %s в месяц, ещё %d мес. Отношения растут." % [_fmt(sd.amount), int(sd.left)]))
+	box.add_child(_note("Торговая война — особая пошлина 25%% на их товары. Субсидия — деньги каждый месяц два года, отношения растут. Займ под %d%% на 5 лет, если им нужны деньги. Уступок можно требовать, если они ведут с вами пятую часть торговли." % int(round(sim.lend_rate(me, id) * 100))))
 
 
 func _rel_color(r: int) -> Color:
@@ -2794,6 +2859,31 @@ func _panel_diplomacy() -> void:
 		elif game.sim.are_neighbors(me, n.id):
 			gi = 2
 		groups[gi][1].append(n)
+	# Богатейшие страны и их замыслы
+	var rich: Array = world["nations"].filter(func(x): return x.alive)
+	rich.sort_custom(func(a, b): return game.sim.econ_power(a.id) > game.sim.econ_power(b.id))
+	side_body.add_child(UiTheme.group_icon("Богатейшие страны", "coins"))
+	for i in mini(6, rich.size()):
+		var rn: Dictionary = rich[i]
+		var rh := HBoxContainer.new()
+		rh.add_theme_constant_override("separation", 6)
+		rh.add_child(UiTheme.label("%d." % (i + 1), 14, UiTheme.MUTED))
+		var rf := FlagRect.new().setup(world, rn.id, Vector2(27, 18))
+		rf.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		rh.add_child(rf)
+		var st_txt: String = "вы" if rn.id == me else Sim.STRATEGIES[game.sim.strategy_of(rn.id)].name.to_lower()
+		var rl := UiTheme.label("%s · %s" % [rn.base, st_txt], 14, Color("#ffd84a") if rn.id == me else UiTheme.TEXT)
+		rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rh.add_child(rl)
+		rh.add_child(UiTheme.label(_fmt(game.sim.econ_power(rn.id)), 14, UiTheme.MUTED))
+		side_body.add_child(rh)
+	var wars_t: Array = []
+	for a in world["nations"]:
+		for k in a.get("tariff_vs", {}):
+			if a.alive and world["nations"][int(k)].alive:
+				wars_t.append("%s → %s" % [a.base, world["nations"][int(k)]["base"]])
+	if wars_t.size() > 0:
+		side_body.add_child(_note("Торговые войны: " + ", ".join(wars_t) + ".", Color("#ffb070")))
 	# Союзы мира с названиями
 	var blocs: Array = world.get("blocs", [])
 	if blocs.size() > 0:
@@ -2961,6 +3051,7 @@ func _panel_nation(id: int) -> void:
 				box.add_child(_danger(PixelIcons.on(_btn("Ввести эмбарго", func():
 					sim.set_embargo(me, id, true)
 					_after_action()), "war")))
+			_econ_links(box, me, id)
 		"union":
 			if sim.allied(me, id):
 				box.add_child(_note("Вы союзники: защищаете друг друга."))
@@ -3053,6 +3144,8 @@ func _show_pending() -> void:
 	h.add_theme_constant_override("separation", 10)
 	h.add_child(FlagRect.new().setup(world, int(r.from), Vector2(30, 20)))
 	texts["marriage"] = "предлагает свадьбу: наследник женится на принцессе вашего дома. Отношения станут намного лучше."
+	if r.type == "econ_demand":
+		texts["econ_demand"] = "пользуется тем, что вы много торгуете с ней, и требует %d монет и снятия пошлин с её купцов. Если откажете, она объявит эмбарго или торговую войну." % int(r.get("amount", 0))
 	if r.type == "invest":
 		var ibld := String(r.get("bld", ""))
 		var isb: Dictionary = world["subs"][int(r.get("sub", 0))]
@@ -3067,7 +3160,7 @@ func _show_pending() -> void:
 	hb.add_theme_constant_override("separation", 8)
 	dialog_box.add_child(hb)
 	hb.add_child(_fit(_btn("Отказать", func(): _answer(false))))
-	hb.add_child(_fit(_btn("Заплатить" if r.type == "tribute" else "Согласиться", func(): _answer(true), true)))
+	hb.add_child(_fit(_btn("Заплатить" if r.type in ["tribute", "econ_demand"] else "Согласиться", func(): _answer(true), true)))
 	dialog_box.add_child(_note("Пока вы не ответите, время стоит."))
 
 

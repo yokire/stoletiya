@@ -774,6 +774,9 @@ func economy(id: int) -> Dictionary:
 	for ln in n.get("loans", []):
 		debt_pay += float(ln.pay) * 12.0
 	var schol := 40.0 * pl if priv.has("scholars") else 0.0
+	var subs_y := 0.0
+	for sd in n.get("subsidies", []):
+		subs_y += float(sd.amount) * 12.0
 	var upkeep := army_upk + b_upk * pl + wages * pl + court + debt_pay + schol
 	var barr: int = bc.get("barracks", 0)
 	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
@@ -786,7 +789,7 @@ func economy(id: int) -> Dictionary:
 		"div": float(tm.get("div", 0)) * 12.0, "inv_in": float(tm.get("inv_in", 0)) * 12.0, "inv_out": float(tm.get("inv_out", 0)) * 12.0,
 		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
 		"taxes": taxes, "army_upk": army_upk, "court": court, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
-		"price_lvl": pl, "debt": debt_of(id),
+		"price_lvl": pl, "debt": debt_of(id), "subsidies": subs_y,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -1557,6 +1560,23 @@ func answer_pending(i: int, yes: bool) -> void:
 	w["pending"].remove_at(i)
 	if not nation(r.from).alive:
 		return
+	if r.type == "econ_demand":
+		var from := int(r.from)
+		if yes:
+			var g := minf(float(r.get("amount", 0)), maxf(0.0, float(nation(game.player).gold)))
+			nation(game.player).gold = float(nation(game.player).gold) - g
+			nation(from).gold = float(nation(from).gold) + g
+			nation(game.player)["exempt"] = nation(game.player).get("exempt", {})
+			nation(game.player).exempt[str(from)] = true
+			add_rel(from, game.player, 10)
+			add_log("Вы уступили стране %s: заплатили %d монет и сняли пошлины с её купцов." % [nation(from).name, int(g)], "dip", [from, game.player])
+		else:
+			add_rel(from, game.player, -15)
+			if randf() < 0.5:
+				set_embargo(from, game.player, true)
+			else:
+				set_trade_war(from, game.player, true)
+		return
 	if r.type == "invest":
 		if yes:
 			_place_investment(int(r.from), game.player, int(r.sub), String(r.bld))
@@ -1777,6 +1797,9 @@ func region_ruin(p: Dictionary) -> float:
 
 
 func _year() -> void:
+	for n in w["nations"]:
+		if n.alive and n.id != game.player and (not n.has("strategy") or randf() < 0.12):
+			_pick_strategy(n)
 	for n in w["nations"]:
 		if not n.alive:
 			continue
@@ -2275,12 +2298,16 @@ func _ai_diplomacy(id: int) -> void:
 		elif not allied(id, m.id) and rel(id, m.id) >= 55 and randf() < 0.3 and m.id != game.player:
 			propose("alliance", id, m.id)
 	# Война со слабым соседом
-	if randf() < n.aggr * 0.6 and float(n.weary) < 20:
+	_ai_econ_diplomacy(n)
+	if randf() < n.aggr * 0.6 * float(STRATEGIES[strategy_of(id)].war) and float(n.weary) < 20:
 		var my := strength(id)
 		var best := -1
 		var best_v := 0.0
 		for m in neighbors:
 			if not can_declare(id, m.id).ok or rel(id, m.id) > 10:
+				continue
+			# кто кормит и одевает страну, на того не нападают
+			if depends(id, m.id) > 0.18 and randf() < 0.7:
 				continue
 			var their := strength(m.id)
 			for al in allies_of(m.id):
@@ -2770,6 +2797,9 @@ func _ai_build(id: int) -> void:
 		["market", "farm", "extract", "mill", "bakery", "pasture", "weaver", "tavern", "sawmill", "carpenter", "mine", "smelter", "toolsmith", "quarry", "fishery", "tailor", "tannery", "hunt", "vineyard", "winery", "smithy", "warehouse", "treasury", "townhall", "trade_port", "caravanserai", "stud", "guild", "bank", "wall_wood", "armory", "shipyard", "lighthouse", "barracks"]
 	# в мир купцы смотрят на рынок: ставят мастерскую, чей товар сейчас дороже всего окупается
 	var hot := "" if war else _ai_hot_workshop(n)
+	var sfav: Array = STRATEGIES[strategy_of(id)].build
+	if hot == "" and not war and randf() < 0.35:
+		hot = sfav.pick_random()
 	if hot == "" and not war:
 		hot = _ai_trade_build(n)
 	for _try in 8:
@@ -2965,9 +2995,14 @@ func can_trade(a: int, b: int) -> bool:
 
 ## Пошлина, которую платит продавец seller, продавая в страну buyer
 func duty_rate(seller: int, buyer: int) -> float:
-	if seller < 0 or buyer < 0 or trading(seller, buyer) or same_union(seller, buyer):
+	if seller < 0 or buyer < 0:
 		return 0.0
-	return tariff_of(buyer)
+	var extra := float(nation(buyer).get("tariff_vs", {}).get(str(seller), 0.0))
+	if nation(buyer).get("exempt", {}).has(str(seller)):
+		return extra
+	if trading(seller, buyer) or same_union(seller, buyer):
+		return extra
+	return tariff_of(buyer) + extra
 
 
 ## Запрет игрока (или ИИ) на ввоз или вывоз товара: "" — можно, "no_export", "no_import"
@@ -3193,6 +3228,7 @@ func _market_month() -> void:
 		m.hist = h
 	_companies_month()
 	_investments_month()
+	_dependency_month()
 	_ai_market()
 
 
@@ -3203,8 +3239,8 @@ func _ai_market() -> void:
 	for n in w["nations"]:
 		if not n.alive or n.id == game.player:
 			continue
-		if not n.has("tariff"):
-			n.tariff = clampf(0.05 + float(n.get("caution", 0.5)) * 0.2, 0.0, TARIFF_MAX)
+		var stg: Dictionary = STRATEGIES[strategy_of(n.id)]
+		n.tariff = clampf(lerpf(float(n.get("tariff", 0.1)), float(stg.tariff), 0.3), 0.0, TARIFF_MAX)
 		# торговый союз с близким торговым партнёром
 		if union_of(n.id) < 0 or randf() < 0.3:
 			for m in partners_of(n.id):
@@ -4043,6 +4079,21 @@ func _finance_month(n: Dictionary, eco: Dictionary) -> void:
 		for a in armies_of(n.id):
 			if a.units > 2 and randf() < (1.0 - ak) * 0.25:
 				a.units -= 1
+	# субсидии союзникам
+	var subs: Array = n.get("subsidies", [])
+	for i in range(subs.size() - 1, -1, -1):
+		var sd: Dictionary = subs[i]
+		var to := int(sd.to)
+		if not nation(to).alive or at_war(n.id, to):
+			subs.remove_at(i)
+			continue
+		n.gold = float(n.gold) - float(sd.amount)
+		nation(to).gold = float(nation(to).gold) + float(sd.amount)
+		if int(sd.left) % 3 == 0:
+			add_rel(n.id, to, 1)
+		sd.left = int(sd.left) - 1
+		if int(sd.left) <= 0:
+			subs.remove_at(i)
 	# займы
 	var lns: Array = n.get("loans", [])
 	for i in range(lns.size() - 1, -1, -1):
@@ -4842,7 +4893,7 @@ func _investments_month() -> void:
 	if int(w["turn"]) % 3 != 0:
 		return
 	for n in w["nations"]:
-		if not n.alive or n.id == game.player or float(n.gold) < 2500 or randf() > 0.15:
+		if not n.alive or n.id == game.player or float(n.gold) < 2500 or randf() > 0.15 * float(STRATEGIES[strategy_of(n.id)].invest):
 			continue
 		var hosts: Array = w["nations"].filter(func(m): return m.alive and m.id != n.id and rel(n.id, m.id) >= 25 and not at_war(n.id, m.id))
 		if hosts.is_empty():
@@ -4866,3 +4917,253 @@ func _investments_month() -> void:
 		var host2 := int(iv.host)
 		if host2 != game.player and rel(host2, int(iv.inv)) <= -50 and randf() < 0.1:
 			nationalize(host2, iv)
+
+
+
+# ---------- Дипломатия через хозяйство и замыслы ИИ ----------
+## Каждая страна ИИ живёт по замыслу: торговец, завоеватель, мастеровой, ростовщик или затворник.
+## Замысел задаёт пошлины, что строить, как часто воевать, вкладываться и давать в долг; раз в
+## несколько лет его меняют по обстановке. Торговля связывает страны: кто покупает у соседа треть
+## ввоза, тот на него не нападает, а сосед может давить на него — требовать денег и снятия пошлин
+## под угрозой эмбарго. Торговая война — особая пошлина против одной страны. Субсидия — деньги
+## союзнику каждый месяц, отношения растут. Можно дать в долг другой стране.
+
+const STRATEGIES := {
+	"merchant": {"name": "Торговец", "desc": "низкие пошлины, торговые компании и союзы, войн избегает",
+		"tariff": 0.05, "war": 0.5, "invest": 1.0, "lend": 0.5, "build": ["market", "trade_port", "warehouse", "caravanserai", "guild"]},
+	"conqueror": {"name": "Завоеватель", "desc": "копит войско и оружие, давит на соседей",
+		"tariff": 0.15, "war": 1.8, "invest": 0.3, "lend": 0.2, "build": ["barracks", "armory", "smithy", "stud", "wall_wood"]},
+	"industrial": {"name": "Мастеровой", "desc": "строит мастерские, защищает своих мастеров пошлинами",
+		"tariff": 0.25, "war": 0.8, "invest": 0.7, "lend": 0.3, "build": ["weaver", "tailor", "smelter", "toolsmith", "carpenter", "mill", "bakery"]},
+	"banker": {"name": "Ростовщик", "desc": "копит золото, даёт в долг и вкладывается в чужие мастерские",
+		"tariff": 0.1, "war": 0.6, "invest": 2.0, "lend": 1.5, "build": ["bank", "treasury", "guild", "market"]},
+	"isolation": {"name": "Затворник", "desc": "высокие пошлины, живёт своим, не любит чужих купцов",
+		"tariff": 0.35, "war": 0.9, "invest": 0.2, "lend": 0.1, "build": ["farm", "pasture", "mill", "weaver", "monastery"]},
+}
+
+
+func strategy_of(id: int) -> String:
+	var s := String(nation(id).get("strategy", ""))
+	return s if STRATEGIES.has(s) else "merchant"
+
+
+func _pick_strategy(n: Dictionary) -> void:
+	var tm: Dictionary = n.get("trade_m", {})
+	var vol := float(tm.get("export", 0)) + float(tm.get("import", 0))
+	var inc := maxf(1.0, float(n.get("last_income", 300.0)) / 12.0)
+	var sc := {
+		"merchant": vol / inc * 2.0 + partners_of(n.id).size() * 0.4 + (1.0 if trade_port(n.id) >= 0 else 0.0),
+		"conqueror": float(n.get("aggr", 0.5)) * 3.0 + float(strength(n.id)) / maxf(1.0, float(n.get("last_income", 300.0))) * 2.0,
+		"industrial": float(n.get("eco_m", {}).get("workers", 0)) / 300.0 + (1.0 if n.gov == "monarchy" else 0.0),
+		"banker": float(n.gold) / 1500.0 + (1.5 if n.gov == "republic" else 0.0),
+		"isolation": float(n.get("caution", 0.5)) * 2.0 + (1.5 if partners_of(n.id).size() == 0 else 0.0),
+	}
+	var best := "merchant"
+	var bv := -1.0
+	for k in sc:
+		var v := float(sc[k]) * randf_range(0.7, 1.3)
+		if v > bv:
+			bv = v
+			best = k
+	if String(n.get("strategy", "")) != best:
+		if n.has("strategy"):
+			add_log("%s меняет замысел: теперь %s." % [n.name, STRATEGIES[best].name.to_lower()], "dip", [n.id])
+		n.strategy = best
+
+
+## Какую долю торговли страна a ведёт со страной b (сглажено по месяцам)
+func depends(a: int, b: int) -> float:
+	return float(nation(a).get("dep", {}).get(str(b), 0.0))
+
+
+func _dependency_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var pt: Dictionary = n.get("trade_m", {}).get("partners", {})
+		var tot := 0.0
+		for k in pt:
+			tot += float(pt[k])
+		var ext := float(n.get("trade_m", {}).get("ext", 0.0))
+		tot += ext
+		var dp: Dictionary = n.get("dep", {})
+		var keys := {}
+		for k in dp:
+			keys[str(k)] = true
+		for k in pt:
+			keys[str(k)] = true
+		for k in keys:
+			var share := float(pt.get(int(k), pt.get(k, 0.0))) / tot if tot > 0 else 0.0
+			var v := lerpf(float(dp.get(k, 0.0)), share, 0.15)
+			if v < 0.005:
+				dp.erase(k)
+			else:
+				dp[k] = snappedf(v, 0.001)
+		n.dep = dp
+	# крепкие связи сближают страны
+	if int(w["turn"]) % 3 == 0:
+		for a in w["nations"]:
+			for k in a.get("dep", {}):
+				var b := int(k)
+				if a.id < b and nation(b).alive and depends(a.id, b) > 0.2 and depends(b, a.id) > 0.2:
+					add_rel(a.id, b, 1)
+
+
+func trade_war(a: int, b: int) -> bool:
+	return nation(a).get("tariff_vs", {}).has(str(b))
+
+
+func set_trade_war(a: int, b: int, on: bool) -> void:
+	var n := nation(a)
+	if not n.has("tariff_vs"):
+		n.tariff_vs = {}
+	if on:
+		n.tariff_vs[str(b)] = 0.25
+		add_rel(a, b, -15)
+		_bump_estate(n, "merchants", -5.0)
+		add_log("%s начала торговую войну со страной %s: особая пошлина 25%% на её товары." % [n.name, nation(b).name], "dip", [a, b])
+	else:
+		n.tariff_vs.erase(str(b))
+		add_rel(a, b, 5)
+		add_log("%s закончила торговую войну со страной %s." % [n.name, nation(b).name], "dip", [a, b])
+
+
+func subsidy_of(a: int, b: int) -> Dictionary:
+	for sd in nation(a).get("subsidies", []):
+		if int(sd.to) == b:
+			return sd
+	return {}
+
+
+func start_subsidy(a: int, b: int, amount: float, months := 24) -> bool:
+	var n := nation(a)
+	if not subsidy_of(a, b).is_empty() or at_war(a, b):
+		return false
+	if not n.has("subsidies"):
+		n.subsidies = []
+	n.subsidies.append({"to": b, "amount": amount, "left": months})
+	add_rel(a, b, 5)
+	add_log("%s платит стране %s субсидию: %d монет в месяц." % [n.name, nation(b).name, int(amount)], "dip", [a, b])
+	return true
+
+
+func stop_subsidy(a: int, b: int) -> void:
+	var sd := subsidy_of(a, b)
+	if not sd.is_empty():
+		nation(a).subsidies.erase(sd)
+		add_rel(a, b, -5)
+
+
+## Дать в долг другой стране: возьмёт, если ей нужны деньги и она доверяет
+func lend_rate(lender: int, borrower: int) -> float:
+	return snappedf(0.06 + (100.0 - credit_score(borrower)) * 0.0015 - rel(lender, borrower) * 0.0002, 0.005)
+
+
+func lend_to(lender: int, borrower: int, amount: float) -> Dictionary:
+	var L := nation(lender)
+	var B := nation(borrower)
+	if float(L.gold) < amount:
+		return {"ok": false, "why": "Не хватает монет."}
+	if credit_score(borrower) < 20:
+		return {"ok": false, "why": "Им уже никто не даёт в долг: слишком много долгов или недавнее банкротство."}
+	var need := float(B.gold) < 800 or not enemies_of(borrower).is_empty() or float(economy(borrower).net) < 0
+	if borrower != game.player and (not need or rel(lender, borrower) < -10):
+		return {"ok": false, "why": "%s сейчас не нуждается в займе." % B.name}
+	var ok := take_loan(borrower, {"lender": lender, "name": L.name, "rate": lend_rate(lender, borrower), "max": amount}, amount)
+	return {"ok": ok, "why": "" if ok else "Займ не состоялся."}
+
+
+## Давление: требуем денег и снятия пошлин у того, кто от нас зависит
+func pressure_ok(a: int, b: int) -> Dictionary:
+	if depends(b, a) < 0.18:
+		return {"ok": false, "why": "%s ведёт с вами меньше пятой части торговли: давить нечем." % nation(b).name}
+	if int(w["turn"]) - int(nation(a).get("pressed", {}).get(str(b), -999)) < 60:
+		return {"ok": false, "why": "Вы уже давили на эту страну недавно."}
+	if at_war(a, b):
+		return {"ok": false, "why": "Между вами война."}
+	return {"ok": true}
+
+
+func econ_pressure(a: int, b: int) -> Dictionary:
+	var chk := pressure_ok(a, b)
+	if not chk.ok:
+		return chk
+	var A := nation(a)
+	var B := nation(b)
+	if not A.has("pressed"):
+		A.pressed = {}
+	A.pressed[str(b)] = int(w["turn"])
+	var amount := roundf(maxf(80.0, float(B.gold) * 0.15))
+	var will := depends(b, a) * 120.0 + float(strength(a)) / maxf(1.0, float(strength(b))) * 15.0 - rel(a, b) * -0.2
+	if will > 45.0 + randf() * 30.0:
+		B.gold = float(B.gold) - amount
+		A.gold = float(A.gold) + amount
+		if not B.has("exempt"):
+			B.exempt = {}
+		B.exempt[str(a)] = true
+		add_rel(a, b, -10)
+		add_log("%s уступила давлению страны %s: заплатила %d монет и сняла пошлины с её купцов." % [B.name, A.name, int(amount)], "dip", [a, b])
+		return {"ok": true, "yield": true, "amount": amount}
+	add_rel(a, b, -20)
+	add_log("%s отвергла требования страны %s." % [B.name, A.name], "dip", [a, b])
+	return {"ok": true, "yield": false}
+
+
+func _ai_econ_diplomacy(n: Dictionary) -> void:
+	var stg := strategy_of(n.id)
+	# ответ на торговую войну — своей торговой войной
+	for m in w["nations"]:
+		if m.alive and m.id != n.id and trade_war(m.id, n.id) and not trade_war(n.id, m.id) and randf() < 0.5:
+			set_trade_war(n.id, m.id, true)
+			return
+	# мир налаживается — торговую войну заканчивают
+	for k in n.get("tariff_vs", {}).keys():
+		if rel(n.id, int(k)) > 0 and randf() < 0.3:
+			set_trade_war(n.id, int(k), false)
+			return
+	# мастеровой и затворник ведут торговые войны с недругами
+	if stg in ["industrial", "isolation"]:
+		for m in w["nations"]:
+			if m.alive and m.id != n.id and rel(n.id, m.id) <= -40 and not trade_war(n.id, m.id) and randf() < 0.2:
+				set_trade_war(n.id, m.id, true)
+				return
+	# торговец и ростовщик платят субсидии союзникам на войне
+	if stg in ["merchant", "banker"] and float(n.gold) > 1500:
+		for al in allies_of(n.id):
+			if not enemies_of(al.id).is_empty() and subsidy_of(n.id, al.id).is_empty() and randf() < 0.3:
+				start_subsidy(n.id, al.id, roundf(float(n.gold) * 0.01), 12)
+				return
+	# ростовщик даёт в долг тем, кто в нужде
+	if randf() < 0.15 * float(STRATEGIES[stg].lend) and float(n.gold) > 2500:
+		for m in w["nations"]:
+			if m.alive and m.id != n.id and m.id != game.player and rel(n.id, m.id) >= 0 and float(m.gold) < 300 and credit_score(m.id) >= 30:
+				lend_to(n.id, m.id, 600.0)
+				return
+	# завоеватель и торговец давят на зависимых
+	if stg in ["conqueror", "merchant"] and randf() < 0.15:
+		for m in w["nations"]:
+			if not m.alive or m.id == n.id or not pressure_ok(n.id, m.id).ok or rel(n.id, m.id) > 30:
+				continue
+			if m.id == game.player:
+				var dup := false
+				for r in w["pending"]:
+					if r.type == "econ_demand":
+						dup = true
+				if not dup:
+					if not n.has("pressed"):
+						n.pressed = {}
+					n.pressed[str(m.id)] = int(w["turn"])
+					w["pending"].append({"type": "econ_demand", "from": n.id, "amount": roundf(maxf(80.0, float(m.gold) * 0.12))})
+			else:
+				econ_pressure(n.id, m.id)
+			return
+
+
+## Хозяйственная сила страны: доход и стоимость сделанного за год
+func econ_power(id: int) -> float:
+	var n := nation(id)
+	var made: Dictionary = n.get("eco_m", {}).get("made", {})
+	var v := 0.0
+	for g in made:
+		v += float(made[g]) * price(g)
+	return float(n.get("last_income", 0.0)) + v * 12.0
