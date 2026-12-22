@@ -1,11 +1,15 @@
 class_name Music
 extends Node
-## Фоновая музыка: в мире играют «Мирное королевство» и «Дорога через степь»,
-## в войне — «Знамёна». Пьесы сочинены и сыграны кодом (music_src/make_music.py).
+## Фоновая музыка: главная тема — «March of the Conqueror» (присланная автором игры),
+## в мире по очереди с ней играют «Мирное королевство» и «Дорога через степь»,
+## в войне — «Знамёна» и тот же марш. Свои пьесы сочинены кодом (music_src/make_music.py).
 ## Смена пьес плавная; громкость и «без звука» сохраняются в user://settings.cfg.
 
-const TRACKS := {"peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
-const NAMES := {"peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
+const TRACKS := {"conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
+const NAMES := {"conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
+## Очередь пьес: мирная и военная; кончилась пьеса — играет следующая
+const PEACE_LIST := ["conqueror", "peace", "conqueror", "journey"]
+const WAR_LIST := ["war", "conqueror"]
 const SETTINGS := "user://settings.cfg"
 const FADE := 3.0
 
@@ -20,7 +24,8 @@ var _streams := {}
 var _fade_t := 0.0
 var _new: AudioStreamPlayer
 var _old: AudioStreamPlayer
-var _peace_next := "journey"
+var _pi := 0
+var _wi := 0
 
 
 func _ready() -> void:
@@ -44,7 +49,22 @@ func play_mood(m: String) -> void:
 	if m == mood and current != "":
 		return
 	mood = m
-	_switch("war" if m == "war" else "peace")
+	_switch(_next_track())
+
+
+func _next_track() -> String:
+	var lst: Array = WAR_LIST if mood == "war" else PEACE_LIST
+	for _i in lst.size():
+		var t: String
+		if mood == "war":
+			t = lst[_wi % lst.size()]
+			_wi += 1
+		else:
+			t = lst[_pi % lst.size()]
+			_pi += 1
+		if _streams.has(t) and (t != current or lst.size() == 1):
+			return t
+	return current
 
 
 func _switch(track: String) -> void:
@@ -55,9 +75,11 @@ func _switch(track: String) -> void:
 	var p_new := _b if _new == _a else _a
 	var p_old: AudioStreamPlayer = _new
 	var s: AudioStream = _streams[track]
-	# Мирные пьесы играются по разу и сменяют друг друга, военная — по кругу
+	# Пьесы играются по разу и сменяют друг друга по очереди
 	if s is AudioStreamOggVorbis:
-		(s as AudioStreamOggVorbis).loop = track == "war"
+		(s as AudioStreamOggVorbis).loop = false
+	elif s is AudioStreamMP3:
+		(s as AudioStreamMP3).loop = false
 	p_new.stream = s
 	p_new.volume_db = -80.0
 	p_new.play()
@@ -69,11 +91,10 @@ func _switch(track: String) -> void:
 
 
 func _on_finished(p: AudioStreamPlayer) -> void:
-	if p != _new or mood == "war":
+	if p != _new:
 		return
-	# Мирная пьеса кончилась: следующая мирная
-	var next := _peace_next
-	_peace_next = current
+	# Пьеса кончилась: следующая по очереди
+	var next := _next_track()
 	current = ""
 	_switch(next)
 
