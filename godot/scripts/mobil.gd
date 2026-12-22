@@ -50,7 +50,8 @@ func reserve(p: Dictionary) -> float:
 	# полям нужны руки: часть крестьян не призовёшь никогда
 	var farm_keep := 0.75
 	var ruin = 1.0 - 0.5 * sim.region_ruin(p)
-	return fit * 0.12 * trad * loy * wealth * farm_keep * ruin
+	var keep = 1.0 - sim.occup.ceded_share(p)
+	return fit * 0.12 * trad * loy * wealth * farm_keep * ruin * keep
 
 
 func drawn(p: Dictionary) -> float:
@@ -297,6 +298,11 @@ func month() -> void:
 		# полная мобилизация долго — порядок падает
 		if int(m.level) == 2:
 			n.stability = maxf(0.0, float(n.stability) - 0.4)
+		# усталость от войны: вассалы ропщут
+		var wr := float(n.get("weary", 0.0))
+		if wr > 30.0:
+			for v in sim.court.vassals_of(int(n.id)):
+				v.loy = float(v.loy) - (wr - 30.0) / 40.0
 		if n.id != game.player:
 			_ai(n)
 
@@ -316,7 +322,19 @@ func labor_loss(nid: int) -> float:
 
 
 ## Множители хозяйства от мобилизации: [доход от товаров, налоги]
+var _ek := {}
+
+
 func econ_k(nid: int) -> Array:
+	var t := int(w.get("turn", 0))
+	if _ek.has(nid) and int(_ek[nid][0]) == t:
+		return _ek[nid][1]
+	var v := _econ_k(nid)
+	_ek[nid] = [t, v]
+	return v
+
+
+func _econ_k(nid: int) -> Array:
 	var ll := labor_loss(nid)
 	# небольшая армия почти незаметна, большая — сильно бьёт по полям
 	var hit := clampf(ll * 0.4, 0.0, 0.35)

@@ -213,6 +213,14 @@ func _self_test() -> void:
 		for sid2 in fps[1].subs:
 			if world["subs"][sid2].kind == "village":
 				world["subs"][sid2].occ = game.player
+		for sid3 in fps[0].subs:
+			if world["subs"][sid3].kind == "town":
+				world["subs"][sid3].own = game.player
+		for sid3 in fps[2].subs:
+			if world["subs"][sid3].kind == "village":
+				world["subs"][sid3].own = game.player
+				break
+		sim2.occup.mark_ceded()
 		var myp: Array = sim2.provinces_of(game.player)
 		sim2.occup.hurt(myp[1], {"houses": 0.7, "market": 0.6, "farms": 0.5})
 		world["subs"][myp[1].city].ruin = 0.8
@@ -226,6 +234,12 @@ func _self_test() -> void:
 		map._redraw()
 		dialog.visible = false
 		world["pending"].clear()
+		if OS.has_environment("STOLETIYA_TIP"):
+			camera.position = Vector2(world["subs"][fps[0].city].x, world["subs"][fps[0].city].y) * WorldGen.CELL
+			map.hover_pos = get_viewport().get_visible_rect().size / 2
+			_mouse_ms = Time.get_ticks_msec() - 2000
+			map.hover_ms = _mouse_ms + 10
+			return
 		if OS.has_environment("STOLETIYA_PROV"):
 			_open_panel("province", myp[1].id if OS.get_environment("STOLETIYA_PROV") == "1" else fps[0].id)
 			return
@@ -513,7 +527,101 @@ func _self_test() -> void:
 			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 
 
+var _tip: PanelContainer
+var _tip_l: RichTextLabel
+var _mouse_ms := 0
+var _tip_key := ""
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_mouse_ms = Time.get_ticks_msec()
+		if _tip and _tip.visible:
+			_tip.visible = false
+
+
+## Подсказка над областью: владелец, кто держит, разрушения, люди, хозяйство, гарнизон, резерв, восстановление
+func _update_tip() -> void:
+	if not map or not game or mode != "play" or dialog.visible:
+		if _tip:
+			_tip.visible = false
+		return
+	var now := Time.get_ticks_msec()
+	var over_map: bool = map.hover_ms >= _mouse_ms - 3
+	if not over_map or now - _mouse_ms < 450 or map._dragging:
+		return
+	var pid: int = map.province_at_screen(map.hover_pos)
+	if pid < 0 or not map._explored(pid):
+		return
+	var sid: int = map.sub_at_screen(map.hover_pos)
+	var key := "%d:%d:%d" % [pid, sid, int(world.get("turn", 0))]
+	if _tip and _tip.visible and key == _tip_key:
+		return
+	_tip_key = key
+	if not _tip:
+		_tip = PanelContainer.new()
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.1, 0.08, 0.06, 0.94)
+		sb.border_color = Color("#c9a24a")
+		sb.set_border_width_all(1)
+		sb.set_content_margin_all(8)
+		_tip.add_theme_stylebox_override("panel", sb)
+		_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_tip_l = RichTextLabel.new()
+		_tip_l.bbcode_enabled = true
+		_tip_l.fit_content = true
+		_tip_l.scroll_active = false
+		_tip_l.custom_minimum_size = Vector2(250, 0)
+		_tip_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_tip_l.add_theme_font_size_override("normal_font_size", 13)
+		_tip.add_child(_tip_l)
+		ui.add_child(_tip)
+	var p: Dictionary = world["provinces"][pid]
+	var sim := game.sim
+	var oc = sim.occup
+	var lines: Array = []
+	lines.append("[b][color=#f5c518]%s[/color][/b]" % p.name)
+	if sid >= 0 and world["subs"][sid].region == pid:
+		var sb2: Dictionary = world["subs"][sid]
+		var kn := {"city": "главный город", "town": "посёлок", "village": "деревня"}
+		lines.append("%s — %s" % [sb2.name, kn[sb2.kind]])
+		var so: int = oc.sub_owner(sb2)
+		if so != int(p.owner) and so >= 0:
+			lines.append("поселение принадлежит: %s" % world["nations"][so].base)
+	var vis: bool = map._vis(pid)
+	var o: int = map._owner_of(pid)
+	lines.append("Владелец: %s" % (world["nations"][o].name if o >= 0 else "вольные племена"))
+	if vis and o >= 0:
+		var ctrl: int = oc.controller(p)
+		lines.append("Военный контроль: %s · %s" % [world["nations"][ctrl].base if ctrl >= 0 else "—", oc.status(p)])
+		var lost: float = oc.control_lost(p)
+		if lost > 0.0:
+			lines.append("Под чужим контролем: %d%%" % int(lost * 100))
+		var dm: float = maxf(oc.damage(p), sim.region_ruin(p))
+		lines.append("Разрушения: %d%%%s" % [int(dm * 100), " · идёт восстановление (%d мес.)" % int(p.rebuild) if int(p.get("rebuild", 0)) > 0 else ""])
+		lines.append("Население: %d тыс. · развитие %d" % [int(p.pop * 100 / 1000), int(p.dev)])
+		lines.append("Гарнизон: %s · ополчение %.1f тыс." % ["нет" if int(p.army) <= 0 else "%d тыс." % int(p.army), sim.city_militia(p)])
+		if o == game.player:
+			lines.append("Резерв: можно призвать %d тыс. (призвано %.1f)" % [int(sim.mobil.available(p)), sim.mobil.drawn(p)])
+		var occ: int = oc.occupied_by(p)
+		if occ >= 0:
+			lines.append("Сопротивление: %d из 100" % int(p.get("resist", 0.0)))
+	elif not vis:
+		lines.append("[color=#9a8f7f]Сведения устарели: нет разведки[/color]")
+	_tip_l.text = "\n".join(lines)
+	_tip.reset_size()
+	var vs := get_viewport().get_visible_rect().size
+	var pos: Vector2 = map.hover_pos + Vector2(18, 18)
+	if pos.x + 270 > vs.x:
+		pos.x = map.hover_pos.x - 280
+	if pos.y + _tip.size.y > vs.y - 60:
+		pos.y = vs.y - 60 - _tip.size.y
+	_tip.position = pos
+	_tip.visible = true
+
+
 func _process(delta: float) -> void:
+	_update_tip()
 	if atmo and camera:
 		var am := atmo.material as ShaderMaterial
 		var vs := get_viewport().get_visible_rect().size
@@ -1632,6 +1740,8 @@ func _panel_province(pid: int) -> void:
 	for sid in p.subs:
 		var sb: Dictionary = world["subs"][sid]
 		var state: String = kinds[sb.kind]
+		if int(sb.get("own", -1)) >= 0 and int(sb.own) != int(p.owner):
+			state += ", принадлежит: " + world["nations"][int(sb.own)]["base"]
 		if sb.occ >= 0:
 			state += ", занята: " + world["nations"][sb.occ]["base"]
 		var rowb := Button.new()
@@ -2460,6 +2570,7 @@ func _panel_mobil() -> void:
 
 ## Мирные переговоры: игрок выбирает отдельные области, контрибуцию и вассалитет; видно цену и вероятность согласия
 var _peace_sel := {}
+var _peace_subs := {}
 var _peace_rep := 0
 var _peace_vassal := false
 
@@ -2482,7 +2593,7 @@ func _peace_dialog(foe: int) -> void:
 		for x in row:
 			info.add_child(UiTheme.label(x, 13))
 	dialog_box.add_child(info)
-	dialog_box.add_child(_note("Отметьте области, которые хотите получить. Занятые вами — вдвое дешевле. Можно взять и часть земель страны, не занимая всё."))
+	dialog_box.add_child(_note("Отметьте области целиком или отдельные посёлки и деревни. Занятые вами — дешевле. Главный город области переходит только вместе со всей областью."))
 	var sc := ScrollContainer.new()
 	sc.custom_minimum_size = Vector2(560, 230)
 	var lst := VBoxContainer.new()
@@ -2492,7 +2603,7 @@ func _peace_dialog(foe: int) -> void:
 	provs.sort_custom(func(a, b): return int(oc.occupied_by(a) == me) > int(oc.occupied_by(b) == me) or (oc.occupied_by(a) == oc.occupied_by(b) and oc.demand_cost(a.id, me) < oc.demand_cost(b.id, me)))
 	var total_l := UiTheme.label("", 14, Color("#f5c518"))
 	var upd := func():
-		var t := {"provs": _peace_sel.keys(), "rep": _peace_rep, "vassal": _peace_vassal}
+		var t := {"provs": _peace_sel.keys(), "subs": _peace_subs.keys(), "rep": _peace_rep, "vassal": _peace_vassal}
 		var c: int = oc.treaty_cost(me, foe, t)
 		var ch: float = oc.accept_chance(me, foe, c)
 		total_l.text = "Требования: %d очков из %d · согласятся с вероятностью %d%%" % [c, my_pts, int(ch * 100)]
@@ -2510,6 +2621,23 @@ func _peace_dialog(foe: int) -> void:
 				_peace_sel.erase(pid)
 			upd.call())
 		lst.add_child(cb)
+		# отдельные посёлки и деревни: можно взять часть области
+		for sid in pp.subs:
+			var sbx: Dictionary = world["subs"][sid]
+			if sbx.kind == "city" or int(oc.sub_owner(sbx)) != foe:
+				continue
+			var ssid: int = sid
+			var scb := CheckBox.new()
+			scb.text = "      · %s (%s) — %d очк.%s" % [sbx.name, "посёлок" if sbx.kind == "town" else "деревня", oc.sub_cost(sid, me), " · занята вами" if int(sbx.occ) == me else ""]
+			scb.button_pressed = _peace_subs.has(ssid)
+			scb.add_theme_font_size_override("font_size", 12)
+			scb.toggled.connect(func(on):
+				if on:
+					_peace_subs[ssid] = true
+				else:
+					_peace_subs.erase(ssid)
+				upd.call())
+			lst.add_child(scb)
 	var rh := HBoxContainer.new()
 	rh.add_child(UiTheme.label("Контрибуция:", 13))
 	for m in [0, 12, 24, 36]:
@@ -2534,13 +2662,14 @@ func _peace_dialog(foe: int) -> void:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 8)
 	h.add_child(_fit(_btn("Предложить мир", func():
-		var t := {"provs": _peace_sel.keys(), "rep": _peace_rep, "vassal": _peace_vassal}
+		var t := {"provs": _peace_sel.keys(), "subs": _peace_subs.keys(), "rep": _peace_rep, "vassal": _peace_vassal}
 		var c: int = oc.treaty_cost(me, foe, t)
 		var ch: float = oc.accept_chance(me, foe, c)
 		if randf() < ch:
 			oc.apply_treaty(me, foe, t)
 			toast("Мир подписан на ваших условиях.")
 			_peace_sel.clear()
+			_peace_subs.clear()
 			_peace_rep = 0
 			_peace_vassal = false
 			dialog.visible = false
@@ -4002,7 +4131,7 @@ func _show_pending() -> void:
 		texts["faction"] = ": " + (cr2.faction_text(f) if not f.is_empty() else "клика распалась.")
 	if r.type == "capit":
 		var tm: Dictionary = r.get("terms", {})
-		var nm: Array = tm.get("provs", []).map(func(q): return world["provinces"][int(q)].name)
+		var nm: Array = tm.get("provs", []).map(func(q): return world["provinces"][int(q)].name) + tm.get("subs", []).map(func(q): return world["subs"][int(q)].name)
 		texts["capit"] = "капитулирует и просит мира. Условия: %s%s." % [("вам отходят " + ", ".join(nm)) if nm.size() > 0 else "земель не отдаёт", (", контрибуция на %d мес." % int(tm.get("rep", 0))) if int(tm.get("rep", 0)) > 0 else ""]
 	if r.type == "econ_demand":
 		texts["econ_demand"] = "пользуется тем, что вы много торгуете с ней, и требует %d монет и снятия пошлин с её купцов. Если откажете, она объявит эмбарго или торговую войну." % int(r.get("amount", 0))

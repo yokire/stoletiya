@@ -73,6 +73,80 @@ func status(p: Dictionary) -> String:
 	return "под контролем владельца"
 
 
+# ---------- Поселения другой страны внутри области ----------
+## По мирному договору можно отдать отдельный посёлок или деревню: область остаётся у прежнего хозяина,
+## а это поселение (его земля, люди и доля доходов) — у нового.
+
+func sub_owner(sb: Dictionary) -> int:
+	var o := int(sb.get("own", -1))
+	return o if o >= 0 else int(w["provinces"][sb.region].owner)
+
+
+func sub_weight(p: Dictionary, sb: Dictionary) -> float:
+	if sb.kind == "city":
+		return 0.4
+	if sb.kind == "town":
+		return 0.25
+	return 0.35 / maxf(1.0, p.subs.size() - 2.0)
+
+
+var _cver := 0
+var _cmap := {}
+var _cmap_v := -1
+
+
+func mark_ceded() -> void:
+	_cver += 1
+	sim._bdirty = true
+
+
+## Доля области, отданная другим странам (0…1)
+func ceded_share(p: Dictionary) -> float:
+	_build_cmap()
+	return float(_cmap.get("p%d" % int(p.id), 0.0))
+
+
+## Чужие поселения страны: [[область, доля], ...]
+func foreign_parts(nid: int) -> Array:
+	_build_cmap()
+	return _cmap.get(nid, [])
+
+
+func _build_cmap() -> void:
+	if _cmap_v == _cver:
+		return
+	_cmap_v = _cver
+	_cmap.clear()
+	for sb in w["subs"]:
+		var o := int(sb.get("own", -1))
+		if o < 0:
+			continue
+		var p: Dictionary = w["provinces"][sb.region]
+		if o == int(p.owner):
+			sb.own = -1
+			continue
+		var k := sub_weight(p, sb)
+		_cmap["p%d" % int(p.id)] = float(_cmap.get("p%d" % int(p.id), 0.0)) + k
+		if not _cmap.has(o):
+			_cmap[o] = []
+		var found := false
+		for it in _cmap[o]:
+			if int(it[0]) == int(p.id):
+				it[1] = float(it[1]) + k
+				found = true
+		if not found:
+			_cmap[o].append([int(p.id), k])
+
+
+func sub_cost(sid: int, winner: int) -> int:
+	var sb: Dictionary = w["subs"][sid]
+	var p: Dictionary = w["provinces"][sb.region]
+	var c := float(demand_cost(p.id, winner)) * sub_weight(p, sb) * 1.15
+	if int(sb.occ) == winner:
+		c *= 0.7
+	return maxi(2, int(round(c)))
+
+
 func is_free_city(nid: int) -> bool:
 	if nid < 0:
 		return false
@@ -218,7 +292,29 @@ func set_adm(p: Dictionary, kind: String) -> Dictionary:
 
 
 ## Доход оккупанта с занятых областей (сборы, поборы)
+var _oi := {}
+var _oi_t := -1
+
+
+## Доход оккупанта (считается раз в месяц для всех стран сразу)
 func occ_income(nid: int) -> float:
+	var t := int(w.get("turn", 0))
+	if _oi_t != t:
+		_oi_t = t
+		_oi.clear()
+		for p in w["provinces"]:
+			var by := occupied_by(p)
+			if p.owner >= 0 and by >= 0:
+				_oi[by] = float(_oi.get(by, 0.0)) + _occ_inc_one(p)
+	return float(_oi.get(nid, 0.0))
+
+
+func _occ_inc_one(p: Dictionary) -> float:
+	var A: Dictionary = ADM[String(p.get("adm", "military"))]
+	return float(p.dev) * 14.0 * 0.35 * float(A.income) * (1.0 - float(p.get("resist", 0.0)) / 150.0) * (1.0 - 0.5 * damage(p)) - float(A.cost) * 12.0
+
+
+func _occ_income_old(nid: int) -> float:
 	var s := 0.0
 	for p in w["provinces"]:
 		if p.owner >= 0 and occupied_by(p) == nid:
@@ -421,6 +517,9 @@ func treaty_cost(winner: int, loser: int, t: Dictionary) -> int:
 	var c := 0
 	for pid in t.get("provs", []):
 		c += demand_cost(int(pid), winner)
+	for sid in t.get("subs", []):
+		if not t.get("provs", []).has(int(w["subs"][int(sid)].region)):
+			c += sub_cost(int(sid), winner)
 	c += reparations_cost(loser, int(t.get("rep", 0)))
 	if t.get("vassal", false):
 		var tot := 0
@@ -443,6 +542,17 @@ func apply_treaty(winner: int, loser: int, t: Dictionary) -> void:
 		sim.capture(int(pid), winner, true)
 		p.ceded = winner
 		p.ceded_t = int(w["turn"])
+	for sid in t.get("subs", []):
+		var sb: Dictionary = w["subs"][int(sid)]
+		var pp: Dictionary = w["provinces"][sb.region]
+		if sb.kind == "city" or pp.owner != loser or t.get("provs", []).has(int(pp.id)) or sub_owner(sb) != loser:
+			continue
+		sb.own = winner
+		sb.occ = -1
+		sb.gar = 0
+		names.append("%s (%s)" % [sb.name, pp.name])
+		sim.changed_sub.emit(sb.id)
+	mark_ceded()
 	var rep := int(t.get("rep", 0))
 	sim.make_peace(winner, loser, true)
 	if rep > 0 and L.alive:
@@ -472,8 +582,19 @@ func auto_terms(winner: int, loser: int) -> Dictionary:
 		if used + c <= av and sim.provinces_of(loser).size() - provs.size() > 1:
 			provs.append(p.id)
 			used += c
+	var subs: Array = []
+	for p in sim.provinces_of(loser):
+		if provs.has(p.id):
+			continue
+		for sid in p.subs:
+			var sb: Dictionary = w["subs"][sid]
+			if sb.kind != "city" and int(sb.occ) == winner and sub_owner(sb) == loser:
+				var c2 := sub_cost(sid, winner)
+				if used + c2 <= av:
+					subs.append(sid)
+					used += c2
 	var rep := clampi(int((av - used) / 0.7), 0, 36)
-	return {"provs": provs, "rep": rep}
+	return {"provs": provs, "subs": subs, "rep": rep}
 
 
 ## Положение страны отчаянное: столица занята, армии нет, народ устал

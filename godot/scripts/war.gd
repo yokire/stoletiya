@@ -740,7 +740,9 @@ func day() -> void:
 		var log_k := 1.0 - clampf((gen_skill(g) - 8.0) * 0.04, -0.2, 0.35) if not g.is_empty() else 1.15
 		if own:
 			a.supply = minf(100.0, float(a.supply) + 8.0)
-			var cap := 60.0 + float(a.exp) * 0.3 + (15.0 if not g.is_empty() else 0.0)
+			# усталая от войны страна: солдаты не верят в победу, дух не поднимается высоко
+			var tired := float(w["nations"][int(a.owner)].get("weary", 0.0)) * 0.35
+			var cap := 60.0 + float(a.exp) * 0.3 + (15.0 if not g.is_empty() else 0.0) - tired
 			if float(a.morale) < cap:
 				a.morale = minf(cap, float(a.morale) + 2.0)
 		else:

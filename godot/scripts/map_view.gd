@@ -456,7 +456,7 @@ var _roles := PackedByteArray()
 ## Палитра для шейдера: строка 0 — цвет хозяина, 1 — код хозяина, туман и роль подсветки, 2 — занятые провинции
 func _build_palette() -> void:
 	var n := maxi(world["provinces"].size(), world["subs"].size())
-	_pal_img = Image.create(n, 3, false, Image.FORMAT_RGBA8)
+	_pal_img = Image.create(n, 5, false, Image.FORMAT_RGBA8)
 	_pal_img.fill(Color(0, 0, 0, 0))
 	for p in world["provinces"]:
 		_write_region(p.id)
@@ -489,6 +489,19 @@ func _write_region(pid: int) -> void:
 	_pal_img.set_pixel(pid, 1, Color((o + 3) / 255.0, fog, role / 4.0, 1.0))
 	var vis := _vis(pid)
 	for sid in world["provinces"][pid].subs:
+		# поселение, отданное другой стране по миру: свой цвет и своя граница
+		var own: int = int(world["subs"][sid].get("own", -1))
+		if own >= 0 and own != o and _explored(pid):
+			var oc: Color = world["nations"][own]["color"]
+			var mc2 := mode_color(pid, own) if map_mode != "" and _vis(pid) else Color(0, 0, 0, 0)
+			oc.a = tint.a if o >= 0 else 0.46
+			if mc2.a > 0:
+				oc = mc2
+			_pal_img.set_pixel(sid, 3, oc)
+			_pal_img.set_pixel(sid, 4, Color((own + 3) / 255.0, 0, 0, 1))
+		else:
+			_pal_img.set_pixel(sid, 3, Color(0, 0, 0, 0))
+			_pal_img.set_pixel(sid, 4, Color(0, 0, 0, 0))
 		var occ: int = world["subs"][sid].occ
 		if occ >= 0 and vis:
 			var c: Color = world["nations"][occ]["color"]
@@ -900,6 +913,8 @@ func _province_outline(pid: int) -> PackedVector2Array:
 
 
 var _hover_r := -1
+var hover_ms := 0          # когда мышь последний раз двигалась именно над картой
+var hover_pos := Vector2.ZERO
 
 
 ## Подсветить страну (рамка по её границе); -1 — снять
@@ -1258,6 +1273,9 @@ func province_at_screen(sp: Vector2) -> int:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		hover_ms = Time.get_ticks_msec()
+		hover_pos = event.position
 	if event is InputEventMouseMotion and not _dragging:
 		var hr := province_at_screen(event.position)
 		if hr != _hover_r:
@@ -1891,6 +1909,8 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	var owner: int = _owner_of(p.id)
 	if owner == Sim.UNKNOWN:
 		owner = p.owner
+	if int(sb.get("own", -1)) >= 0 and owner >= 0:
+		owner = int(sb.own)
 	if owner < 0:
 		var yurt: bool = p.terrain in ["plains", "steppe", "desert"]
 		var n := 3 if sb.kind == "city" else (2 if sb.kind == "town" else 1)

@@ -727,11 +727,17 @@ func economy(id: int) -> Dictionary:
 	var farms := 0
 	for p in w["provinces"]:
 		if p.owner == id:
-			dev += p.dev * (1.0 - 0.4 * region_ruin(p)) * (0.3 if p.get("revolt") else 1.0) * (0.3 if int(w["subs"][p.city].occ) >= 0 else 1.0)
-			pop += p.pop
+			var keep := 1.0 - occup.ceded_share(p)
+			dev += p.dev * (1.0 - 0.4 * region_ruin(p)) * (0.3 if p.get("revolt") else 1.0) * (0.3 if int(w["subs"][p.city].occ) >= 0 else 1.0) * keep
+			pop += int(p.pop * keep)
 			army += p.army
 			count += 1
 			farms += p.get("farm", 0)
+	# поселения, полученные по миру в чужих областях: их доля людей и доходов
+	for it in occup.foreign_parts(id):
+		var fp: Dictionary = w["provinces"][int(it[0])]
+		dev += fp.dev * float(it[1]) * (1.0 - 0.4 * region_ruin(fp))
+		pop += int(fp.pop * float(it[1]))
 	var levy := 0
 	for a in w["armies"]:
 		if a.owner == id:
@@ -1021,7 +1027,7 @@ func gather(ids: Array) -> Dictionary:
 ## Можно ли войску этой страны войти в поселение
 func can_enter(owner: int, sid: int) -> bool:
 	var sb: Dictionary = w["subs"][sid]
-	var o: int = w["provinces"][sb.region].owner
+	var o: int = occup.sub_owner(sb)
 	return o == owner or o < 0 or allied(owner, o) or at_war(owner, o)
 
 
@@ -1290,7 +1296,7 @@ func _arrive(a: Dictionary, sid: int) -> void:
 		if at_war(a.owner, f.owner):
 			if not _field_battle(a, f, p):
 				return
-	var o: int = p.owner
+	var o: int = occup.sub_owner(sb)
 	if o == a.owner or allied(a.owner, o):
 		if sb.occ >= 0 and sb.occ != a.owner and at_war(a.owner, sb.occ):
 			if sb.kind == "city":
@@ -1455,6 +1461,8 @@ func capture(pid: int, new_owner: int, treaty := false) -> void:
 		w["subs"][sid].occ = -1
 		w["subs"][sid].gar = 0
 		w["subs"][sid].cons = null
+		w["subs"][sid].own = -1
+	occup.mark_ceded()
 	_recalc_region(p)
 	changed_owner.emit(pid)
 	if old >= 0:
@@ -2117,7 +2125,7 @@ func _occupation_cleanup() -> void:
 	for sb in w["subs"]:
 		if sb.occ < 0:
 			continue
-		var o: int = w["provinces"][sb.region].owner
+		var o: int = occup.sub_owner(sb)
 		var occ_alive: bool = nation(sb.occ).get("alive", false)
 		if not occ_alive or o == sb.occ or (o >= 0 and not at_war(sb.occ, o)):
 			sb.occ = -1
@@ -2495,9 +2503,54 @@ func _ai_military(id: int) -> void:
 				var qp: Dictionary = w["provinces"][q]
 				if qp.owner < 0 and not targets.has(qp):
 					targets.append(qp)
+	# Враги рядом: отступаем от превосходящих сил и закрываем свои города
+	var foes: Array = w["armies"].filter(func(x): return at_war(id, int(x.owner)))
+	var my_b := army_bonus(id)
+	for a in armies_of(id).duplicate():
+		if not w["armies"].has(a) or int(a.get("siege", -1)) >= 0:
+			continue
+		var here: Dictionary = w["subs"][a.at]
+		if occup.sub_owner(here) == id:
+			continue
+		var near := 0.0
+		for f in foes:
+			if _sub_dist(int(f.at), int(a.at)) < 26.0:
+				near += float(f.units) * army_bonus(int(f.owner))
+		if near > float(a.units) * my_b * 1.4:
+			var home0 := _nearest_own_city(id, a.at)
+			if home0 >= 0 and order_move(a, home0).ok:
+				a.retreat = int(w["turn"]) + 1
+	if enemies.size() > 0:
+		var threatened: Array = []
+		for p in provinces_of(id):
+			if int(w["subs"][p.city].occ) >= 0:
+				continue
+			var pressure := 0.0
+			for f in foes:
+				if _sub_dist(int(f.at), int(p.city)) < 32.0:
+					pressure += float(f.units) * army_bonus(int(f.owner))
+			if pressure > 0.0:
+				var prio := pressure * (3.0 if int(nation(id).capital) == int(p.id) else 1.0)
+				threatened.append([prio, p, pressure])
+		threatened.sort_custom(func(x, y): return x[0] > y[0])
+		for th in threatened.slice(0, 3):
+			var tp: Dictionary = th[1]
+			var best_a: Dictionary = {}
+			var best_d := INF
+			for a in armies_of(id):
+				if not a.path.is_empty() or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]):
+					continue
+				if float(a.units) * my_b < float(th[2]) * 0.8:
+					continue
+				var d := _sub_dist(int(a.at), int(tp.city))
+				if d < best_d and d < 90.0:
+					best_d = d
+					best_a = a
+			if not best_a.is_empty() and int(best_a.at) != int(tp.city):
+				order_move(best_a, tp.city)
 	# Войска в поле: к цели по силам, иначе домой в ближайший свой город
 	for a in armies_of(id).duplicate():
-		if not a.path.is_empty() or not w["armies"].has(a) or int(a.get("siege", -1)) >= 0:
+		if not a.path.is_empty() or not w["armies"].has(a) or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]):
 			continue
 		# Две армии в одном месте сливаются
 		for b in armies_of(id):
@@ -3500,11 +3553,14 @@ func to_save() -> Dictionary:
 		provs.append([p.owner, p.army, p.dev, p.fort, p.get("farm", 0), p.pop, p.get("build"), p.get("mine", 0)])
 	var occ: Array = []
 	var ruins: Array = []
+	var subown: Array = []
 	for sb in w["subs"]:
 		if sb.occ >= 0:
 			occ.append([sb.id, sb.occ, int(sb.get("gar", 0))])
 		if float(sb.get("ruin", 0.0)) > 0.0:
 			ruins.append([sb.id, snappedf(float(sb.ruin), 0.01)])
+		if int(sb.get("own", -1)) >= 0:
+			subown.append([sb.id, int(sb.own)])
 	return {
 		"v": 1, "seed": w["seed"], "size": w["size"], "player": game.player,
 		"date": [game.year, game.month, game.day, game.hour],
@@ -3522,6 +3578,7 @@ func to_save() -> Dictionary:
 		"war": war.to_save(),
 		"mobil_v": int(w.get("mobil_v", 0)),
 		"pext": _save_pext(),
+		"subown": subown,
 	}
 
 
@@ -3657,6 +3714,12 @@ func apply_save(s: Dictionary) -> void:
 	war.apply_save(s.get("war", {}))
 	w["mobil_v"] = int(s.get("mobil_v", 0))
 	_load_pext(s.get("pext", {}))
+	for sb in w["subs"]:
+		sb.own = -1
+	for so in s.get("subown", []):
+		if int(so[0]) < w["subs"].size():
+			w["subs"][int(so[0])].own = int(so[1])
+	occup.mark_ceded()
 	mobil.apply_save()
 	_bdirty = true
 
@@ -5651,6 +5714,12 @@ func _war_economy_month() -> void:
 				bl.append(e.id)
 		var was := blockaded(n.id)
 		n.blockade = bl
+		# морские победы: запереть гавани врага — очки войны, держать блокаду — ещё очки
+		for e in bl:
+			if not was:
+				_war_point(int(e), n.id, 4)
+			elif int(w["turn"]) % 3 == 0:
+				_war_point(int(e), n.id, 1)
 		if bl.size() > 0 and not was:
 			add_log("%s: флот страны %s запер её гавани. Морская торговля закрыта." % [n.name, nation(bl[0]).name], "war", [n.id, bl[0]])
 			if n.id == game.player:

@@ -556,13 +556,16 @@ void fragment() {
 		vec4 info0 = palv(1, r0);
 		if (r0 >= 0) {
 			vec4 tint0 = palv(0, r0);
+			vec4 so0 = palv(3, s0);
+			if (so0.a > 0.0) tint0 = so0;
 			col0 = mix(col0, tint0.rgb, tint_k(tint0.a));
 			col0 = hatch(col0, palv(2, s0), UV * cells);
 		}
 		float fa = r0 >= 0 ? info0.g : 0.0;
 		col0 = fog_mix(col0, fa);
 		if (r0 >= 0 && r0 == hover_region) col0 = mix(col0, vec3(1.0, 0.96, 0.85), 0.12);
-		if (sel_owner >= 0 && r0 >= 0 && int(round(info0.r * 255.0)) == sel_owner) col0 = mix(col0, vec3(1.0, 0.9, 0.55), 0.1);
+		int own0 = palv(4, s0).a > 0.5 ? int(round(palv(4, s0).r * 255.0)) : int(round(info0.r * 255.0));
+		if (sel_owner >= 0 && r0 >= 0 && own0 == sel_owner) col0 = mix(col0, vec3(1.0, 0.9, 0.55), 0.1);
 		if (light_on) {
 			vec4 l0 = role_color(r0 < 0 ? 4 : int(round(info0.b * 4.0)));
 			col0 = mix(col0, l0.rgb, l0.a);
@@ -589,6 +592,8 @@ void fragment() {
 			int sb0 = sub_at(c);
 			vec4 info = palv(1, r);
 			int o = r < 0 ? 0 : int(round(info.r * 255.0));
+			vec4 sov = palv(4, sb0);
+			if (r >= 0 && sov.a > 0.5) o = int(round(sov.r * 255.0));
 			int l = r < 0 ? 0 : int(round(info.b * 4.0));
 			add_key(rkeys, rsum, rn, r, w);
 			add_key(okeys, osum, on, o, w);
@@ -623,6 +628,8 @@ void fragment() {
 	if (rb >= 0) {
 		// Цвет хозяина
 		vec4 tint = palv(0, rb);
+		vec4 sot = palv(3, sb);
+		if (sot.a > 0.0) tint = sot;
 		col = mix(col, tint.rgb, tint_k(tint.a));
 		// Занятые врагом провинции — штриховка
 		col = hatch(col, palv(2, sb), UV * cells);
@@ -664,7 +671,7 @@ void fragment() {
 		// Граница страны: внутри полоса её цвета (вблизи шире), светлая кайма и тёмная линия
 		float far = 1.0 - smoothstep(0.9, 2.2, zoom);
 		if (rb >= 0) {
-			vec4 nc = palv(0, rb);
+			vec4 nc = palv(3, sb).a > 0.0 ? palv(3, sb) : palv(0, rb);
 			float bw = mix(9.0, 16.0, 1.0 - far);
 			float band_a = nc.a > 0.3 ? 0.55 : 0.25;
 			float gb = pow(clamp(1.0 - dn / bw, 0.0, 1.0), 1.4);
