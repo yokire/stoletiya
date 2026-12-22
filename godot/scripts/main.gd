@@ -419,6 +419,10 @@ func _self_test() -> void:
 			for _i in 4:
 				await get_tree().process_frame
 			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
+	elif what == "faith":
+		if OS.has_environment("STOLETIYA_FTAB"):
+			faith_tab = OS.get_environment("STOLETIYA_FTAB")
+		_open_panel("faith")
 	elif what == "char":
 		_select_armies([])
 		_open_panel("char", int(game.sim.court.ct(world["nations"][game.player]).ruler))
@@ -508,7 +512,7 @@ func _build_mode_bar() -> void:
 		var b := Button.new()
 		b.icon = PixelIcons.tex(md[2])
 		b.expand_icon = true
-		b.custom_minimum_size = Vector2(36, 36)
+		b.custom_minimum_size = Vector2(30, 30)
 		b.tooltip_text = "Карта: " + String(md[1]).to_lower()
 		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		b.pressed.connect(func(): _set_map_mode(key))
@@ -649,10 +653,10 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["court", "Двор"], ["guilds", "Гильдии"], ["stats", "Числа"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["court", "Двор"], ["faith", "Вера"], ["guilds", "Гильдии"], ["stats", "Числа"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles", "guilds": "guild", "court": "marriage"}.get(it[0], it[0]))
+		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles", "guilds": "guild", "court": "marriage", "faith": "monastery"}.get(it[0], it[0]))
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
@@ -832,6 +836,12 @@ const CARD_ICONS := {
 	"Налоги с сословий": "coins", "Государственные": "build", "Клика": "revolt", "Гражданская война": "war",
 	"Война за престол": "war", "Смута у соседей": "neighbor", "Нрав": "people", "Личные отношения": "relation",
 	"Права на престолы": "realm", "Сосватать": "marriage", "Жизнь": "journal",
+	"Государственная вера": "monastery", "Отношение к иноверцам": "order", "Веры в стране": "monastery",
+	"Религиозная реформа": "revolt", "Святыни": "monastery", "Священные походы": "war", "Договоры веры": "pact",
+	"Что может правитель": "order", "Религиозные организации": "monastery", "Отлучение": "revolt",
+	"Главный народ": "people", "Политика к народам": "order", "Народы": "people", "Ассимиляция": "region",
+	"Грамотность": "journal", "Казна на школы": "coins", "Школы": "university", "Знания": "stats",
+	"Идут сейчас": "news", "Летопись мира": "journal", "Народ и вера": "people",
 }
 
 
@@ -1172,6 +1182,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_estates()
 		"court":
 			_panel_court()
+		"faith":
+			_panel_faith()
 		"char":
 			_panel_char(panel_arg)
 		"vassal":
@@ -1625,6 +1637,7 @@ func _panel_province(pid: int) -> void:
 		resc.add_child(_note(R.note))
 		if owner == me and p.get("mine", 0) == 0:
 			resc.add_child(_note("Чтобы добывать, постройте «%s» (Производство)." % R.mine))
+	_region_faith_card(pid)
 	if owner == me:
 		var n: Dictionary = world["nations"][me]
 		var rc := _card("Нанять войско")
@@ -3290,7 +3303,7 @@ func _panel_nation(id: int) -> void:
 	tabs.add_theme_constant_override("h_separation", 2)
 	tabs.add_theme_constant_override("v_separation", 2)
 	side_body.add_child(tabs)
-	for t in [["rel", "Отношения", "relation"], ["trade", "Торговля", "trade"], ["union", "Союз", "alliance"], ["court", "Двор", "marriage"], ["spy", "Шпионы", "spy"], ["war", "Война", "war"]]:
+	for t in [["rel", "Отношения", "relation"], ["trade", "Торговля", "trade"], ["union", "Союз", "alliance"], ["court", "Двор", "marriage"], ["faith", "Вера", "monastery"], ["spy", "Шпионы", "spy"], ["war", "Война", "war"]]:
 		var b := Button.new()
 		b.text = t[1]
 		PixelIcons.on(b, t[2])
@@ -3356,6 +3369,8 @@ func _panel_nation(id: int) -> void:
 			_spy_box(box, id)
 		"court":
 			_nation_court_box(box, id)
+		"faith":
+			_nation_faith_box(box, id)
 		"war":
 			box.add_child(UiTheme.row("Их войско", ("%d тыс." % sim.strength(id)) if sim.knows_nation(id) else "неизвестно"))
 			box.add_child(UiTheme.row("Ваше войско", "%d тыс." % sim.strength(me)))
@@ -3440,6 +3455,12 @@ func _show_pending() -> void:
 		var ca: Dictionary = cr.ch(r.a)
 		var cb: Dictionary = cr.ch(r.b)
 		texts["marriage"] = "предлагает свадьбу: %s (%s, %s) и %s из вашего дома (%s). Отношения станут лучше, дети получат права на их престол." % [cr.full_name(ca), cr.kin_word(ca, cr.ruler_of(int(r.from))), _age_txt(ca), cr.full_name(cb), _age_txt(cb)]
+	if r.type == "church":
+		var fo: Dictionary = game.sim.faith.org(r.org)
+		texts["church"] = ": " + game.sim.faith.demand_text(String(r.kind), fo)
+	if r.type == "crusade":
+		var fo2: Dictionary = game.sim.faith.org(r.org)
+		texts["crusade"] = ": %s зовёт вас возглавить священный поход за святыню %s. Ваши единоверцы пойдут с вами. Откажете — церковь обидится." % [fo2.get("name", ""), world["provinces"][int(r.pid)].name]
 	if r.type == "faction":
 		var cr2 = game.sim.court
 		var f: Dictionary = cr2.faction_by_id(int(r.fid))
@@ -4503,3 +4524,430 @@ func _nation_court_box(box: VBoxContainer, id: int) -> void:
 				_after_action(), false, not cd.ok)))
 			break
 	box.add_child(_btn("История страны", func(): _show_history(id)))
+
+
+# ---------- Вера: религия, церковь, народы, образование, события ----------
+
+var faith_tab := "rel"
+var land_pick := false
+
+
+func _pct(v: float) -> String:
+	return "%d%%" % int(round(v * 100.0))
+
+
+func _share_rows(box: VBoxContainer, list: Array, is_rel: bool, limit := 6) -> void:
+	var fs = game.sim.faith
+	for e in list.slice(0, limit):
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var cr := ColorRect.new()
+		cr.custom_minimum_size = Vector2(12, 12)
+		cr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		cr.color = fs.rel_color(e[0]) if is_rel else _cul_color(int(e[0]))
+		h.add_child(cr)
+		var nm: String = e[0] if is_rel else String(fs.cul(int(e[0])).get("name", "?"))
+		var l := UiTheme.label(nm, 13)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		h.add_child(UiTheme.label(_pct(float(e[1])), 13))
+		box.add_child(h)
+
+
+func _cul_color(cid: int) -> Color:
+	return game.sim.faith.cul_color(cid)
+
+
+func _panel_faith() -> void:
+	var me := game.player
+	var fs = game.sim.faith
+	var n: Dictionary = world["nations"][me]
+	var a: Dictionary = fs.fa(n)
+	side_title.text = "Вера и народ"
+	var o: Dictionary = fs.church_of(me)
+	var op: float = fs.opinion(o, me)
+	side_body.add_child(UiTheme.tiles([
+		["Единство веры", _pct(float(a.unity)), Color("#ff8a7a") if float(a.unity) < 0.6 else UiTheme.TEXT, "monastery"],
+		["Церковь", "%+d" % int(op), _loy_col(op), "order"],
+		["Грамотность", "%d%%" % int(a.lit), UiTheme.TEXT, "journal"],
+	], 3))
+	_court_tabs([["rel", "Религия", "monastery"], ["church", "Церковь", "order"], ["cul", "Народы", "people"],
+		["edu", "Образование", "journal"], ["ev", "События", "news"]], faith_tab, func(k):
+			faith_tab = k
+			_refresh_panel())
+	match faith_tab:
+		"rel":
+			_faith_rel(me)
+		"church":
+			_faith_church(me)
+		"cul":
+			_faith_cul(me)
+		"edu":
+			_faith_edu(me)
+		"ev":
+			_faith_events(me)
+
+
+func _faith_rel(me: int) -> void:
+	var fs = game.sim.faith
+	var n: Dictionary = world["nations"][me]
+	var a: Dictionary = fs.fa(n)
+	var f: String = n.faith
+	var R: Dictionary = fs.rel_info(f)
+	var c := _card("Государственная вера: " + f)
+	c.add_child(_note(String(R.get("note", "")), UiTheme.TEXT))
+	var tr: Array = R.get("trad", []).map(func(t): return "%s (%s)" % [Faith.TRADS[t].name, Faith.TRADS[t].note])
+	c.add_child(UiTheme.row("Традиции", ""))
+	for t in tr:
+		c.add_child(_note("· " + t))
+	c.add_child(UiTheme.row("Единство веры", _pct(float(a.unity))))
+	_bar(c, float(a.unity) * 100.0, 0.0, 100.0)
+	c.add_child(_note("Иноверцы платят меньше податей и бунтуют. Чем выше единство, тем крепче порядок и сильнее церковь."))
+	var pc := _card("Отношение к иноверцам")
+	for k in Faith.POLICIES:
+		var kk: String = k
+		pc.add_child(_btn("%s — %s" % [Faith.POLICIES[k].name, Faith.POLICIES[k].note], func():
+			fs.set_policy(me, kk)
+			_after_action(), String(a.policy) == k, String(a.policy) == k))
+	var cc := _card("Веры в стране")
+	_share_rows(cc, fs.composition(me, true), true)
+	# сменить веру
+	var opts: Array = fs.composition(me, true).filter(func(e): return e[0] != f and float(e[1]) >= 0.2)
+	if opts.size() > 0:
+		var rc := _card("Религиозная реформа")
+		rc.add_child(_note("Сменить государственную веру: старая церковь и её страны обидятся, порядок и законность упадут, зато единоверцы новой веры станут друзьями."))
+		for e in opts:
+			var ff: String = e[0]
+			rc.add_child(_danger(_btn("Принять веру «%s» (%s народа) · 300 мон." % [ff, _pct(float(e[1]))], func():
+				var res = fs.convert_state(me, ff)
+				toast("Вера сменена." if res.ok else res.why)
+				_after_action())))
+	var hc := _card("Святыни")
+	for ff in fs.F.holy:
+		for pid in fs.F.holy[ff]:
+			var o2: int = world["provinces"][int(pid)].owner
+			var own_txt: String = world["nations"][o2].base if o2 >= 0 else "вольные"
+			var col := UiTheme.TEXT if fs.faith_of(o2) == ff else Color("#ff8a7a")
+			hc.add_child(UiTheme.label("%s — святыня веры «%s», владеет: %s" % [world["provinces"][int(pid)].name, ff, own_txt], 13, col))
+	hc.add_child(_note("Святыня даёт паломников и престиж. Если она у иноверцев, церковь может объявить священный поход. Защитники своей святыни сильнее на четверть."))
+	if fs.F.crusades.size() > 0:
+		var crc := _card("Священные походы")
+		for cr in fs.F.crusades:
+			var oo: Dictionary = fs.org(cr.org)
+			crc.add_child(_note("%s за %s: ведёт %s, защищает %s." % [oo.name, world["provinces"][int(cr.pid)].name, world["nations"][int(cr.members[0])].base, world["nations"][int(cr.holder)].base], UiTheme.TEXT))
+	var pac: Array = []
+	for k in fs.F.pacts:
+		var pc2: Dictionary = fs.F.pacts[k]
+		if int(pc2.by) == me or int(pc2.to) == me:
+			var other: int = int(pc2.to) if int(pc2.by) == me else int(pc2.by)
+			pac.append("%s со страной %s до %d г." % ["Свобода веры" if pc2.kind == "freedom" else "Гарантия единоверцам", world["nations"][other].base, int(pc2.until)])
+	if pac.size() > 0:
+		var dc := _card("Договоры веры")
+		for t in pac:
+			dc.add_child(_note(t, UiTheme.TEXT))
+
+
+func _faith_church(me: int) -> void:
+	var fs = game.sim.faith
+	var n: Dictionary = world["nations"][me]
+	var a: Dictionary = fs.fa(n)
+	var o: Dictionary = fs.church_of(me)
+	if o.is_empty():
+		side_body.add_child(_note("У вашей веры нет церкви."))
+		return
+	var c := _card(o.name)
+	c.add_child(UiTheme.row("Вид", Faith.KINDS.get(o.kind, "")))
+	c.add_child(UiTheme.row("Глава", "%s, %d лет — %s" % [o.head.name, game.year - int(o.head.born), Faith.HEAD_TRAITS[o.head.trait]]))
+	c.add_child(UiTheme.row("Влияние", str(int(o.infl))))
+	c.add_child(UiTheme.row("Казна церкви", _fmt(float(o.gold))))
+	c.add_child(UiTheme.row("Земли", ", ".join(o.holdings.map(func(p): return world["provinces"][int(p)].name)) if o.holdings.size() > 0 else "нет"))
+	var par: Dictionary = fs.org(o.get("parent", -1))
+	if not par.is_empty():
+		c.add_child(UiTheme.row("Подчиняется", par.name))
+	var op: float = fs.opinion(o, me)
+	c.add_child(UiTheme.label("Мнение о вас: %+d" % int(op), 15, _loy_col(op)))
+	_bar(c, op)
+	var tg: Array = fs.church_target(me, o)
+	var why: Array = []
+	for pt in tg[1]:
+		why.append("%s %+d" % [pt[0], int(pt[1])])
+	c.add_child(_note("Тянется к %+d: %s." % [int(tg[0]), ", ".join(why)]))
+	c.add_child(_note("Довольная церковь (от +50) крепит законность и порядок. Недовольная (ниже нуля) осуждает правителя, а в гневе (ниже −40) отлучает: храмы закрыты, народ ропщет."))
+	if a.excom:
+		var ec := _card("Отлучение")
+		ec.add_child(_note("Вы отлучены от церкви: порядок и законность тают, подати и паломники меньше, духовенство поднимает людей.", Color("#ff8a7a")))
+		ec.add_child(_btn("Покаяться и принести дары", func():
+			var r = fs.repent(me)
+			toast("Отлучение снято." if r.ok else r.why)
+			_after_action(), true))
+	var ac := _card("Что может правитель")
+	var dg := 100.0 * float(n.get("price_lvl", 1.0))
+	ac.add_child(PixelIcons.on(_btn("Пожертвовать церкви · %s мон." % _fmt(dg), func():
+		toast("Церковь благодарит." if fs.donate(me) else "Не хватает монет.")
+		_after_action(), false, float(n.gold) < dg), "gift"))
+	ac.add_child(_btn(("Перестать кормить монастыри" if a.monk else "Финансировать монастыри") + " · %s в год" % _fmt(20.0 + int(game.sim.bld_count(me).get("monastery", 0)) * 4.0), func():
+		fs.set_monk(me, not a.monk)
+		_after_action(), not a.monk))
+	if land_pick:
+		ac.add_child(UiTheme.label("Какую область отдать церкви?", 14, Color("#ffd84a")))
+		for p in game.sim.provinces_of(me):
+			if p.id == n.capital or o.holdings.has(p.id):
+				continue
+			var pid: int = p.id
+			ac.add_child(_btn(p.name, func():
+				fs.grant_lands(me, pid)
+				land_pick = false
+				_after_action()))
+		ac.add_child(_btn("Отмена", func():
+			land_pick = false
+			_refresh_panel()))
+	else:
+		ac.add_child(_btn("Отдать церкви земли области", func():
+			land_pick = true
+			_refresh_panel()))
+	ac.add_child(_note("Церковные земли платят короне меньше, зато церковь и духовенство довольны."))
+	ac.add_child(_danger(_btn("Отнять церковные земли и права", func():
+		toast("Казна получила %d монет. Церковь в гневе." % int(fs.seize_lands(me)))
+		_after_action())))
+	ac.add_child(_btn(("Вернуть церкви право ставить епископов" if a.invest else "Самому ставить епископов"), func():
+		fs.set_invest(me, not a.invest)
+		_after_action()))
+	ac.add_child(_note("Если король сам назначает епископов, церковь меньше вредит ему, но злится."))
+	var ck: Dictionary = fs.concordat_ok(me)
+	ac.add_child(_btn("Конкордат с церковью на 20 лет" if int(a.concordat) <= game.year else "Конкордат действует до %d г." % int(a.concordat), func():
+		var r = fs.concordat(me)
+		toast("Конкордат заключён." if r.ok else r.why)
+		_after_action(), true, not ck.ok))
+	var ak: Dictionary = fs.autocephaly_ok(me)
+	ac.add_child(_btn("Реформа: своя церковь, независимая от главы веры", func():
+		var r = fs.autocephaly(me)
+		toast("Своя церковь провозглашена." if r.ok else r.why)
+		_after_action(), false, not ak.ok))
+	if not ak.ok:
+		ac.add_child(_note(ak.why))
+	# все церкви мира
+	var wc := _card("Религиозные организации мира")
+	var all: Array = fs.F.orgs.values()
+	all.sort_custom(func(x, y): return float(x.infl) > float(y.infl))
+	for oo in all:
+		var opp: float = fs.opinion(oo, me)
+		wc.add_child(UiTheme.label("%s · %s" % [oo.name, Faith.KINDS.get(oo.kind, "")], 14))
+		wc.add_child(_note("Вера «%s» · глава %s (%s) · влияние %d · земель %d · о вас %+d" % [oo.faith, oo.head.name, Faith.HEAD_TRAITS[oo.head.trait], int(oo.infl), oo.holdings.size(), int(opp)], _loy_col(opp)))
+		if String(oo.faith) != String(n.faith) and int(oo.parent) < 0 and not a.get("recognize", []).has(int(oo.id)):
+			var oid: int = int(oo.id)
+			wc.add_child(_btn("Признать главу этой веры", func():
+				fs.recognize(me, oid)
+				_after_action()))
+
+
+func _faith_cul(me: int) -> void:
+	var fs = game.sim.faith
+	var n: Dictionary = world["nations"][me]
+	var a: Dictionary = fs.fa(n)
+	var pc: Dictionary = fs.cul(a.primary)
+	if not pc.is_empty():
+		var c := _card("Главный народ: " + pc.name)
+		c.add_child(UiTheme.row("Группа", Faith.GROUPS[pc.group].name))
+		c.add_child(UiTheme.row("Язык", pc.lang))
+		c.add_child(UiTheme.row("Традиции", ", ".join(pc.trad)))
+		c.add_child(UiTheme.row("Обычаи", ", ".join(pc.cust)))
+		c.add_child(UiTheme.row("Вера народа", String(n.faith)))
+		c.add_child(UiTheme.row("Развитие культуры", str(int(pc.dev))))
+		_bar(c, float(pc.dev), 0.0, 100.0)
+	var pl := _card("Политика к народам")
+	for k in Faith.CPOLS:
+		var kk: String = k
+		pl.add_child(_btn("%s — %s" % [Faith.CPOLS[k].name, Faith.CPOLS[k].note], func():
+			fs.set_cpol(me, kk)
+			_after_action(), String(a.cpol) == k, String(a.cpol) == k))
+	var cc := _card("Народы страны")
+	cc.add_child(_note("Чужие народы платят меньше податей (до −20%), дают меньше новобранцев (до −30%) и бунтуют. Признанный народ считается своим."))
+	for e in fs.composition(me, false).slice(0, 8):
+		var cid: int = int(e[0])
+		var cu: Dictionary = fs.cul(cid)
+		var acc: bool = fs.accepted(me, cid)
+		var main: bool = cid == int(a.primary)
+		var att := 25 if String(cu.group) == String(pc.get("group", "")) else (5 if Faith.GROUPS[pc.get("group", "west")].near.has(cu.group) else -15)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var cr := ColorRect.new()
+		cr.custom_minimum_size = Vector2(12, 12)
+		cr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		cr.color = _cul_color(cid)
+		h.add_child(cr)
+		var vb := VBoxContainer.new()
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		vb.add_theme_constant_override("separation", 0)
+		vb.add_child(UiTheme.label("%s — %s" % [cu.name, _pct(float(e[1]))], 14))
+		vb.add_child(_note("%s · %s · к вам %+d%s" % [Faith.GROUPS[cu.group].name, cu.lang, att, " · свой" if main else (" · признан" if acc else "")]))
+		h.add_child(vb)
+		if not main:
+			var b := Button.new()
+			b.text = "Снять" if acc else "Признать"
+			var ok: Dictionary = fs.accept_ok(me, cid)
+			b.disabled = not acc and not ok.ok
+			b.tooltip_text = ok.get("why", "")
+			b.pressed.connect(func():
+				fs.accept_culture(me, cid, not acc)
+				_after_action())
+			h.add_child(b)
+		cc.add_child(h)
+	var asc := _card("Ассимиляция по областям")
+	var rows := 0
+	for p in game.sim.provinces_of(me):
+		var al: float = fs.alien_share(p.id)
+		var inf: float = fs.infidel_share(p.id)
+		if al < 0.05 and inf < 0.05:
+			continue
+		var pid: int = p.id
+		var b2 := _btn("%s: чужих %s, иноверцев %s" % [p.name, _pct(al), _pct(inf)], func(): _goto_province(pid))
+		asc.add_child(b2)
+		rows += 1
+		if rows >= 10:
+			break
+	if rows == 0:
+		asc.add_child(_note("Во всех областях живёт ваш народ вашей веры."))
+	asc.add_child(_note("Слияние идёт медленно: быстрее при принудительной политике, общей вере, близком народе, школах; дальние области сливаются медленнее."))
+
+
+func _faith_edu(me: int) -> void:
+	var fs = game.sim.faith
+	var n: Dictionary = world["nations"][me]
+	var a: Dictionary = fs.fa(n)
+	var c := _card("Грамотность: %d%%" % int(a.lit))
+	_bar(c, float(a.lit), 0.0, 100.0)
+	var tg: Array = fs.lit_target(n)
+	var why: Array = []
+	for pt in tg[1]:
+		why.append("%s +%d" % [pt[0], int(pt[1])])
+	c.add_child(_note("Растёт к %d: %s." % [int(tg[0]), ", ".join(why)]))
+	c.add_child(_note("Грамотность даёт толковых чиновников (подати +%d%%), учёных и новые знания." % int(float(a.lit) * 0.12)))
+	var fc := _card("Казна на школы")
+	for i in Faith.EDU_COST.size():
+		var ii: int = i
+		fc.add_child(_btn("%s · %s в год" % [Faith.EDU_NAMES[i].capitalize(), _fmt(Faith.EDU_COST[i] * float(n.get("price_lvl", 1.0)))], func():
+			fs.set_edu(me, ii)
+			_after_action(), int(a.edu) == i, int(a.edu) == i))
+	var sc := _card("Школы")
+	var bc: Dictionary = game.sim.bld_count(me)
+	var cat := 0
+	var sch := 0
+	for p in game.sim.provinces_of(me):
+		if int(fs.F.tem[p.id]) >= 2:
+			cat += 1
+		sch += int(fs.F.sch[p.id])
+	sc.add_child(UiTheme.row("Монастырские школы", str(int(bc.get("monastery", 0)))))
+	sc.add_child(UiTheme.row("Соборные школы", str(cat)))
+	sc.add_child(UiTheme.row("Церковные школы", str(sch)))
+	sc.add_child(UiTheme.row("Университеты", str(int(bc.get("university", 0)))))
+	sc.add_child(UiTheme.row("Королевские школы", "есть" if int(a.edu) >= 3 else "нет"))
+	sc.add_child(_note("Монастыри и университеты строятся в «Стройках», храмы и церковные школы — в панели области."))
+	var kc := _card("Знания")
+	kc.add_child(_note("Накоплено %d. Знания открываются по порядку, быстрее при высокой грамотности и с университетами." % int(a.tech)))
+	for t in Faith.TECHS:
+		var have: bool = a.techs.has(t[0])
+		kc.add_child(UiTheme.label("%s %s — %s%s" % ["✓" if have else "·", t[1], t[3], "" if have else " (нужно %d)" % int(t[2])], 13, Color("#7fd38a") if have else UiTheme.MUTED))
+
+
+func _faith_events(me: int) -> void:
+	var fs = game.sim.faith
+	var ac := _card("Идут сейчас")
+	var any := false
+	for e in fs.F.events:
+		var nid: int = int(e.nat)
+		ac.add_child(UiTheme.label("%s%s" % [Faith.EV_NAMES.get(e.kind, "Событие"), (" · " + world["nations"][nid].base) if nid >= 0 else ""], 14, Color("#ffd84a") if nid == me else UiTheme.TEXT))
+		ac.add_child(_note("Этап %d. %s" % [int(e.stage) + 1, fs.event_text(e)]))
+		any = true
+	if fs.F.plague.size() > 0:
+		ac.add_child(_note("Мор охватил %d обл.: %s." % [fs.F.plague.size(), ", ".join(fs.F.plague.keys().slice(0, 6).map(func(k): return world["provinces"][int(k)].name))], Color("#ff8a7a")))
+	if not any:
+		ac.add_child(_note("Больших событий сейчас нет."))
+	var hc := _card("Летопись мира")
+	var ch: Array = fs.F.chron.duplicate()
+	ch.reverse()
+	for e in ch.slice(0, 30):
+		hc.add_child(UiTheme.label("%s %d · %s" % [Game.MONTHS[int(e.m)], int(e.y), e.t], 12, Color("#ffd84a") if int(e.n) == me else UiTheme.MUTED))
+		hc.add_child(_note(e.x, UiTheme.TEXT))
+
+
+## Народ и вера области: в панели области
+func _region_faith_card(pid: int) -> void:
+	var fs = game.sim.faith
+	var me := game.player
+	var p: Dictionary = world["provinces"][pid]
+	var c := _card("Народ и вера")
+	var rc: Array = []
+	for k in fs.region_cul(pid):
+		rc.append([String(k), float(fs.region_cul(pid)[k])])
+	rc.sort_custom(func(x, y): return x[1] > y[1])
+	var rr: Array = []
+	for k in fs.region_rel(pid):
+		rr.append([String(k), float(fs.region_rel(pid)[k])])
+	rr.sort_custom(func(x, y): return x[1] > y[1])
+	c.add_child(UiTheme.label("Народы", 13, UiTheme.MUTED))
+	_share_rows(c, rc, false, 4)
+	c.add_child(UiTheme.label("Веры", 13, UiTheme.MUTED))
+	_share_rows(c, rr, true, 4)
+	var hf: String = fs.is_holy(pid)
+	if hf != "":
+		c.add_child(_note("Святыня веры «%s»: паломники, престиж, защитники сильнее." % hf, Color("#ffd84a")))
+	var o: int = p.owner
+	var f: String = fs.faith_of(o) if o >= 0 else ""
+	var lvl: int = int(fs.F.tem[pid])
+	c.add_child(UiTheme.row("Храм", fs.temple_name(f if f != "" else top_of_dict(fs.region_rel(pid)), lvl)))
+	c.add_child(UiTheme.row("Церковная школа", "есть" if int(fs.F.sch[pid]) > 0 else "нет"))
+	if o == me:
+		var tc: float = fs.temple_cost(me, pid)
+		if tc > 0:
+			c.add_child(_btn("Построить: %s · %s мон." % [fs.temple_name(f, lvl + 1), _fmt(tc)], func():
+				var r = fs.build_temple(me, pid)
+				toast("Построено." if r.ok else r.why)
+				_after_action(), false, float(world["nations"][me].gold) < tc))
+		if int(fs.F.sch[pid]) == 0:
+			c.add_child(_btn("Церковная школа · %s мон." % _fmt(Faith.SCHOOL_COST * float(world["nations"][me].get("price_lvl", 1.0))), func():
+				var r2 = fs.build_school(me, pid)
+				toast("Школа открыта." if r2.ok else r2.why)
+				_after_action(), false, lvl < 1))
+		c.add_child(_note("Храм ускоряет обращение, приносит паломников и престиж; собор открывает соборную школу. Церковная школа учит грамоте и сближает народы."))
+
+
+func top_of_dict(d: Dictionary) -> String:
+	return game.sim.faith.top_of(d)
+
+
+## Вера в панели чужой страны
+func _nation_faith_box(box: VBoxContainer, id: int) -> void:
+	var me := game.player
+	var fs = game.sim.faith
+	var n: Dictionary = world["nations"][id]
+	var a: Dictionary = fs.fa(n)
+	box.add_child(UiTheme.row("Вера", String(n.faith)))
+	box.add_child(UiTheme.row("Политика", Faith.POLICIES[a.policy].name))
+	box.add_child(UiTheme.row("Народ", String(fs.cul(a.primary).get("name", "?"))))
+	box.add_child(UiTheme.row("Грамотность", "%d%%" % int(a.lit)))
+	var same: bool = String(n.faith) == String(world["nations"][me].faith)
+	box.add_child(_note("Единоверцы: отношения понемногу теплеют." if same else "Иная вера: отношения понемногу холодеют, особенно если вера другой семьи.", Color("#7fd38a") if same else UiTheme.MUTED))
+	for pid in fs.F.holy.get(String(world["nations"][me].faith), []):
+		if int(world["provinces"][int(pid)].owner) == id and not same:
+			box.add_child(_note("Они держат вашу святыню %s." % world["provinces"][int(pid)].name, Color("#ff8a7a")))
+	if not same:
+		var fk: Dictionary = fs.freedom_ok(me, id)
+		box.add_child(PixelIcons.on(_btn("Договор о свободе веры", func():
+			var r = fs.freedom_pact(me, id)
+			toast("Договор подписан." if r.ok else r.why)
+			_after_action(), false, not fk.ok), "pact"))
+		if not fk.ok:
+			box.add_child(_note(fk.why))
+	else:
+		box.add_child(PixelIcons.on(_btn("Гарантировать защиту единоверцам", func():
+			var r2 = fs.guarantee(me, id)
+			toast("Гарантия дана: если на них нападут иноверцы, вы вступите в войну." if r2.ok else r2.why)
+			_after_action(), false, fs.F.pacts.has("g%d|%d" % [me, id])), "alliance"))
+		if not game.sim.allied(me, id) and not game.sim.at_war(me, id):
+			box.add_child(PixelIcons.on(_btn("Союз единоверцев", func():
+				if game.sim.rel(me, id) >= 35:
+					game.sim._accept("alliance", me, id)
+					toast("Союз единоверцев заключён.")
+				else:
+					toast("Нужны отношения от +35.")
+				_after_action()), "alliance"))

@@ -763,7 +763,6 @@ func month() -> void:
 	_factions_month()
 	_civil_month()
 	_claims_month()
-	_faith_month()
 	if game.month == 0:
 		_year()
 
@@ -1159,6 +1158,7 @@ func _on_ruler_death(n: Dictionary, dead: Dictionary, cause: String) -> void:
 	if how != "":
 		line += " " + how
 	sim.add_log(line, "ruler", [n.id])
+	sim.faith.chron_add("Смерть правителя", line, int(n.id))
 	if int(n.id) == game.player:
 		sim.event.emit("toast", {"text": "Умер правитель. Теперь правит %s." % full_name(heir)})
 	n.stability = maxf(0, float(n.stability) - 5)
@@ -1933,6 +1933,7 @@ func _new_faction(n: Dictionary, goal: String, leader: Dictionary, why: String, 
 	if f.members.is_empty() and goal != "throne":
 		return
 	C.factions.append(f)
+	sim.faith.chron_add("Династический кризис" if goal == "throne" else "Смута знати", "%s: %s." % [n.name, why], int(n.id))
 	sim.add_log("%s: смута! %s. С ними %d %s." % [n.name, why[0].to_upper() + why.substr(1), f.members.size(), sim.plural(f.members.size(), "вассал", "вассала", "вассалов")], "bad", [n.id])
 	if int(n.id) == game.player:
 		sim.event.emit("toast", {"text": "Знать недовольна: %s. Смотрите «Двор» → «Смуты»." % why})
@@ -2110,6 +2111,7 @@ func _start_civil_war(n: Dictionary, f: Dictionary) -> void:
 	rn.gold = 150.0 + units * 10.0
 	sim._start_war(int(rn.id), int(n.id))
 	sim.add_rel(int(rn.id), int(n.id), -80)
+	sim.faith.chron_add("Гражданская война", "%s: %s хотят %s." % [n.name, rn.name, GOALS[goal]], int(n.id))
 	C.civil.append({"rebel": int(rn.id), "parent": int(n.id), "goal": goal, "leader": int(leader.id), "since": int(w["turn"]), "members": f.members.duplicate()})
 	ct(n).cw_until = game.year + 15
 	sim.add_log("Гражданская война в стране %s! %s: %s. У мятежников %d тыс. воинов." % [n.name, rn.name, GOALS[goal], units], "war", [n.id, rn.id])
@@ -2819,6 +2821,7 @@ func spawn_nation(parent: int, regs: Array, ruler: Dictionary, gov: String, kind
 	sim._bdirty = true
 	_vdirty = true
 	sim.update_vis()
+	sim.faith.on_spawn(id)
 	sim.event.emit("spawned", {"id": id})
 	return n
 

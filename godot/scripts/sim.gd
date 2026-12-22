@@ -53,6 +53,7 @@ const PERSON_F := ["ина", "ея", "ана", "ира", "ета", "ава", "м
 var w: Dictionary
 var game
 var court: Court
+var faith: Faith
 
 
 func _init(world: Dictionary, g) -> void:
@@ -60,6 +61,7 @@ func _init(world: Dictionary, g) -> void:
 	game = g
 	_prep_graph()
 	court = Court.new(self)
+	faith = Faith.new(self)
 
 
 # ---------- Горы и озёра на дорогах ----------
@@ -268,6 +270,7 @@ func init_state() -> void:
 	for n in w["nations"]:
 		_est_init(n)
 	court.init_all()
+	faith.init_all()
 
 
 ## Имена правителей по народам: [мужские, женские]
@@ -679,7 +682,7 @@ func army_bonus(id: int) -> float:
 	# жалованье: недоплаченные воины бьются хуже, щедро оплаченные — лучше
 	var pay := float(nation(id).get("army_k", 1.0))
 	var nb := 1.0 + 0.08 * estate_loy01(nation(id), "nobles") + (0.05 if nation(id).get("privileges", {}).has("nobles") else 0.0)
-	return (1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)) * (0.85 + 0.15 * pay) * nb * court.army_mult(id)
+	return (1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)) * (0.85 + 0.15 * pay) * nb * court.army_mult(id) * faith.army_mult(id)
 
 
 ## Мечи, кони, луки и копья из запаса: чем больше на каждую тысячу воинов, тем сильнее войско
@@ -765,7 +768,7 @@ func economy(id: int) -> Dictionary:
 	# купцы: довольные торгуют бойче, привилегия купцов — пошлины вдвое меньше
 	var mer := 1.0 + 0.15 * estate_loy01(n, "merchants")
 	var duty_k := 0.5 if priv.has("merchants") else 1.0
-	var trd_k = court.trade_mult(id)
+	var trd_k = court.trade_mult(id) * faith.trade_mult(id)
 	var goods_inc = trd_k * (float(em.get("sales", 0)) * mer + float(tm.get("export", 0)) * mer + float(tm.get("duties", 0)) * duty_k + float(tm.get("tolls", 0)) - float(tm.get("import", 0)) + float(tm.get("div", 0)) + float(tm.get("inv_in", 0)) - float(tm.get("inv_out", 0))) * 12.0
 	var wages := float(em.get("wages", 0)) * 12.0 * (1.2 if n.get("privileges", {}).has("artisans") else 1.0) * (1.1 if n.get("privileges", {}).has("workers") else 1.0)
 	# Казна: налоги поспевают за ценами только отчасти, а расходы растут вместе с ценами
@@ -778,8 +781,9 @@ func economy(id: int) -> Dictionary:
 	if n.get("war_economy", false):
 		taxes *= 1.1
 	var crown_k = court.tax_mult(id)
-	taxes *= crown_k
-	var income = taxes + goods_inc
+	taxes *= crown_k * faith.tax_mult(id)
+	var pilgrims := faith.income(id)
+	var income = taxes + goods_inc + pilgrims
 	var at_war_now := enemies_of(id).size() > 0
 	var army_upk := maxi(0, army - levy) * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl
 	var mercs := mini(int(n.get("mercs", 0)), army)
@@ -792,11 +796,11 @@ func economy(id: int) -> Dictionary:
 	var subs_y := 0.0
 	for sd in n.get("subsidies", []):
 		subs_y += float(sd.amount) * 12.0
-	var inst_upk = court.upkeep(id)
+	var inst_upk = court.upkeep(id) + faith.upkeep(id)
 	var upkeep = army_upk + b_upk * pl + wages * pl + court_c + debt_pay + schol + inst_upk
 	var barr: int = bc.get("barracks", 0)
 	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
-	mp_gain *= court.mp_mult(id)
+	mp_gain *= court.mp_mult(id) * faith.mp_mult(id)
 	mp_gain *= (1.0 + 0.2 * estate_loy01(n, "nobles")) * (1.2 if priv.has("nobles") else 1.0) * (1.0 + 0.1 * estate_loy01(n, "peasants"))
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
 		"buildings": b_inc * mult, "b_upkeep": b_upk, "goods": goods_inc, "wages": wages,
@@ -807,7 +811,7 @@ func economy(id: int) -> Dictionary:
 		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
 		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * 2.2 * 1.5 * pl, "court": court_c, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
 		"price_lvl": pl, "debt": debt_of(id), "subsidies": subs_y,
-		"crown_k": crown_k, "inst_upk": inst_upk, "levy": levy, "trade_k": trd_k,
+		"crown_k": crown_k, "inst_upk": inst_upk, "pilgrims": pilgrims, "faith_k": faith.tax_mult(id), "levy": levy, "trade_k": trd_k,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -1484,6 +1488,7 @@ func declare_war(a: int, b: int) -> Dictionary:
 	for n in w["nations"]:
 		if n.alive and n.id != a and n.id != b:
 			add_rel(n.id, a, -5)
+	faith.on_war(a, b)
 	return {"ok": true}
 
 
@@ -1590,6 +1595,16 @@ func answer_pending(i: int, yes: bool) -> void:
 		return
 	if r.type == "faction":
 		court.answer_faction(int(r.fid), yes)
+		return
+	if r.type == "church":
+		faith.answer_church(game.player, int(r.org), String(r.kind), yes)
+		return
+	if r.type == "crusade":
+		var co := faith.org(r.org)
+		if yes and not co.is_empty() and w["provinces"][int(r.pid)].owner >= 0:
+			faith._launch_crusade(co, int(r.pid), game.player)
+		elif not co.is_empty():
+			co.opin[str(game.player)] = faith.opinion(co, game.player) - 15
 		return
 	if r.type == "econ_demand":
 		var from := int(r.from)
@@ -1789,6 +1804,7 @@ func month() -> void:
 	_mood_month()
 	_estates_month()
 	court.month()
+	faith.month()
 	_war_economy_month()
 	_stats_month()
 	_occupation_cleanup()
@@ -2420,7 +2436,7 @@ func _ai_military(id: int) -> void:
 ## Сколько нужно сил, чтобы взять город провинции
 func defense_of(p: Dictionary) -> float:
 	var o: int = p.owner
-	return float(p.army) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) + (1.0 if o < 0 else 0.0)
+	return float(p.army) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) * faith.holy_def(p) + (1.0 if o < 0 else 0.0)
 
 
 ## Ближайшая цель, которую войско точно возьмёт (с запасом)
@@ -3358,6 +3374,7 @@ func to_save() -> Dictionary:
 		"revolts": w["provinces"].filter(func(p): return p.get("revolt")).map(func(p): return [p.id, p.revolt]),
 		"investments": w.get("investments", []),
 		"court": court.to_save(),
+		"faith": faith.to_save(),
 	}
 
 
@@ -3488,6 +3505,7 @@ func apply_save(s: Dictionary) -> void:
 	for n in w["nations"]:
 		_est_init(n)
 	court.apply_save(s.get("court", {}))
+	faith.apply_save(s.get("faith", {}))
 	_bdirty = true
 
 
@@ -4437,6 +4455,7 @@ func estate_target(id: int, k: String) -> Array:
 	if n.get("privileges", {}).has(k):
 		parts.append(["Привилегия", 30])
 	parts.append_array(court.estate_parts(id, k))
+	parts.append_array(faith.estate_parts(id, k))
 	var sweet := float(n.get("est_bonus", {}).get(k, 0.0))
 	if absf(sweet) >= 1.0:
 		parts.append(["Подарки и обиды", roundf(sweet)])

@@ -2481,7 +2481,7 @@ const MODES := [
 	["", "Страны", "mode_political"], ["wealth", "Богатство областей", "coins"], ["pop", "Люди", "people"],
 	["trade", "Торговля стран", "trade"], ["loyalty", "Верность и мятежи", "revolt"], ["relations", "Отношения с вами", "relation"],
 	["strategy", "Замыслы стран", "strategy"], ["prices", "Рост цен", "prices"], ["resources", "Ресурсы", "ore"],
-	["feudal", "Феодальные владения", "est_nobles"],
+	["feudal", "Феодальные владения", "est_nobles"], ["religion", "Религии мира", "monastery"], ["culture", "Народы мира", "people"],
 ]
 const FEUD_CROWN := Color(0.98, 0.9, 0.55, 0.85)
 const FEUD_FACTION := Color(0.95, 0.5, 0.12, 0.85)
@@ -2605,6 +2605,26 @@ func mode_color(pid: int, o: int) -> Color:
 				return none
 			var pl := float(world["nations"][o].get("price_lvl", 1.0))
 			return ramp(1.0 - (pl - 1.0) / 1.0)
+		"religion":
+			var fsr = game.sim.faith
+			var rk: String = fsr.top_of(fsr.region_rel(pid))
+			if rk == "":
+				return none
+			var rcol: Color = fsr.rel_color(rk)
+			var share := float(fsr.region_rel(pid).get(rk, 1.0))
+			rcol = rcol.lerp(Color(0.25, 0.22, 0.2), clampf((1.0 - share) * 0.8, 0.0, 0.5))
+			rcol.a = 0.85
+			return rcol
+		"culture":
+			var fsc = game.sim.faith
+			var ck: String = fsc.top_of(fsc.region_cul(pid))
+			if ck == "":
+				return none
+			var ccol: Color = fsc.cul_color(int(ck))
+			var cshare := float(fsc.region_cul(pid).get(ck, 1.0))
+			ccol = ccol.lerp(Color(0.25, 0.22, 0.2), clampf((1.0 - cshare) * 0.8, 0.0, 0.5))
+			ccol.a = 0.85
+			return ccol
 		"feudal":
 			if o < 0:
 				return none
@@ -2652,6 +2672,22 @@ func mode_legend() -> Array:
 			return out
 		"prices":
 			return [[ramp(1.0), "цены как прежде"], [ramp(0.5), "в полтора раза"], [ramp(0.0), "вдвое и выше"]]
+		"religion":
+			var out_r: Array = []
+			var seen := {}
+			for pr in world["provinces"]:
+				var rk2: String = game.sim.faith.top_of(game.sim.faith.region_rel(pr.id))
+				if rk2 != "" and not seen.has(rk2):
+					seen[rk2] = true
+					out_r.append([game.sim.faith.rel_color(rk2), rk2])
+			return out_r.slice(0, 12)
+		"culture":
+			var out_c: Array = []
+			for g in Faith.GROUPS:
+				var gi: int = Faith.GROUPS.keys().find(g)
+				out_c.append([Color.from_hsv(fmod(gi * 0.111, 1.0), 0.5, 0.7), Faith.GROUPS[g].name])
+			out_c.append([Color(0.3, 0.27, 0.24), "темнее — пёстрый состав"])
+			return out_c
 		"feudal":
 			return [[FEUD_CROWN, "домен короны"], [Color(0.35, 0.3, 0.45), "земли вассалов: у каждого герцога свой оттенок"], [FEUD_FACTION, "клика недовольных"], [FEUD_REBEL, "мятежники, гражданская война"]]
 		"resources":
