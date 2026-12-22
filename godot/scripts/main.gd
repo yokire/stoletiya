@@ -879,10 +879,12 @@ func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 func _build_mode_bar() -> void:
 	for md in MapView.MODES:
 		var key: String = md[0]
-		var b := Button.new()
+		var b := _round_btn("", "", func(): pass, false, 30)
 		b.icon = PixelIcons.tex(md[2])
 		b.expand_icon = true
-		b.custom_minimum_size = Vector2(28, 28)
+		b.add_theme_constant_override("icon_max_width", 16)
+		b.remove_theme_color_override("icon_normal_color")
+		b.remove_theme_color_override("icon_hover_color")
 		b.tooltip_text = "Карта: " + String(md[1]).to_lower()
 		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		b.pressed.connect(func():
@@ -962,7 +964,8 @@ func _build_ui() -> void:
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.theme = UiTheme.make()
 	# Пиксельные рамки остаются чёткими, без размытия
-	ui.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	# Рамки и кнопки — гладкая рисованная графика; пиксельные значки задают себе NEAREST сами
+	ui.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	layer.add_child(ui)
 
 	_build_shell()
@@ -1041,6 +1044,7 @@ func _build_ui() -> void:
 
 	menu = _overlay()
 	menu_box = menu.get_meta("box")
+	_menu_decor(menu)
 	dialog = _overlay()
 	dialog_box = dialog.get_meta("box")
 	dialog.visible = false
@@ -1171,20 +1175,28 @@ func _fit(b: Button) -> Button:
 
 ## Кнопка раздела: без рамки, выбранная подчёркнута золотой линией
 func _nav_style(b: Button, active: bool) -> void:
+	if active:
+		# выбранный раздел: золотая лента со стрелкой
+		var a := UiTheme.skin("v2_nav_active", [10, 8, 20, 8], [8, 4, 18, 4])
+		b.add_theme_stylebox_override("normal", a)
+		b.add_theme_stylebox_override("hover", a)
+		b.add_theme_color_override("font_color", Color("#1f1204"))
+		b.add_theme_color_override("font_hover_color", Color("#1f1204"))
+		return
 	var n := StyleBoxFlat.new()
 	n.bg_color = Color(0, 0, 0, 0)
 	n.content_margin_top = 4
 	n.content_margin_bottom = 4
-	n.content_margin_left = 6
+	n.content_margin_left = 8
 	n.content_margin_right = 6
-	if active:
-		n.border_color = UiTheme.GOLD
-		n.border_width_bottom = 2
 	var h := n.duplicate()
-	h.border_color = UiTheme.GOLD if active else UiTheme.GOLD_SOFT
-	h.border_width_bottom = 2 if active else 1
+	h.bg_color = Color(1, 0.85, 0.4, 0.1)
+	h.border_color = UiTheme.GOLD_SOFT
+	h.border_width_bottom = 1
 	b.add_theme_stylebox_override("normal", n)
 	b.add_theme_stylebox_override("hover", h)
+	b.remove_theme_color_override("font_color")
+	b.remove_theme_color_override("font_hover_color")
 	b.add_theme_stylebox_override("pressed", n)
 	b.add_theme_color_override("font_color", Color("#ffd84a") if active else UiTheme.MUTED)
 	b.add_theme_color_override("icon_normal_color", Color.WHITE if active else Color(0.95, 0.93, 0.88))
@@ -1211,11 +1223,20 @@ func _show_menu() -> void:
 	menu.visible = true
 	_clear(menu_box)
 	menu_box.add_theme_constant_override("separation", 12)
-	menu_box.add_child(_ornament())
-	var title := UiTheme.label("С Т О Л Е Т И Я", 50, Color("#f5c518"))
+	# лента с гербом над названием
+	var rib := TextureRect.new()
+	rib.texture = UiTheme.tex("v2_ribbon_crest")
+	rib.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rib.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	rib.custom_minimum_size = Vector2(0, 104)
+	menu_box.add_child(rib)
+	var title := UiTheme.label("СТОЛЕТИЯ", 56, Color("#f2c66a"))
+	title.add_theme_font_override("font", UiTheme.font("title"))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_color_override("font_outline_color", Color(0.25, 0.16, 0.02))
-	title.add_theme_constant_override("outline_size", 6)
+	title.add_theme_color_override("font_outline_color", Color(0.22, 0.12, 0.02))
+	title.add_theme_constant_override("outline_size", 7)
+	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	title.add_theme_constant_override("shadow_offset_y", 3)
 	menu_box.add_child(title)
 	var sub := UiTheme.label("Мир Столетий · 1200 год", 17, Color("#e8d9a8"))
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1225,19 +1246,11 @@ func _show_menu() -> void:
 	about.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	menu_box.add_child(about)
 	var has_save := FileAccess.file_exists(SAVE_PATH)
+	# золотая кнопка — главное действие: продолжить, если есть сохранение, иначе новая кампания
 	if has_save:
-		var cont := _btn("Продолжить игру", _load_game, false)
-		cont.custom_minimum_size = Vector2(0, 46)
-		cont.add_theme_font_size_override("font_size", UiTheme.fs(18))
-		menu_box.add_child(cont)
-	var camp := _btn("Начать кампанию", func(): _create_world(), true)
-	camp.custom_minimum_size = Vector2(0, 58)
-	camp.add_theme_font_size_override("font_size", UiTheme.fs(20))
-	camp.add_theme_font_override("font", UiTheme.font("title"))
-	menu_box.add_child(camp)
-	var quit := _btn("Выйти", func(): get_tree().quit())
-	quit.custom_minimum_size = Vector2(0, 40)
-	menu_box.add_child(quit)
+		menu_box.add_child(_menu_btn("Продолжить игру", "play", _load_game, true))
+	menu_box.add_child(_menu_btn("Начать кампанию", "crown", func(): _create_world(), not has_save))
+	menu_box.add_child(_menu_btn("Выйти", "exit", func(): get_tree().quit(), false))
 	menu_box.add_child(_music_row())
 	if music:
 		music.play_mood("menu")
@@ -1250,8 +1263,16 @@ func _music_row() -> Control:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 10)
 	v.add_child(h)
+	var ni := TextureRect.new()
+	ni.texture = UiTheme.tex("v2_ic_note")
+	ni.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ni.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ni.custom_minimum_size = Vector2(22, 22)
+	ni.modulate = Color("#f2c66a")
+	ni.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(ni)
 	var l := UiTheme.label("Музыка", 15, UiTheme.TEXT)
-	l.custom_minimum_size = Vector2(70, 0)
+	l.custom_minimum_size = Vector2(64, 0)
 	h.add_child(l)
 	var sl := HSlider.new()
 	sl.min_value = 0.0
@@ -1266,7 +1287,13 @@ func _music_row() -> Control:
 	mute.toggle_mode = true
 	mute.button_pressed = music.muted if music else false
 	mute.text = "Без звука" if not mute.button_pressed else "Включить"
-	mute.custom_minimum_size = Vector2(110, 32)
+	mute.icon = UiTheme.tex("v2_ic_speaker")
+	mute.expand_icon = true
+	mute.add_theme_constant_override("icon_max_width", 16)
+	mute.add_theme_color_override("icon_normal_color", Color("#f2c66a"))
+	mute.add_theme_color_override("icon_pressed_color", Color("#f2c66a"))
+	mute.add_theme_color_override("icon_hover_color", Color("#fff0b8"))
+	mute.custom_minimum_size = Vector2(130, 34)
 	h.add_child(mute)
 	var now := _note("")
 	v.add_child(now)
@@ -1286,6 +1313,82 @@ func _music_row() -> Control:
 		mute.text = "Включить" if on else "Без звука"
 		upd.call())
 	return v
+
+
+## Кнопка главного меню со значком: золотая (главная) или тёмная с золотой каймой
+func _menu_btn(text: String, icon: String, cb: Callable, gold: bool) -> Button:
+	var b := _btn(text, cb, gold)
+	b.icon = UiTheme.tex("v2_ic_" + icon)
+	b.expand_icon = true
+	b.add_theme_constant_override("icon_max_width", 20)
+	b.add_theme_constant_override("h_separation", 12)
+	b.custom_minimum_size = Vector2(0, 54 if gold else 48)
+	b.add_theme_font_override("font", UiTheme.font("title"))
+	b.add_theme_font_size_override("font_size", UiTheme.fs(20 if gold else 18))
+	if not gold:
+		b.add_theme_color_override("icon_normal_color", Color("#f2c66a"))
+		b.add_theme_color_override("icon_hover_color", Color("#fff0b8"))
+		b.add_theme_color_override("font_color", Color("#f3e6c2"))
+	return b
+
+
+## Убранство главного экрана: облака, золотая рамка, знамя, роза ветров, замки, круглые кнопки
+func _menu_decor(o: Control) -> void:
+	var deco := Control.new()
+	deco.set_anchors_preset(Control.PRESET_FULL_RECT)
+	deco.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	o.add_child(deco)
+	o.move_child(deco, 1)
+	var put := func(tex_name: String, anchor: Vector2, off: Vector2, sz: Vector2, flip := false, alpha := 1.0) -> TextureRect:
+		var t := TextureRect.new()
+		t.texture = UiTheme.tex("v2_" + tex_name)
+		t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		t.stretch_mode = TextureRect.STRETCH_SCALE
+		t.flip_h = flip
+		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		t.anchor_left = anchor.x
+		t.anchor_right = anchor.x
+		t.anchor_top = anchor.y
+		t.anchor_bottom = anchor.y
+		t.offset_left = off.x
+		t.offset_top = off.y
+		t.offset_right = off.x + sz.x
+		t.offset_bottom = off.y + sz.y
+		t.modulate.a = alpha
+		deco.add_child(t)
+		return t
+	# облака по краям
+	put.call("clouds", Vector2(0, 0), Vector2(-120, -60), Vector2(620, 300), false, 0.75)
+	put.call("clouds", Vector2(1, 0), Vector2(-520, -70), Vector2(620, 300), true, 0.7)
+	put.call("clouds", Vector2(0, 1), Vector2(-160, -250), Vector2(640, 300), true, 0.55)
+	put.call("clouds", Vector2(1, 1), Vector2(-480, -260), Vector2(640, 300), false, 0.55)
+	# замки в нижних углах, роза ветров слева внизу
+	put.call("castles", Vector2(0, 1), Vector2(0, -200), Vector2(420, 200))
+	put.call("castles", Vector2(1, 1), Vector2(-420, -200), Vector2(420, 200), true)
+	put.call("compass", Vector2(0, 1), Vector2(26, -330), Vector2(150, 150), false, 0.9)
+	# знамя слева вверху
+	put.call("banner", Vector2(0, 0), Vector2(40, 0), Vector2(96, 200))
+	# золотая рамка по краю экрана
+	var fr := Panel.new()
+	fr.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fst := UiTheme.skin("v2_panel", [34, 34, 34, 34], [0, 0, 0, 0])
+	fst.draw_center = false
+	fr.add_theme_stylebox_override("panel", fst)
+	deco.add_child(fr)
+	# круглые кнопки справа вверху: настройки и полный экран
+	var rb := HBoxContainer.new()
+	rb.add_theme_constant_override("separation", 12)
+	rb.anchor_left = 1
+	rb.anchor_right = 1
+	rb.offset_left = -130
+	rb.offset_top = 24
+	rb.offset_right = -24
+	o.add_child(rb)
+	rb.add_child(_round_btn("gear", "Настройки", func(): _show_settings(), false, 46))
+	rb.add_child(_round_btn("full", "Полный экран", func():
+		var w := get_window()
+		w.mode = Window.MODE_WINDOWED if w.mode == Window.MODE_FULLSCREEN or w.mode == Window.MODE_EXCLUSIVE_FULLSCREEN else Window.MODE_FULLSCREEN, false, 46))
 
 
 ## Золотой узор: линия, ромб, линия
@@ -4550,12 +4653,13 @@ func _update_hud() -> void:
 		tc.prestige.tooltip_text = "Престиж: слава династии %d и храмов со святынями %d.\nНажмите — династия." % [int(dy.get("prestige", 0)), int(game.sim.faith.fa(n).get("prestige", 0))]
 		tc.date.text = "%d %s %d" % [game.day + 1, Game.MONTHS[game.month], game.year]
 		tc.date.tooltip_text = "Дата. Нажмите — хроника мира."
-	pause_btn.text = "Пуск" if game.paused else "Пауза"
+	var pic := UiTheme.tex("v2_ic_play" if game.paused else "v2_ic_pause")
+	pause_btn.icon = pic
+	pause_btn.tooltip_text = "Пуск (пробел)" if game.paused else "Пауза (пробел)"
+	if top_pause:
+		top_pause.icon = pic
 	for s in speed_btns:
-		if s == game.speed and not game.paused:
-			UiTheme.primary(speed_btns[s])
-		else:
-			_plain(speed_btns[s])
+		_pill(speed_btns[s], s == game.speed and not game.paused)
 
 
 func _show_game_menu() -> void:
@@ -6019,21 +6123,33 @@ func _build_shell() -> void:
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 8)
 	top_bar.add_child(hb)
-	var crest := PanelContainer.new()
-	crest.add_theme_stylebox_override("panel", UiTheme.skin("tile", [6, 6, 6, 6], [4, 3, 4, 3]))
+	# герб страны в золотом щите: флаг внутри, щит поверх
+	var crest := Control.new()
+	crest.custom_minimum_size = Vector2(44, 46)
 	crest.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	hb.add_child(crest)
 	top_flag = FlagRect.new()
-	top_flag.custom_minimum_size = Vector2(36, 24)
+	top_flag.position = Vector2(4, 4)
+	top_flag.size = Vector2(36, 26)
+	top_flag.custom_minimum_size = Vector2(36, 26)
 	crest.add_child(top_flag)
+	var shield_tr := TextureRect.new()
+	shield_tr.texture = UiTheme.tex("v2_shield")
+	shield_tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shield_tr.stretch_mode = TextureRect.STRETCH_SCALE
+	shield_tr.position = Vector2(0, 0)
+	shield_tr.size = Vector2(44, 50)
+	shield_tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	crest.add_child(shield_tr)
 	var nb := VBoxContainer.new()
 	nb.add_theme_constant_override("separation", -2)
-	nb.custom_minimum_size = Vector2(230, 0)
+	nb.custom_minimum_size = Vector2(220, 0)
 	hb.add_child(nb)
-	lbl_nation = UiTheme.label("", 15)
+	lbl_nation = UiTheme.label("", 18, Color("#f3e6c2"))
+	lbl_nation.add_theme_font_override("font", UiTheme.font("title"))
 	lbl_nation.clip_text = true
 	nb.add_child(lbl_nation)
-	lbl_ruler = UiTheme.label("", 11, UiTheme.MUTED)
+	lbl_ruler = UiTheme.label("", 12, Color("#d9b867"))
 	lbl_ruler.clip_text = true
 	nb.add_child(lbl_ruler)
 	lbl_date = UiTheme.label("", 13, UiTheme.MUTED)
@@ -6075,6 +6191,15 @@ func _build_shell() -> void:
 		qp.add_item(qa)
 	qp.id_pressed.connect(_quick_action)
 	hb.add_child(quick_btn)
+	search_edit.custom_minimum_size = Vector2(120, 0)
+	# круглые золотые кнопки: пауза, ход, ускорение, настройки
+	top_pause = _round_btn("pause", "Пауза (пробел)", _toggle_pause)
+	hb.add_child(top_pause)
+	hb.add_child(_round_btn("ff", "Быстрее: следующая скорость", func():
+		var order := [1, 2, 3, 5]
+		var i := order.find(game.speed)
+		_set_speed(order[mini(i + 1, order.size() - 1)])))
+	hb.add_child(_round_btn("gear", "Настройки", func(): _show_settings()))
 	# результаты поиска
 	search_pop = PanelContainer.new()
 	search_pop.add_theme_stylebox_override("panel", UiTheme.card_skin())
@@ -6090,7 +6215,7 @@ func _build_shell() -> void:
 	ss.add_child(search_box)
 	# ---- левое меню ----
 	nav_panel = PanelContainer.new()
-	nav_panel.add_theme_stylebox_override("panel", UiTheme.card_skin())
+	nav_panel.add_theme_stylebox_override("panel", UiTheme.skin("v2_panel", [34, 34, 34, 34], [10, 12, 10, 12], [4, 4, 4, 4]))
 	nav_panel.anchor_bottom = 1.0
 	nav_panel.offset_left = 4
 	nav_panel.offset_top = 52
@@ -6099,13 +6224,21 @@ func _build_shell() -> void:
 	var nv := VBoxContainer.new()
 	nv.add_theme_constant_override("separation", 2)
 	nav_panel.add_child(nv)
-	nav_collapse_btn = Button.new()
+	var nh := HBoxContainer.new()
+	nv.add_child(nh)
+	nav_title = UiTheme.label("Меню", 18, Color("#f5d27a"))
+	nav_title.add_theme_font_override("font", UiTheme.font("title"))
+	nav_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nav_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nh.add_child(nav_title)
+	nav_collapse_btn = _flat(Button.new())
 	nav_collapse_btn.tooltip_text = "Свернуть меню до значков"
 	nav_collapse_btn.pressed.connect(func():
 		nav_collapsed = not nav_collapsed
 		_layout_nav()
 		_settings_save())
-	nv.add_child(nav_collapse_btn)
+	nh.add_child(nav_collapse_btn)
+	nv.add_child(UiTheme.divider())
 	var nsc := ScrollContainer.new()
 	nsc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	nsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -6137,27 +6270,29 @@ func _build_shell() -> void:
 	bottom_bar = PanelContainer.new()
 	bottom_bar.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	bottom_bar.offset_top = -46
-	bottom_bar.add_theme_stylebox_override("panel", UiTheme.topbar_skin())
+	bottom_bar.add_theme_stylebox_override("panel", UiTheme.bottombar_skin())
 	ui.add_child(bottom_bar)
 	var bb := HBoxContainer.new()
 	bb.add_theme_constant_override("separation", 6)
 	bottom_bar.add_child(bb)
 	var sp := HBoxContainer.new()
-	sp.add_theme_constant_override("separation", 0)
+	sp.add_theme_constant_override("separation", 4)
 	bb.add_child(sp)
-	pause_btn = Button.new()
-	pause_btn.text = "Пауза"
-	pause_btn.tooltip_text = "Пауза (пробел)"
-	pause_btn.pressed.connect(_toggle_pause)
-	sp.add_child(pause_btn)
+	var spl := UiTheme.label("Скорость игры:", 13, Color("#d9c48a"))
+	spl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sp.add_child(spl)
 	for s in [1, 2, 3, 5]:
 		var b := Button.new()
-		b.text = "%d×" % s
+		b.text = "%dx" % s
 		b.tooltip_text = {1: "Нормальная скорость (1)", 2: "Чуть быстрее", 3: "Ускорение (2)", 5: "Максимальная скорость (3)"}[s]
-		b.custom_minimum_size = Vector2(38, 0)
+		b.custom_minimum_size = Vector2(40, 30)
+		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		b.pressed.connect(_set_speed.bind(s))
+		_pill(b, false)
 		sp.add_child(b)
 		speed_btns[s] = b
+	pause_btn = _round_btn("pause", "Пауза (пробел)", _toggle_pause, false, 34)
+	sp.add_child(pause_btn)
 	lbl_date2 = UiTheme.label("", 13, UiTheme.MUTED)
 	lbl_date2.custom_minimum_size = Vector2(150, 0)
 	lbl_date2.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -6174,9 +6309,18 @@ func _build_shell() -> void:
 	bb.add_child(ticker_btn)
 	notif_btn = Button.new()
 	notif_btn.text = "Уведомления"
-	notif_btn.icon = PixelIcons.tex("news")
-	notif_btn.expand_icon = false
+	notif_btn.icon = UiTheme.tex("v2_ic_bell")
+	notif_btn.expand_icon = true
 	notif_btn.add_theme_constant_override("icon_max_width", 18)
+	notif_btn.add_theme_color_override("icon_normal_color", Color("#ffd98a"))
+	notif_btn.add_theme_color_override("icon_hover_color", Color("#fff0c0"))
+	notif_btn.custom_minimum_size = Vector2(0, 34)
+	notif_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var nst := UiTheme.skin("v2_btn_notif", [14, 12, 14, 12], [12, 6, 14, 6])
+	for st2 in ["normal", "hover", "pressed"]:
+		notif_btn.add_theme_stylebox_override(st2, nst)
+	notif_btn.add_theme_color_override("font_color", Color("#fff1d6"))
+	notif_btn.add_theme_color_override("font_hover_color", Color("#ffffff"))
 	notif_btn.pressed.connect(func(): _nav_go("notifs"))
 	bb.add_child(notif_btn)
 	mode_box = HBoxContainer.new()
@@ -6206,10 +6350,55 @@ func _build_shell() -> void:
 	_layout_nav()
 
 
+var top_pause: Button
+var nav_title: Label
+
+
+## Круглая золотая кнопка-медальон со значком (ui/v2_ic_*.png)
+func _round_btn(icon: String, tip: String, cb: Callable, red := false, size := 38) -> Button:
+	var b := Button.new()
+	if icon != "":
+		b.icon = UiTheme.tex("v2_ic_" + icon)
+	b.expand_icon = true
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.add_theme_constant_override("icon_max_width", int(size * 0.45))
+	b.add_theme_color_override("icon_normal_color", Color("#f2c968"))
+	b.add_theme_color_override("icon_hover_color", Color("#fff0b8"))
+	b.add_theme_color_override("icon_pressed_color", Color("#ffe08a"))
+	b.tooltip_text = tip
+	b.custom_minimum_size = Vector2(size, size)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var st := StyleBoxTexture.new()
+	st.texture = UiTheme.tex("v2_round_red" if red else "v2_round")
+	st.content_margin_left = size * 0.22
+	st.content_margin_right = size * 0.22
+	st.content_margin_top = size * 0.22
+	st.content_margin_bottom = size * 0.22
+	var sth := st.duplicate()
+	sth.modulate_color = Color(1.25, 1.2, 1.1)
+	b.add_theme_stylebox_override("normal", st)
+	b.add_theme_stylebox_override("hover", sth)
+	b.add_theme_stylebox_override("pressed", st)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.pressed.connect(cb)
+	return b
+
+
+## Кнопка-«таблетка» скорости: золотая, если выбрана
+func _pill(b: Button, on: bool) -> void:
+	var st := UiTheme.skin("v2_pill_on" if on else "v2_pill", [14, 12, 14, 12], [8, 4, 8, 4])
+	for k in ["normal", "hover", "pressed"]:
+		b.add_theme_stylebox_override(k, st)
+	b.add_theme_color_override("font_color", Color("#2a1806") if on else Color("#f3e6c2"))
+	b.add_theme_color_override("font_hover_color", Color("#1a0e02") if on else Color("#ffe27a"))
+
+
 func _layout_nav() -> void:
 	var wdt := 46 if nav_collapsed else 178
 	nav_panel.offset_right = 4 + wdt
-	nav_collapse_btn.text = "»" if nav_collapsed else "« Свернуть"
+	nav_collapse_btn.text = "»" if nav_collapsed else "«"
+	if nav_title:
+		nav_title.visible = not nav_collapsed
 	for k in nav_btns:
 		var b: Button = nav_btns[k]
 		b.text = "" if nav_collapsed else String(b.get_meta("label", ""))

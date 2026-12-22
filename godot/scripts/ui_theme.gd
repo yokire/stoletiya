@@ -82,29 +82,40 @@ static func skin(name: String, tm: Array, cm: Array, ex := [0, 0, 0, 0], tint :=
 	return s
 
 
+## Оформление второй версии (ui/v2_*.png, рисует ui_src/make_ui2.py): тёмно-синее с золотом
 static func btn_skin(state: String, tint := Color.WHITE) -> StyleBox:
-	return skin("btn_" + state, [12, 12, 12, 12], [9, 6, 9, 6], [2, 2, 2, 2], tint)
+	return skin("v2_btn_" + state, [14, 12, 14, 12], [14, 7, 14, 7], [1, 1, 1, 1], tint)
 
 
 static func panel_skin() -> StyleBox:
-	return skin("panel", [44, 44, 44, 44], [16, 16, 16, 16], [8, 8, 8, 8])
+	return skin("v2_panel", [34, 34, 34, 34], [18, 18, 18, 18], [6, 6, 6, 6])
 
 
 static func card_skin() -> StyleBox:
-	return skin("card", [16, 12, 6, 6], [10, 8, 8, 8])
+	return skin("v2_card", [12, 12, 12, 12], [12, 9, 12, 9])
 
 
 static func tile_skin() -> StyleBox:
-	return skin("tile", [6, 6, 6, 6], [8, 5, 8, 5])
+	return skin("v2_tile", [8, 8, 8, 8], [9, 6, 9, 6])
 
 
 static func topbar_skin() -> StyleBox:
-	return skin("topbar", [0, 4, 0, 20], [10, 6, 10, 6], [0, 0, 0, 12])
+	return skin("v2_topbar", [0, 4, 0, 14], [10, 6, 10, 10], [0, 0, 0, 4])
+
+
+static func bottombar_skin() -> StyleBox:
+	return skin("v2_bottombar", [0, 14, 0, 4], [10, 10, 10, 6], [0, 4, 0, 0])
+
+
+## Картинка из ui/ (для значков и украшений)
+static func tex(name: String) -> Texture2D:
+	var path := "res://ui/%s.png" % name
+	return load(path) if ResourceLoader.exists(path) else null
 
 
 ## Разделитель: золотая пиксельная линия с ромбиками и листками
 static func divider(strong := true) -> Control:
-	var path := "res://ui/divider.png"
+	var path := "res://ui/v2_divider.png"
 	if not ResourceLoader.exists(path):
 		var l := ColorRect.new()
 		l.custom_minimum_size = Vector2(0, 1)
@@ -113,7 +124,7 @@ static func divider(strong := true) -> Control:
 	var t := TextureRect.new()
 	t.texture = load(path)
 	t.stretch_mode = TextureRect.STRETCH_TILE
-	t.custom_minimum_size = Vector2(0, 6)
+	t.custom_minimum_size = Vector2(0, 10)
 	t.modulate = Color(1, 1, 1, 0.95 if strong else 0.55)
 	return t
 
@@ -160,7 +171,12 @@ static func make() -> Theme:
 static func primary(b: Button) -> Button:
 	b.add_theme_stylebox_override("normal", btn_skin("primary"))
 	b.add_theme_stylebox_override("hover", btn_skin("primary_hover"))
-	b.add_theme_color_override("font_color", Color("#ffd84a"))
+	b.add_theme_stylebox_override("pressed", btn_skin("primary"))
+	b.add_theme_color_override("font_color", Color("#2a1806"))
+	b.add_theme_color_override("font_hover_color", Color("#1a0e02"))
+	b.add_theme_color_override("font_pressed_color", Color("#1a0e02"))
+	b.add_theme_color_override("icon_normal_color", Color("#2a1806"))
+	b.add_theme_color_override("icon_hover_color", Color("#1a0e02"))
 	return b
 
 
@@ -191,6 +207,14 @@ static func row(name: String, value: String) -> HBoxContainer:
 	b.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	h.add_child(a)
 	h.add_child(b)
+	# числа со знаком: минус — красным со стрелкой вниз, плюс — зелёным со стрелкой вверх
+	var v := value.strip_edges()
+	if v.length() >= 2 and (v[0] == "−" or v[0] == "-") and v[1].is_valid_int() and v.substr(1).replace(" ", "").replace(",", "").replace(".", "").to_int() != 0:
+		var ar := label("▼", 11, Color("#e0574a"))
+		h.add_child(ar)
+	elif v.length() >= 2 and v[0] == "+" and v[1].is_valid_int() and v.substr(1).replace(" ", "").replace(",", "").replace(".", "").to_int() != 0:
+		b.add_theme_color_override("font_color", Color("#8fd77a"))
+		h.add_child(label("▲", 11, Color("#6cc35a")))
 	return h
 
 
