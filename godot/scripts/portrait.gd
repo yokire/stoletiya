@@ -39,6 +39,14 @@ static func custom(name: String) -> Texture2D:
 				break
 		if tex:
 			break
+	# мелкий портрет из большой картинки: с уменьшенными копиями, чтобы не рябило
+	if tex:
+		var im := tex.get_image()
+		if im:
+			if im.is_compressed():
+				im.decompress()
+			im.generate_mipmaps()
+			tex = ImageTexture.create_from_image(im)
 	_tex_cache[name] = tex
 	return tex
 
