@@ -11,23 +11,36 @@ const MUTED := Color("#b8ad8e")
 const BG := Color(0.047, 0.043, 0.031, 0.94)
 
 
-## Рукописные шрифты (свободная лицензия OFL, см. fonts/OFL.txt):
-## Caveat — для всего текста, Marck Script — для больших заголовков и названий стран
+## Шрифт игры — Times New Roman. Его берут из системы (он есть в каждой Windows), а если его нет,
+## то похожий на него свободный Liberation Serif из папки fonts (лицензия OFL, fonts/LiberationSerif-LICENSE.txt).
+## hand — обычный текст, bold и title — жирный для заголовков и названий стран.
 static var _fonts := {}
 
 
 static func font(kind := "hand") -> Font:
 	if _fonts.has(kind):
 		return _fonts[kind]
-	var path: String = {"hand": "res://fonts/Caveat-Regular.ttf", "bold": "res://fonts/Caveat-Bold.ttf", "title": "res://fonts/MarckScript-Regular.ttf"}[kind]
-	var f: Font = load(path) if ResourceLoader.exists(path) else ThemeDB.fallback_font
+	var bold := kind != "hand"
+	var path := "res://fonts/LiberationSerif-Bold.ttf" if bold else "res://fonts/LiberationSerif-Regular.ttf"
+	# файл шрифта лежит в игре как есть (без импорта): читаем байты и собираем шрифт сами
+	var local: Font = ThemeDB.fallback_font
+	if FileAccess.file_exists(path):
+		var ff := FontFile.new()
+		ff.data = FileAccess.get_file_as_bytes(path)
+		local = ff
+	var sf := SystemFont.new()
+	sf.font_names = PackedStringArray(["Times New Roman", "Liberation Serif", "Tinos"])
+	sf.font_weight = 700 if bold else 400
+	sf.allow_system_fallback = true
+	sf.fallbacks = [local]
+	var f: Font = sf if sf.get_font_name() != "" else local
 	_fonts[kind] = f
 	return f
 
 
-## Рукописные буквы мельче обычных: размер чуть больше, чтобы читалось
+## Размер шрифта: Times New Roman крупнее прежних рукописных букв, поэтому без увеличения
 static func fs(size: int) -> int:
-	return int(round(size * 1.28))
+	return int(round(size * 1.08))
 
 
 static func box(bg: Color, border: Color, width := 1, radius := 3, pad := 8) -> StyleBoxFlat:

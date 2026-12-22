@@ -86,15 +86,12 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	camera = cam
 	# Шрифт с полем расстояний: надписи на карте чёткие при любом приближении
 	# Числа на значках — обычным шрифтом, остальные надписи — рукописными
-	_font = ThemeDB.fallback_font.duplicate()
-	if _font is FontFile:
-		_font.multichannel_signed_distance_field = true
+	_font = UiTheme.font("hand").duplicate()
 	_hand = UiTheme.font("hand").duplicate()
-	if _hand is FontFile:
-		_hand.multichannel_signed_distance_field = true
 	_title = UiTheme.font("title").duplicate()
-	if _title is FontFile:
-		_title.multichannel_signed_distance_field = true
+	for f in [_font, _hand, _title]:
+		if f is FontFile or f is SystemFont:
+			f.multichannel_signed_distance_field = true
 	_build_texture()
 	_build_rivers()
 	_build_fog()
