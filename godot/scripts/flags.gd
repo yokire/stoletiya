@@ -216,8 +216,46 @@ static func _scaled(img: Image) -> ImageTexture:
 	return ImageTexture.create_from_image(big)
 
 
+## Нарисованное знамя страны (res://flags/<основа>.png), если есть
+static func banner(world: Dictionary, id: int) -> Texture2D:
+	var base := ""
+	if id >= 0 and id < world["nations"].size():
+		base = String(world["nations"][id].get("base", ""))
+	if base == "":
+		return null
+	var key := "b:" + base
+	if _tex.has(key):
+		return _tex[key]
+	var path := "res://flags/%s.png" % base
+	var t: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	_tex[key] = t
+	return t
+
+
+## Знамя, переложенное в флаг 3:2: середина полотна, чуть сжатая по высоте
+static func _from_banner(b: Texture2D) -> Texture2D:
+	var img := b.get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var w := img.get_width()
+	var h := img.get_height()
+	var ch := mini(h, int(w / 1.2))
+	var y0 := int((h - ch) * 0.45)
+	var part := img.get_region(Rect2i(0, y0, w, ch))
+	part.resize(w, int(w / 1.5), Image.INTERPOLATE_LANCZOS)
+	part.generate_mipmaps()
+	return ImageTexture.create_from_image(part)
+
+
 ## Государственный флаг страны картинкой
 static func texture(world: Dictionary, id: int) -> Texture2D:
+	var bn := banner(world, id)
+	if bn:
+		var bkey := "bf:%d" % id + String(world["nations"][id].get("base", ""))
+		if not _tex.has(bkey):
+			_tex[bkey] = _from_banner(bn)
+		return _tex[bkey]
 	var d := design(world, id)
 	var key := "n:%d:%d:%s" % [world.get("seed", 0), id, str(d.cols)]
 	if _tex.has(key):

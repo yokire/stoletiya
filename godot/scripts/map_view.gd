@@ -2296,7 +2296,7 @@ func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int)
 	var tex := _art("settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
 	if not tex:
 		return false
-	var sc := 0.19
+	var sc := 0.155
 	var sz := Vector2(tex.get_width(), tex.get_height()) * sc
 	var ruin: float = sb.get("ruin", 0.0)
 	var mod := Color(1, 1, 1).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)

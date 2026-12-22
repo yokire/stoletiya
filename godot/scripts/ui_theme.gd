@@ -76,23 +76,23 @@ static func skin(name: String, tm: Array, cm: Array, ex := [0, 0, 0, 0], tint :=
 	s.expand_margin_top = ex[1]
 	s.expand_margin_right = ex[2]
 	s.expand_margin_bottom = ex[3]
-	s.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
-	s.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	s.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
+	s.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
 	s.modulate_color = tint
 	return s
 
 
 ## Оформление второй версии (ui/v2_*.png, рисует ui_src/make_ui2.py): тёмно-синее с золотом
 static func btn_skin(state: String, tint := Color.WHITE) -> StyleBox:
-	return skin("v2_btn_" + state, [14, 12, 14, 12], [14, 7, 14, 7], [1, 1, 1, 1], tint)
+	return skin("v2_btn_" + state, [12, 12, 12, 12], [16, 8, 16, 8], [1, 1, 1, 1], tint)
 
 
 static func panel_skin() -> StyleBox:
-	return skin("v2_panel", [34, 34, 34, 34], [18, 18, 18, 18], [6, 6, 6, 6])
+	return skin("v2_panel", [24, 24, 24, 24], [18, 18, 18, 18], [4, 4, 4, 4])
 
 
 static func card_skin() -> StyleBox:
-	return skin("v2_card", [12, 12, 12, 12], [12, 9, 12, 9])
+	return skin("v2_card", [14, 14, 14, 14], [14, 11, 14, 11])
 
 
 static func tile_skin() -> StyleBox:
@@ -100,11 +100,11 @@ static func tile_skin() -> StyleBox:
 
 
 static func topbar_skin() -> StyleBox:
-	return skin("v2_topbar", [0, 4, 0, 14], [10, 6, 10, 10], [0, 0, 0, 4])
+	return skin("v2_topbar", [13, 13, 13, 13], [16, 8, 16, 8], [0, 0, 0, 2])
 
 
 static func bottombar_skin() -> StyleBox:
-	return skin("v2_bottombar", [0, 14, 0, 4], [10, 10, 10, 6], [0, 4, 0, 0])
+	return skin("v2_bottombar", [12, 12, 12, 12], [16, 8, 16, 8], [0, 2, 0, 0])
 
 
 ## Картинка из ui/ (для значков и украшений)

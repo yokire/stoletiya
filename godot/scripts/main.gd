@@ -515,7 +515,7 @@ func _self_test() -> void:
 					var tr := TextureRect.new()
 					tr.texture = PixelTroops.frame(world, nid, kd, fr)
 					tr.custom_minimum_size = Vector2(60 if kd == "horse" else 42, 50)
-					tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+					tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 					tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 					tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 					hb.add_child(tr)
@@ -886,7 +886,7 @@ func _build_mode_bar() -> void:
 		b.remove_theme_color_override("icon_normal_color")
 		b.remove_theme_color_override("icon_hover_color")
 		b.tooltip_text = "Карта: " + String(md[1]).to_lower()
-		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		b.pressed.connect(func():
 			_set_map_mode(key)
 			_settings_save())
@@ -965,7 +965,7 @@ func _build_ui() -> void:
 	ui.theme = UiTheme.make()
 	# Пиксельные рамки остаются чёткими, без размытия
 	# Рамки и кнопки — гладкая рисованная графика; пиксельные значки задают себе NEAREST сами
-	ui.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	ui.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	layer.add_child(ui)
 
 	_build_shell()
@@ -995,7 +995,7 @@ func _build_ui() -> void:
 	side_emblem.custom_minimum_size = Vector2(40, 40)
 	side_emblem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	side_emblem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	side_emblem.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	side_emblem.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	side_emblem.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(side_emblem)
 	side_title = UiTheme.label("", 18)
@@ -1177,7 +1177,7 @@ func _fit(b: Button) -> Button:
 func _nav_style(b: Button, active: bool) -> void:
 	if active:
 		# выбранный раздел: золотая лента со стрелкой
-		var a := UiTheme.skin("v2_nav_active", [10, 8, 20, 8], [8, 4, 18, 4])
+		var a := UiTheme.skin("v2_nav_active", [11, 11, 11, 11], [10, 4, 12, 4])
 		b.add_theme_stylebox_override("normal", a)
 		b.add_theme_stylebox_override("hover", a)
 		b.add_theme_color_override("font_color", Color("#1f1204"))
@@ -1307,7 +1307,9 @@ func _music_row() -> Control:
 		if music:
 			music.set_volume(val)
 		upd.call())
+	mute.icon = UiTheme.tex("v2_ic_speaker_mute" if mute.button_pressed else "v2_ic_speaker")
 	mute.toggled.connect(func(on):
+		mute.icon = UiTheme.tex("v2_ic_speaker_mute" if on else "v2_ic_speaker")
 		if music:
 			music.set_muted(on)
 		mute.text = "Включить" if on else "Без звука"
@@ -1343,7 +1345,7 @@ func _menu_decor(o: Control) -> void:
 		var t := TextureRect.new()
 		t.texture = UiTheme.tex("v2_" + tex_name)
 		t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		t.stretch_mode = TextureRect.STRETCH_SCALE
+		t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if tex_name in ["banner", "compass"] else TextureRect.STRETCH_SCALE
 		t.flip_h = flip
 		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		t.anchor_left = anchor.x
@@ -1372,7 +1374,7 @@ func _menu_decor(o: Control) -> void:
 	var fr := Panel.new()
 	fr.set_anchors_preset(Control.PRESET_FULL_RECT)
 	fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var fst := UiTheme.skin("v2_panel", [34, 34, 34, 34], [0, 0, 0, 0])
+	var fst := UiTheme.skin("v2_panel", [24, 24, 24, 24], [0, 0, 0, 0])
 	fst.draw_center = false
 	fr.add_theme_stylebox_override("panel", fst)
 	deco.add_child(fr)
@@ -1501,6 +1503,11 @@ func _enter_play() -> void:
 	map.select(-1)
 	_close_side()
 	top_flag.setup(world, game.player, Vector2(36, 24))
+	var bn := Flags.banner(world, game.player)
+	top_banner.texture = bn
+	top_banner.visible = bn != null
+	top_flag.visible = bn == null
+	top_shield.visible = bn == null
 	# Включаем туман войны для выбранной страны
 	game.sim.update_vis()
 	map._build_texture()
@@ -3339,7 +3346,7 @@ func _routes_card(me: int) -> void:
 			ir.texture = PixelIcons.tex(ic)
 			ir.custom_minimum_size = Vector2(22, 22)
 			ir.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			ir.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			ir.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			h.add_child(ir)
 			var tot := float(r.cost) + float(r.get("toll", 0.0))
 			var txt := "%d дн. +%d%%" % [maxi(1, int(round(float(r.hours) / 8.0))), int(round(tot * 100))]
@@ -3477,7 +3484,7 @@ func _panel_guilds() -> void:
 		ir.texture = PixelIcons.tex(G.icon)
 		ir.custom_minimum_size = Vector2(24, 24)
 		ir.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		ir.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		ir.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		h.add_child(ir)
 		var txt := "%s: %s" % [G.name, ("нет, мастерских %d из 2" % size) if st == "" else ("%s, мастерских %d" % [Sim.GUILD_STATUS[st], size])]
 		var l := UiTheme.label(txt, 14, UiTheme.MUTED if st == "" else (Color("#ffd84a") if st == "charter" else (Color("#ff8a7a") if st == "banned" else UiTheme.TEXT)))
@@ -3522,7 +3529,7 @@ func _panel_guilds() -> void:
 			ir2.texture = PixelIcons.tex("route_ship")
 			ir2.custom_minimum_size = Vector2(24, 24)
 			ir2.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			ir2.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			ir2.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			h2.add_child(ir2)
 		var l2 := UiTheme.label("%s\nприбыль %s в год, доля казны %d%%%s" % [c.name, _fmt(float(c.profit) * 12.0), int(round(float(c.share) * 100)),
 			(", без торговли %d мес." % int(c.idle)) if int(c.idle) > 0 else ""], 13)
@@ -3806,7 +3813,7 @@ func _panel_finance() -> void:
 			ir.texture = PixelIcons.tex("loan")
 			ir.custom_minimum_size = Vector2(22, 22)
 			ir.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			ir.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			ir.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			h2.add_child(ir)
 		var l2 := UiTheme.label("%s\n%d%%, %s в месяц, ещё %d мес., долг %s" % [ln.name, int(round(float(ln.rate) * 100)), _fmt(ln.pay), int(ln.left), _fmt(left)], 13)
 		l2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -6141,6 +6148,16 @@ func _build_shell() -> void:
 	shield_tr.size = Vector2(44, 50)
 	shield_tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	crest.add_child(shield_tr)
+	top_shield = shield_tr
+	# нарисованное знамя страны, если есть, — вместо флага в щите
+	top_banner = TextureRect.new()
+	top_banner.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	top_banner.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	top_banner.position = Vector2(2, -2)
+	top_banner.size = Vector2(40, 50)
+	top_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_banner.visible = false
+	crest.add_child(top_banner)
 	var nb := VBoxContainer.new()
 	nb.add_theme_constant_override("separation", -2)
 	nb.custom_minimum_size = Vector2(220, 0)
@@ -6166,7 +6183,7 @@ func _build_shell() -> void:
 		b.icon = PixelIcons.tex(st[1])
 		b.expand_icon = false
 		b.add_theme_constant_override("icon_max_width", 20)
-		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		b.add_theme_font_size_override("font_size", UiTheme.fs(13))
 		var target: String = st[2]
 		b.pressed.connect(func(): _nav_go(target))
@@ -6215,7 +6232,7 @@ func _build_shell() -> void:
 	ss.add_child(search_box)
 	# ---- левое меню ----
 	nav_panel = PanelContainer.new()
-	nav_panel.add_theme_stylebox_override("panel", UiTheme.skin("v2_panel", [34, 34, 34, 34], [10, 12, 10, 12], [4, 4, 4, 4]))
+	nav_panel.add_theme_stylebox_override("panel", UiTheme.skin("v2_panel", [24, 24, 24, 24], [12, 14, 12, 14], [4, 4, 4, 4]))
 	nav_panel.anchor_bottom = 1.0
 	nav_panel.offset_left = 4
 	nav_panel.offset_top = 52
@@ -6255,7 +6272,7 @@ func _build_shell() -> void:
 		b.icon = PixelIcons.tex(it[2])
 		b.expand_icon = false
 		b.add_theme_constant_override("icon_max_width", 20)
-		b.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		b.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.add_theme_font_size_override("font_size", UiTheme.fs(13))
 		b.custom_minimum_size = Vector2(0, 28)
@@ -6316,7 +6333,7 @@ func _build_shell() -> void:
 	notif_btn.add_theme_color_override("icon_hover_color", Color("#fff0c0"))
 	notif_btn.custom_minimum_size = Vector2(0, 34)
 	notif_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var nst := UiTheme.skin("v2_btn_notif", [14, 12, 14, 12], [12, 6, 14, 6])
+	var nst := UiTheme.skin("v2_btn_notif", [12, 12, 12, 12], [14, 6, 16, 6])
 	for st2 in ["normal", "hover", "pressed"]:
 		notif_btn.add_theme_stylebox_override(st2, nst)
 	notif_btn.add_theme_color_override("font_color", Color("#fff1d6"))
@@ -6351,6 +6368,8 @@ func _build_shell() -> void:
 
 
 var top_pause: Button
+var top_banner: TextureRect
+var top_shield: TextureRect
 var nav_title: Label
 
 
@@ -6386,7 +6405,7 @@ func _round_btn(icon: String, tip: String, cb: Callable, red := false, size := 3
 
 ## Кнопка-«таблетка» скорости: золотая, если выбрана
 func _pill(b: Button, on: bool) -> void:
-	var st := UiTheme.skin("v2_pill_on" if on else "v2_pill", [14, 12, 14, 12], [8, 4, 8, 4])
+	var st := UiTheme.skin("v2_pill_on" if on else "v2_pill", [14, 14, 14, 14], [8, 4, 8, 4])
 	for k in ["normal", "hover", "pressed"]:
 		b.add_theme_stylebox_override(k, st)
 	b.add_theme_color_override("font_color", Color("#2a1806") if on else Color("#f3e6c2"))
