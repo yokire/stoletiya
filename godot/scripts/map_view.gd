@@ -41,6 +41,9 @@ var _borders_at := 0.0
 var _drag_tok: Dictionary = {}
 var _drag_now := Vector2.ZERO
 var sel_sub := -1
+var mil_mode := false               # военная карта
+var _front := PackedVector2Array()
+var _front_l: Array = []
 var _sub_sel_l: Array = []
 var _box_from := Vector2.ZERO
 var _box_to := Vector2.ZERO
@@ -595,7 +598,11 @@ func _build_pairs() -> void:
 	var W: int = world["W"]
 	var H: int = world["H"]
 	var po: PackedInt32Array = world["prov_of"]
-	var segs := {}
+	var P: Array = world["provinces"]
+	_coast = PackedVector2Array()
+	_nation_b = PackedVector2Array()
+	_prov_b = PackedVector2Array()
+	_front = PackedVector2Array()
 	for y in H:
 		for x in W:
 			var i := y * W + x
@@ -605,50 +612,11 @@ func _build_pairs() -> void:
 				if a != b:
 					_pair_seg(segs, a, b, Vector2(x + 1, y) * CELL, Vector2(x + 1, y + 1) * CELL)
 			if y + 1 < H:
-				var b2 := po[i + W]
-				if a != b2:
-					_pair_seg(segs, a, b2, Vector2(x, y + 1) * CELL, Vector2(x + 1, y + 1) * CELL)
-	_pairs.clear()
-	for key in segs:
-		var e: Dictionary = segs[key]
-		var l := _smooth_chains(e.s)
-		_pairs[key] = {"a": e.a, "b": e.b, "l": l, "r": _rects(l)}
-
-
-func _pair_seg(segs: Dictionary, a: int, b: int, v1: Vector2, v2: Vector2) -> void:
-	var lo := mini(a, b)
-	var hi := maxi(a, b)
-	var key := (lo + 1) * 8192 + hi + 1
-	if not segs.has(key):
-		segs[key] = {"a": lo, "b": hi, "s": PackedVector2Array()}
-	var arr: PackedVector2Array = segs[key].s
-	arr.append(v1)
-	arr.append(v2)
-	segs[key].s = arr
-
-
-func _build_borders() -> void:
-	# Границы теперь рисует шейдер карты; линии больше не нужны
-	return
-	if _pairs.is_empty():
-		_build_pairs()
-	_coast_l = []
-	_nation_l = []
-	_prov_l = []
-	_coast_r = []
-	_nation_r = []
-	_prov_r = []
-	for key in _pairs:
-		var e: Dictionary = _pairs[key]
-		if e.a < 0:
-			_coast_l.append_array(e.l)
-			_coast_r.append_array(e.r)
-		elif _owner_of(e.a) != _owner_of(e.b):
-			_nation_l.append_array(e.l)
-			_nation_r.append_array(e.r)
-		else:
-			_prov_l.append_array(e.l)
-			_prov_r.append_array(e.r)
+				_edge(a, po[i + W], Vector2(x, y + 1), Vector2(x + 1, y + 1), P)
+	_coast_l = _smooth_chains(_coast)
+	_front_l = _smooth_chains(_front)
+	_nation_l = _smooth_chains(_nation_b)
+	_prov_l = _smooth_chains(_prov_b)
 
 
 ## Отрезки клеток → цепочки → сглаживание Чайкина: границы без «лесенки»
@@ -761,6 +729,11 @@ func _edge(a: int, b: int, p1: Vector2, p2: Vector2, P: Array) -> void:
 	elif _owner_of(a) != _owner_of(b):
 		_nation_b.append(v1)
 		_nation_b.append(v2)
+		var oa := _owner_of(a)
+		var ob := _owner_of(b)
+		if game and oa >= 0 and ob >= 0 and game.sim.at_war(oa, ob):
+			_front.append(v1)
+			_front.append(v2)
 	else:
 		_prov_b.append(v1)
 		_prov_b.append(v2)
@@ -866,11 +839,8 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		return
 	var z := _zoom()
 	var k := 1.0 / z
-	# Неподвижный слой рисуется с запасом вокруг экрана и не перерисовывается при каждом сдвиге
-	var view := _view_rect().grow(_view_rect().size.x * 0.6)
-	_static_rect = view
-	_static_zoom = z
-
+	if mil_mode:
+		ci.draw_rect(Rect2(Vector2.ZERO, map_size()), Color(0.06, 0.05, 0.04, 0.38))
 	# Рамка листа со шкалой
 	var ms := map_size()
 	var b := 10.0
@@ -889,11 +859,30 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		ci.draw_dashed_line(Vector2(ms.x * c / cols, 0), Vector2(ms.x * c / cols, ms.y), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
 	for r in range(1, rows):
 		ci.draw_dashed_line(Vector2(0, ms.y * r / rows), Vector2(ms.x, ms.y * r / rows), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
-	# Границы и выделение рисует шейдер карты (map.gdshader)
-	_draw_peaks(ci, view, z)
-	if light_mode != "":
-		_draw_light(ci, view, z, k)
-	_gtok.clear()
+	# Границы: провинции тонко, берега темнее, страны со светлой каймой
+	# Провинции внутри области: тонкая линия всегда
+	var pa := clampf((z - 0.6) / 1.2, 0.25, 0.6)
+	for l in _sub_l:
+		ci.draw_polyline(l, Color(0.2, 0.15, 0.1, pa), 0.7 * k, true)
+	# Области: светлая кайма и тёмная линия
+	for l in _prov_l:
+		ci.draw_polyline(l, Color(1, 0.97, 0.88, 0.3), 2.6 * k, true)
+		ci.draw_polyline(l, Color(0.16, 0.11, 0.07, 0.75), 1.25 * k, true)
+	for l in _coast_l:
+		ci.draw_polyline(l, Color(0.24, 0.17, 0.1, 0.85), 1.4 * k, true)
+	for l in _nation_l:
+		ci.draw_polyline(l, Color(1, 0.97, 0.89, 0.5), 3.8 * k, true)
+		ci.draw_polyline(l, Color(0.16, 0.12, 0.1, 0.95), 1.8 * k, true)
+	# Линии фронта: красные
+	var pulse := 0.6 + 0.4 * sin(Time.get_ticks_msec() / 300.0)
+	for l in _front_l:
+		ci.draw_polyline(l, Color(0.85, 0.12, 0.08, 0.55 + 0.35 * pulse), 3.2 * k, true)
+	for l in _sub_sel_l:
+		ci.draw_polyline(l, Color(1, 1, 1, 0.9), 1.8 * k, true)
+	for l in _sel_l:
+		ci.draw_polyline(l, Color(0, 0, 0, 0.5), 4.5 * k, true)
+		ci.draw_polyline(l, Color("#ffd84a"), 2.4 * k, true)
+	_tokens.clear()
 	var P: Array = world["provinces"]
 	var S: Array = world["subs"]
 	# Ресурсы областей: значок в кружке
@@ -951,8 +940,67 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Путь выбранных войск и предпросмотр пути
+	for aid in sel_armies:
+		var a: Dictionary = game.sim.army_by_id(aid)
+		if a.is_empty() or a.path.is_empty():
+			continue
+		var pts := PackedVector2Array([army_pos(a)])
+		for sid in a.path:
+			pts.append(_sub_pos(sid))
+		ci.draw_polyline(pts, Color(0, 0, 0, 0.4), 4.5 * k, true)
+		_dashed(ci, pts, Color("#fff3c4"), 2.4 * k, 9 * k)
+	if preview.size() > 0 and preview_from >= 0:
+		var pts2 := PackedVector2Array([_sub_pos(preview_from)])
+		for sid in preview:
+			pts2.append(_sub_pos(sid))
+		_dashed(ci, pts2, Color(1, 0.47, 0.47, 0.95) if preview_bad else Color(0.67, 1, 0.75, 0.95), 2.6 * k, 7 * k)
+		ci.draw_circle(pts2[pts2.size() - 1], 5 * k, Color(1, 0.47, 0.47) if preview_bad else Color(0.67, 1, 0.75))
+	# Осады: красное кольцо у города
+	for key in world.get("sieges", {}):
+		var sg: Dictionary = world["sieges"][key]
+		var sp: Dictionary = world["provinces"][int(sg.pid)]
+		if not _vis(sp.id) and int(sg.owner) != game.player:
+			continue
+		var cs1: Dictionary = S[sp.city]
+		var cpos := Vector2(cs1.x + 0.5, cs1.y + 0.5) * CELL
+		if not view.grow(60 * k).has_point(cpos):
+			continue
+		ci.draw_set_transform(cpos, 0, Vector2(k, k))
+		var rot := Time.get_ticks_msec() / 900.0
+		for q in 8:
+			var a0 := rot + q * TAU / 8
+			ci.draw_arc(Vector2.ZERO, 20, a0, a0 + TAU / 16, 6, Color(0.9, 0.15, 0.1, 0.9), 3.0, true)
+		var txt0 := "осада · %d дн." % int(sg.days)
+		var tw0 := _font.get_string_size(txt0, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		ci.draw_rect(Rect2(Vector2(-tw0 / 2 - 4, -38), Vector2(tw0 + 8, 15)), Color(0.45, 0.05, 0.03, 0.9))
+		ci.draw_string(_font, Vector2(-tw0 / 2, -27), txt0, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 0.92, 0.85))
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Военная карта: замки и стены
+	if mil_mode:
+		var ft := Icons.tex("fort", 32, 2.2)
+		for p in P:
+			if (int(p.fort) <= 0 and int(p.get("castle", 0)) <= 0) or not _explored(p.id):
+				continue
+			var cs2: Dictionary = S[p.city]
+			var fp := Vector2(cs2.x + 0.5, cs2.y + 0.5) * CELL + Vector2(-16, -10) * k
+			if not view.has_point(fp):
+				continue
+			ci.draw_set_transform(fp, 0, Vector2(k, k))
+			ci.draw_circle(Vector2.ZERO, 8, Color(0.1, 0.08, 0.06, 0.85))
+			if ft:
+				ci.draw_texture_rect(ft, Rect2(Vector2(-6, -6), Vector2(12, 12)), false, Color("#ffd84a") if int(p.get("castle", 0)) > 0 else Color(0.9, 0.88, 0.8))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+		# Пути всех своих армий
+		for a in world.get("armies", []):
+			if a.owner != game.player or a.path.is_empty():
+				continue
+			var pts := PackedVector2Array([army_pos(a)])
+			for sid in a.path:
+				pts.append(_sub_pos(sid))
+			_dashed(ci, pts, Color(1, 0.9, 0.5, 0.7), 1.6 * k, 6 * k)
 	# Войска в городах: значок у города, при приближении
-	if z >= 1.3:
+	if z >= (0.55 if mil_mode else 1.3):
 		var fs := 12
 		for p in P:
 			if p.army <= 0:
@@ -1037,11 +1085,27 @@ func _draw_dyn(ci: CanvasItem) -> void:
 			continue
 		var n: Dictionary = world["nations"][a.owner]
 		var picked: bool = sel_armies.has(a.id)
-		var fsc := clampf(z / 2.2, 1.0, 1.7)
-		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
-		var moving: bool = not a.path.is_empty() and not game.paused
-		_draw_squad(ci, a, n, picked, moving, t)
+		# Куда идёт: стрелка к следующему поселению
+		if not a.path.is_empty() and (a.owner == game.player or _vis(world["subs"][a.at].region)):
+			var dir: Vector2 = (_sub_pos(a.path[0]) - pos).normalized()
+			if dir.length() > 0:
+				var tip: Vector2 = pos + dir * 26 * k
+				ci.draw_line(pos + dir * 14 * k, tip, Color(0.15, 0.1, 0.05, 0.9), 2.2 * k, true)
+				ci.draw_colored_polygon(PackedVector2Array([tip + dir * 6 * k, tip + dir.orthogonal() * 4 * k, tip - dir.orthogonal() * 4 * k]), Color(0.15, 0.1, 0.05, 0.9))
 		ci.draw_set_transform(pos, 0, Vector2(k, k))
+		_draw_pawn(ci, n.color, picked)
+		if int(a.get("gen", -1)) >= 0:
+			var st := PackedVector2Array()
+			for q in 10:
+				var ang := -PI / 2 + q * PI / 5
+				var rr := 2.4 if q % 2 == 1 else 5.5
+				st.append(Vector2(cos(ang) * rr, sin(ang) * rr - 19))
+			ci.draw_colored_polygon(st, Color("#ffd84a"))
+		if int(a.get("siege", -1)) >= 0 or int(a.get("merc", -1)) >= 0 or int(a.get("levy", -1)) >= 0:
+			var tag := "осада" if int(a.get("siege", -1)) >= 0 else ("наёмн." if int(a.get("merc", -1)) >= 0 else "вассал")
+			var tw1 := _font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			ci.draw_rect(Rect2(Vector2(-tw1 / 2 - 3, 25), Vector2(tw1 + 6, 13)), Color(0.12, 0.1, 0.07, 0.85))
+			ci.draw_string(_font, Vector2(-tw1 / 2, 35), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ffe9b0"))
 		var txt := "%dк" % a.units
 		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var rect := Rect2(Vector2(-tw / 2 - 5, 8), Vector2(tw + 10, 16))
