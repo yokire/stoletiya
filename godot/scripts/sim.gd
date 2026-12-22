@@ -72,7 +72,8 @@ func _init(world: Dictionary, g) -> void:
 
 # ---------- Горы и озёра на дорогах ----------
 
-## Горы непроходимы: дорога между поселениями, которая идёт через хребет, закрыта.
+## Горы проходимы, но очень медленно: дорога через хребет вшестеро дольше.
+## ИИ через горы не водит, а свои армии обходят хребет, если есть путь в обход.
 ## Через озеро можно перейти вброд и по льду, но очень медленно, а бой там — почти гибель.
 var lake_edges := {}
 
@@ -90,10 +91,9 @@ func _prep_graph() -> void:
 	var S: Array = w["subs"]
 	var mount := WorldPresetGen.ORDER.find("mountains")
 	var blocked := 0
+	w["mount_edges"] = {}
 	for sb in S:
 		var keep: Array = []
-		var worst := -1
-		var worst_f := 2.0
 		for nb in sb.nb:
 			var t: Dictionary = S[nb]
 			var hits := 0
@@ -106,16 +106,10 @@ func _prep_graph() -> void:
 				if i >= 0 and i < N and po[i] >= 0 and biome[i] == mount:
 					hits += 1
 			var frac := float(hits) / n
-			if frac < 0.45:
-				keep.append(nb)
-			elif frac < worst_f:
-				worst_f = frac
-				worst = nb
-		# Поселение не остаётся совсем отрезанным: хоть одна тропа есть
-		if keep.is_empty() and worst >= 0:
-			keep.append(worst)
-		blocked += sb.nb.size() - keep.size()
-		sb.nb = keep
+			keep.append(nb)
+			if frac >= 0.45:
+				w["mount_edges"][key(sb.id, nb)] = true
+				blocked += 1
 	# Дороги должны быть в обе стороны
 	for sb in S:
 		for nb in sb.nb.duplicate():
@@ -207,6 +201,11 @@ func _prep_graph() -> void:
 			if v.is_valid_int() and int(v) < S.size():
 				S[int(v)].lake_shore = true
 	_comp_cache = PackedInt32Array()
+
+
+## Тропа через горный хребет
+func is_mount_edge(a: int, b: int) -> bool:
+	return w.get("mount_edges", {}).has(key(a, b))
 
 
 func is_lake_edge(a: int, b: int) -> bool:
@@ -1042,6 +1041,9 @@ func edge_hours(a: int, b: int) -> float:
 	if is_lake_edge(a, b):
 		# Через озеро: вброд, на плотах, по льду — в пять раз дольше
 		return hours * 5.0
+	if is_mount_edge(a, b):
+		# Через горный хребет: узкие тропы, перевалы — вшестеро дольше
+		return hours * 6.0
 	var t: String = w["provinces"][w["subs"][b].region].terrain
 	return hours * float(TERRAIN_SPEED.get(t, 1.0))
 
@@ -1077,6 +1079,9 @@ func find_path(owner: int, from: int, to: int) -> Array:
 			continue
 		for nb in S[cur].nb:
 			if done.has(nb) or not can_enter(owner, nb):
+				continue
+			# ИИ через горы не ходит, обходит хребет по дорогам
+			if owner != game.player and is_mount_edge(cur, nb):
 				continue
 			var nd: float = dist[cur] + edge_hours(cur, nb)
 			if not dist.has(nb) or nd < dist[nb]:

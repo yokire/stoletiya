@@ -2155,7 +2155,7 @@ func _draw_blds(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 		var i: int = sp[1]
 		var o: Vector2 = sp[0]
 		if i < list.size():
-			BldArt.draw(ci, list[i], o, 0.68, roof)
+			BldArt.draw_flat(ci, list[i], o + Vector2(0, -5), 5.5, roof, String(p.get("res", "")))
 		else:
 			# Стройка: леса из жердей и растущая стена
 			var f := 1.0 - float(cons.left) / maxf(1.0, float(cons.total))
@@ -2274,10 +2274,10 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 static func _preload_art() -> void:
 	for st in ["west", "wood", "south"]:
 		for kd in ["capital", "fortress", "city", "port", "town", "village"]:
-			_art("settle/%s_%s" % [kd, st])
-			_art("settle/%s_%s_m" % [kd, st])
+			_art("flat/settle/%s_%s" % [kd, st])
+			_art("flat/settle/%s_%s_m" % [kd, st])
 	for i in 6:
-		_art("peaks/peak_%d" % i)
+		_art("flat/peaks/peak_%d" % i)
 	for c in ["cog", "barge", "cart", "camel"]:
 		_art("convoy/" + c)
 		_art("convoy/%s_m" % c)
@@ -2327,7 +2327,7 @@ func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int)
 			if sv != Vector2.ZERO and absf(sv.x) >= absf(sv.y) * 0.4:
 				kind = "port"
 				mirror = sv.x < 0
-	var tex := _art("settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
+	var tex := _art("flat/settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
 	if not tex:
 		return false
 	var sc := 0.155
@@ -2496,7 +2496,7 @@ func _own_token(t: Dictionary) -> bool:
 ## Горы рисуются значками, как на старой карте: светлый и тёмный скат, снег на вершине
 func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
 	# Объёмные хребты: рисованные вершины (art/peaks) поверх рельефа, задние раньше передних
-	if world.has("peaks") and _art("peaks/peak_0"):
+	if world.has("peaks") and _art("flat/peaks/peak_0"):
 		var pk0: PackedVector3Array = world["peaks"]
 		var po0: PackedInt32Array = world["prov_of"]
 		var W0: int = world["W"]
@@ -2509,7 +2509,7 @@ func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
 		for v in list:
 			var pos := Vector2(v.x, v.y) * CELL
 			var idx := (int(v.x) * 7 + int(v.y) * 13) % 6
-			var tex := _art("peaks/peak_%d" % idx)
+			var tex := _art("flat/peaks/peak_%d" % idx)
 			var wdt = (15.0 + v.z * 11.0)
 			var sz := Vector2(wdt, wdt * 0.75)
 			var pid := po0[int(v.y) * W0 + int(v.x)]

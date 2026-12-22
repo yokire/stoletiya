@@ -13,7 +13,7 @@ func setup(r: Dictionary, n: Dictionary, a: int, size_px: Vector2) -> PortraitRe
 	age = a
 	custom_minimum_size = size_px
 	# своя картинка правителя рисуется гладко, нарисованный кодом портрет — чёткими пикселями
-	if Portrait.custom(String(r.get("name", ""))):
+	if Portrait.picture(r, n):
 		texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	queue_redraw()
 	return self

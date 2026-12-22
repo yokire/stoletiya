@@ -11,6 +11,36 @@ const DARK_WOOD := Color("#5a3a1e")
 const GOLD := Color("#f5c518")
 
 
+## Плоский 2D-значок постройки: рисунок из нового оформления (icons/*.png) в круглом медальоне
+const ICON := {"market": "trade", "tavern": "mood", "treasury": "coins", "townhall": "realm", "guild": "guild",
+	"bank": "loan", "warehouse": "warehouse", "caravanserai": "route_camel", "monastery": "monastery",
+	"university": "university", "farm": "grain", "extract": "ore", "sawmill": "planks", "quarry": "stone",
+	"stud": "horses", "pasture": "wool", "hunt": "furs", "vineyard": "grapes", "mine": "ore", "mill": "flour",
+	"bakery": "bread", "carpenter": "build", "smelter": "iron", "weaver": "cloth", "tannery": "leather",
+	"tailor": "clothes", "toolsmith": "tools", "winery": "wine", "smithy": "swords", "armory": "weapons",
+	"barracks": "army", "outpost": "spy", "wall_wood": "order", "wall_stone": "order", "castle": "war",
+	"fortress": "war", "bridge": "route_cart", "fishery": "fish", "shipyard": "ships", "trade_port": "route_ship",
+	"war_port": "ships", "lighthouse": "strait"}
+
+
+static func icon_of(id: String, res := "") -> Texture2D:
+	var nm: String = ICON.get(id, "build")
+	if id == "extract" and res != "" and PixelIcons.has(res):
+		nm = res
+	return PixelIcons.tex(nm)
+
+
+## Медальон постройки на карте: центр в o, радиус r
+static func draw_flat(ci: CanvasItem, id: String, o: Vector2, r: float, roof := Color("#b8432f"), res := "") -> void:
+	ci.draw_circle(o, r + 1.0, Color(0.16, 0.11, 0.06, 0.95))
+	ci.draw_circle(o, r, Color(0.94, 0.88, 0.72))
+	ci.draw_arc(o, r - 0.6, 0, TAU, 20, roof, 1.1, true)
+	var t := icon_of(id, res)
+	if t:
+		var q := r * 1.45
+		ci.draw_texture_rect(t, Rect2(o - Vector2(q, q) / 2.0, Vector2(q, q)), false)
+
+
 static func draw(ci: CanvasItem, id: String, o: Vector2, s: float, roof := Color("#b8432f")) -> void:
 	match id:
 		"market":

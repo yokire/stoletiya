@@ -60,9 +60,40 @@ static func _oval(c: Vector2, rx: float, ry: float, n := 28, a0 := 0.0, a1 := TA
 
 
 ## Нарисовать портрет в прямоугольнике. r — правитель, n — страна, age — возраст
+## Картины правителей, присланные игроком: имя, народ, женщина ли.
+## У кого своей картины нет (наследники, советники, новые правители), берётся одна из них:
+## того же народа и пола, всегда одна и та же для одного имени
+const PICS := [["Альберт Второй", "west", false], ["Дунхал Рыжий", "highland", false], ["Паоло Дандо", "west", false],
+	["Клемент Третий", "west", false], ["Сигрид", "north", true], ["Ярополк Второй", "tsar", false],
+	["Рагнвальд", "north", false], ["Добрыня Сытин", "west", false], ["Бату-Ирген", "steppe", false],
+	["Мстислав", "tsar", false], ["Афанасий", "tsar", false], ["Ибрагим Третий", "sultan", false],
+	["Анхор", "priest_south", false], ["Карим аль-Бахр", "sultan", false], ["Ойо", "jungle", false],
+	["Нефрет", "ashur", true], ["Кваме Счастливый", "jungle", false]]
+## Близкие народы, если своего нет
+const NEAR := {"highland": "west", "north": "west", "republic": "west", "priest": "west", "steppe": "tsar",
+	"priest_south": "sultan", "ashur": "sultan", "jungle": "sultan"}
+
+
+static func picture(r: Dictionary, n: Dictionary) -> Texture2D:
+	var name: String = String(r.get("name", "?"))
+	var tex := custom(name)
+	if tex:
+		return tex
+	var female: bool = bool(r.get("female", false))
+	var cul: String = String(n.get("culture", "west"))
+	var cand: Array = PICS.filter(func(x): return x[1] == cul and x[2] == female)
+	if cand.is_empty() and NEAR.has(cul):
+		cand = PICS.filter(func(x): return x[1] == NEAR[cul] and x[2] == female)
+	if cand.is_empty():
+		cand = PICS.filter(func(x): return x[2] == female)
+	if cand.is_empty():
+		return null
+	return custom(String(cand[_h(name, 5) % cand.size()][0]))
+
+
 static func draw(ci: CanvasItem, rect: Rect2, r: Dictionary, n: Dictionary, age: int) -> void:
 	var name: String = r.get("name", "?")
-	var tex := custom(name)
+	var tex := picture(r, n)
 	var nc: Color = n.get("color", Color.GRAY)
 	if tex:
 		ci.draw_rect(rect, nc.darkened(0.6))
