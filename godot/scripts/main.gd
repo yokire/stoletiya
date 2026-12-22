@@ -1060,6 +1060,7 @@ func _build_ui() -> void:
 	dialog = _overlay()
 	dialog_box = dialog.get_meta("box")
 	dialog.visible = false
+	dialog.visibility_changed.connect(_on_dialog_vis)
 	tut = Tutorial.new().setup(self)
 	ui.add_child(tut)
 	ui.move_child(tut, dialog.get_index())
@@ -1562,6 +1563,10 @@ func _apply_tiers(announce: bool) -> void:
 			tut.show_tier(t)
 	for k in nav_btns:
 		(nav_btns[k] as Button).visible = not simple_nav or int(Tutorial.TIER.get(k, 0)) <= int(st.tier)
+	if map:
+		map.simple = simple_nav
+		map._redraw()
+	_sync_map_menu()
 
 
 # ---------- Боковая панель ----------
@@ -4678,11 +4683,9 @@ func _update_hud() -> void:
 		tc.coins.text = _fmt(n.gold)
 		tc.coins.add_theme_color_override("font_color", UiTheme.TEXT if float(n.gold) >= 0 else Color("#ff8a7a"))
 		tc.coins.tooltip_text = "Казна: %s монет.\nЗа год: доход %s, расход %s, итог %s%s.\nДолг: %s.\nНажмите — казна и бюджет." % [_fmt(n.gold), _fmt(eco.income), _fmt(eco.upkeep), "+" if eco.net >= 0 else "", _fmt(eco.net), _fmt(float(eco.debt))]
-		tc.income.text = "+" + _fmt(eco.income)
-		tc.income.tooltip_text = "Доходы за год: подати %s, торговля и продажи %s, паломники %s.\nНажмите — казна." % [_fmt(eco.taxes), _fmt(eco.goods), _fmt(float(eco.get("pilgrims", 0.0)))]
-		tc.upkeep.text = "−" + _fmt(eco.upkeep)
-		tc.upkeep.add_theme_color_override("font_color", Color("#ffb59a"))
-		tc.upkeep.tooltip_text = "Расходы за год: войско %s, двор %s, постройки и мастера %s, учреждения %s, долги %s.\nНажмите — казна." % [_fmt(eco.army_upk), _fmt(eco.court), _fmt(float(eco.b_upk_pl) + float(eco.wages) * float(eco.price_lvl)), _fmt(float(eco.get("inst_upk", 0.0))), _fmt(eco.debt_pay)]
+		tc.net.text = ("+" if float(eco.net) >= 0 else "") + _fmt(eco.net) + " в год"
+		tc.net.add_theme_color_override("font_color", Color("#9fe0a0") if float(eco.net) >= 0 else Color("#ff8a7a"))
+		tc.net.tooltip_text = "Итог за год: %s%s.\nДоходы %s: подати %s, торговля и продажи %s, паломники %s.\nРасходы %s: войско %s, двор %s, постройки и мастера %s, учреждения %s, долги %s.\nНажмите — казна." % ["+" if eco.net >= 0 else "", _fmt(eco.net), _fmt(eco.income), _fmt(eco.taxes), _fmt(eco.goods), _fmt(float(eco.get("pilgrims", 0.0))), _fmt(eco.upkeep), _fmt(eco.army_upk), _fmt(eco.court), _fmt(float(eco.b_upk_pl) + float(eco.wages) * float(eco.price_lvl)), _fmt(float(eco.get("inst_upk", 0.0))), _fmt(eco.debt_pay)]
 		tc.people.text = "%.1f млн" % (eco.pop * 100 / 1000000.0)
 		tc.people.tooltip_text = "Народ: %.2f млн, настроение %+d.\nНажмите — население." % [eco.pop * 100 / 1000000.0, int(n.mood)]
 		tc.army.text = "%d тыс." % game.sim.strength(me)
@@ -4692,6 +4695,7 @@ func _update_hud() -> void:
 		var dy: Dictionary = cr.dyn(r.get("dyn", -1))
 		var pres := int(dy.get("prestige", 0)) + int(game.sim.faith.fa(n).get("prestige", 0))
 		tc.prestige.text = str(pres)
+		tc.prestige.visible = not simple_nav or (tut != null and int(tut._state().tier) >= 2)
 		tc.prestige.tooltip_text = "Престиж: слава династии %d и храмов со святынями %d.\nНажмите — династия." % [int(dy.get("prestige", 0)), int(game.sim.faith.fa(n).get("prestige", 0))]
 		tc.date.text = "%d %s %d" % [game.day + 1, Game.MONTHS[game.month], game.year]
 		tc.date.tooltip_text = "Дата. Нажмите — хроника мира."
@@ -4715,6 +4719,9 @@ func _show_game_menu() -> void:
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	menu_box.add_child(t)
 	menu_box.add_child(_btn("Вернуться в игру", func(): menu.visible = false, true))
+	menu_box.add_child(_btn("Настройки", func():
+		menu.visible = false
+		_show_settings()))
 	menu_box.add_child(_btn("Сохранить игру", func():
 		_save_game()
 		toast("Игра сохранена.")))
@@ -6047,8 +6054,8 @@ const NAV := [
 	["culture", "Культура", "people"], ["population", "Население", "people"], ["tech", "Технологии", "university"],
 	["intel", "Разведка", "spy"], ["chronicle", "Хроника", "journal"], ["-", "", ""],
 	["finance", "Казна", "finance"], ["estates", "Сословия", "est_nobles"], ["guilds", "Гильдии", "guild"],
-	["stats", "Графики", "stats"], ["news", "Новости", "news"], ["notifs", "Уведомления", "news"],
-	["realm", "Страна", "realm"], ["journal", "Журнал", "journal"], ["settings", "Настройки", "menu"], ["menu", "Меню", "menu"],
+	["stats", "Графики", "stats"], ["news", "Новости", "news"],
+	["realm", "Страна", "realm"], ["journal", "Журнал", "journal"], ["menu", "Меню и настройки", "menu"],
 ]
 ## Раздел меню → [панель, вкладка]
 const NAV_PANEL := {"vassals": ["court", "vass"], "dynasty": ["court", "dyn"], "politics": ["court", "laws"],
@@ -6213,7 +6220,7 @@ func _build_shell() -> void:
 	chips.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	chips.clip_contents = true
 	hb.add_child(chips)
-	for st in [["coins", "coins", "finance"], ["income", "income", "finance"], ["upkeep", "finance", "finance"],
+	for st in [["coins", "coins", "finance"], ["net", "income", "finance"],
 			["people", "people", "population"], ["army", "army", "army"], ["order", "order", "overview"],
 			["prestige", "realm", "dynasty"], ["date", "date", "chronicle"]]:
 		var b := _flat(Button.new())
@@ -6244,16 +6251,11 @@ func _build_shell() -> void:
 	for qa in ["Открыть казну", "Найти армию", "Перейти к столице", "Список провинций", "Активные войны", "Торговля", "Уведомления"]:
 		qp.add_item(qa)
 	qp.id_pressed.connect(_quick_action)
-	hb.add_child(quick_btn)
+	# «Быстро» повторяло левое меню: кнопку убрали, список остался в коде
 	search_edit.custom_minimum_size = Vector2(120, 0)
 	# круглые золотые кнопки: пауза, ход, ускорение, настройки
-	top_pause = _round_btn("pause", "Пауза (пробел)", _toggle_pause)
-	hb.add_child(top_pause)
-	hb.add_child(_round_btn("ff", "Быстрее: следующая скорость", func():
-		var order := [1, 2, 3, 5]
-		var i := order.find(game.speed)
-		_set_speed(order[mini(i + 1, order.size() - 1)])))
-	hb.add_child(_round_btn("gear", "Настройки", func(): _show_settings()))
+	# пауза и скорость — только внизу; здесь одна кнопка: меню игры и настройки
+	hb.add_child(_round_btn("gear", "Меню игры и настройки", _show_game_menu))
 	# результаты поиска
 	search_pop = PanelContainer.new()
 	search_pop.add_theme_stylebox_override("panel", UiTheme.card_skin())
@@ -6347,10 +6349,6 @@ func _build_shell() -> void:
 		speed_btns[s] = b
 	pause_btn = _round_btn("pause", "Пауза (пробел)", _toggle_pause, false, 34)
 	sp.add_child(pause_btn)
-	lbl_date2 = UiTheme.label("", 13, UiTheme.MUTED)
-	lbl_date2.custom_minimum_size = Vector2(150, 0)
-	lbl_date2.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	bb.add_child(lbl_date2)
 	ticker_btn = _flat(Button.new())
 	ticker_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ticker_btn.clip_text = true
@@ -6377,34 +6375,91 @@ func _build_shell() -> void:
 	notif_btn.add_theme_color_override("font_hover_color", Color("#ffffff"))
 	notif_btn.pressed.connect(func(): _nav_go("notifs"))
 	bb.add_child(notif_btn)
+	# Режимы карты (17 значков) и слои собраны в одну кнопку «Карта»
 	mode_box = HBoxContainer.new()
-	mode_box.add_theme_constant_override("separation", 1)
+	mode_box.visible = false
 	bb.add_child(mode_box)
 	layers_btn = MenuButton.new()
-	layers_btn.text = "Слои"
+	layers_btn.text = "Карта"
+	layers_btn.icon = PixelIcons.tex("region")
+	layers_btn.expand_icon = false
+	layers_btn.add_theme_constant_override("icon_max_width", 18)
 	layers_btn.flat = false
-	layers_btn.tooltip_text = "Что показывать на карте"
+	layers_btn.tooltip_text = "Вид карты и что на ней показывать"
 	var lp := layers_btn.get_popup()
 	lp.hide_on_checkable_item_selection = false
+	lp.add_radio_check_item("Обычная карта", 1000)
+	var mi := 0
+	for md in MapView.MODES:
+		lp.add_radio_check_item("Карта: " + String(md[1]).to_lower(), 2000 + mi)
+		mi += 1
+	lp.add_separator("Показывать на карте")
 	var li := 0
 	for k in MapView.LAYERS:
 		lp.add_check_item(MapView.LAYERS[k], li)
 		li += 1
 	lp.id_pressed.connect(func(id):
+		if id == 1000:
+			_set_map_mode("")
+			_settings_save()
+			_sync_map_menu()
+			return
+		if id >= 2000:
+			_set_map_mode(String(MapView.MODES[id - 2000][0]))
+			_settings_save()
+			_sync_map_menu()
+			return
 		var lk: String = MapView.LAYERS.keys()[id]
 		map.set_layer(lk, not bool(map.layers.get(lk, true)))
-		lp.set_item_checked(id, bool(map.layers[lk]))
+		_sync_map_menu()
 		_settings_save())
-	layers_btn.about_to_popup.connect(func():
-		var j := 0
-		for k2 in MapView.LAYERS:
-			lp.set_item_checked(j, bool(map.layers.get(k2, true)))
-			j += 1)
+	layers_btn.about_to_popup.connect(_sync_map_menu)
 	bb.add_child(layers_btn)
 	_layout_nav()
 
 
 var top_pause: Button
+var _side_by_dialog := false
+var _tut_by_dialog := false
+
+
+## Отметки в меню «Карта»: какой вид выбран и какие слои включены
+func _sync_map_menu() -> void:
+	if not layers_btn or not map:
+		return
+	var lp := layers_btn.get_popup()
+	lp.set_item_checked(lp.get_item_index(1000), map.map_mode == "")
+	var nm := "Карта"
+	for i in MapView.MODES.size():
+		var on: bool = map.map_mode == String(MapView.MODES[i][0])
+		lp.set_item_checked(lp.get_item_index(2000 + i), on)
+		if on:
+			nm = "Карта: " + String(MapView.MODES[i][1]).to_lower()
+	layers_btn.text = nm
+	var j := 0
+	for k2 in MapView.LAYERS:
+		lp.set_item_checked(lp.get_item_index(j), bool(map.layers.get(k2, true)))
+		j += 1
+
+
+## Одно окно за раз: пока открыт диалог, боковая панель и подсказка обучения прячутся
+func _on_dialog_vis() -> void:
+	if dialog.visible:
+		if side.visible:
+			side.visible = false
+			_side_by_dialog = true
+		if tut and tut.visible:
+			tut.visible = false
+			_tut_by_dialog = true
+		if search_pop:
+			search_pop.visible = false
+	else:
+		if _side_by_dialog and mode == "play" and panel != "":
+			_render_panel(true)
+		_side_by_dialog = false
+		if _tut_by_dialog and tut and mode == "play":
+			tut.visible = true
+		_tut_by_dialog = false
 var top_banner: TextureRect
 var top_shield: TextureRect
 var nav_title: Label

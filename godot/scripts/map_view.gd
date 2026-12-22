@@ -76,6 +76,8 @@ const LAYERS := {"nations": "Названия государств", "regions": 
 var layers := {"nations": true, "regions": true, "cities": true, "borders": true, "armies": true, "routes": false,
 	"sea": true, "castles": true, "ports": true, "capitals": true}
 var wasd := false
+## Простая карта (простой режим): меньше мелких поселений и подписей издалека
+var simple := false
 
 
 func set_layer(k: String, on: bool) -> void:
@@ -1066,7 +1068,7 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if not view.has_point(rp2) or z >= 4.2 or not _explored(p.id):
 				continue
 			_label(ci, rp2 + Vector2(0, -22) * k, p.name.to_upper(), 11, k, Color(0.2, 0.14, 0.08, 0.85), true)
-	if z >= 3.0 and layers.cities:
+	if z >= (3.6 if simple else 3.0) and layers.cities:
 		for sb0 in S:
 			var sp0 := Vector2(sb0.x + 0.5, sb0.y + 0.5) * CELL
 			if not view.has_point(sp0) or not _explored(sb0.region):
@@ -2296,8 +2298,13 @@ func _settle_kind(sb: Dictionary, p: Dictionary) -> String:
 
 
 func _settle_alpha(sb: Dictionary, p: Dictionary, z: float) -> float:
-	var f: Array = SET_FADE[_settle_kind(sb, p)]
-	return smoothstep(float(f[0]), float(f[1]), z)
+	var kd := _settle_kind(sb, p)
+	var f: Array = SET_FADE[kd]
+	# простая карта: посёлки и деревни появляются ближе, издалека видны только города
+	var add := 0.0
+	if simple and (kd == "town" or kd == "village"):
+		add = 0.6
+	return smoothstep(float(f[0]) + add, float(f[1]) + add, z)
 
 
 const SETTLE_STYLE := {"west": "west", "highland": "west", "republic": "west", "priest": "west",
