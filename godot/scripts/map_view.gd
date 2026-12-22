@@ -37,6 +37,14 @@ var _coast_r: Array = []
 var _nation_r: Array = []
 var _static_zoom := 0.0
 var _borders_dirty := false
+## Военная карта: темнее фон, крепости, войска в городах видны издалека, фронты и осады
+var mil_mode := false:
+	set(v):
+		mil_mode = v
+		if is_inside_tree():
+			_redraw()
+var _front_l: Array = []
+var _front_at := -10.0
 var _borders_at := 0.0
 var _drag_tok: Dictionary = {}
 var _drag_now := Vector2.ZERO
@@ -493,7 +501,10 @@ func _process(_delta: float) -> void:
 			_light_dirty = false
 			_build_light()
 		_bench_add("borders_us", Time.get_ticks_usec() - _tb)
-	if game and (not game.paused or show_routes):
+	if game and Time.get_ticks_msec() / 1000.0 - _front_at > 1.5:
+		_front_at = Time.get_ticks_msec() / 1000.0
+		_build_front()
+	if game and (not game.paused or show_routes or not _front_l.is_empty() or not world.get("sieges", {}).is_empty()):
 		_redraw_dyn()
 	# раз в месяц режим карты перекрашивается
 	if map_mode != "" and game and int(world.get("turn", 0)) != _mode_turn:
@@ -819,6 +830,23 @@ func _build_labels() -> void:
 
 # ---------- Рисование ----------
 
+## Линии фронта: границы областей двух воюющих стран
+func _build_front() -> void:
+	_front_l = []
+	if world.get("wars", []).is_empty():
+		return
+	if _pairs.is_empty():
+		_build_pairs()
+	for key in _pairs:
+		var e: Dictionary = _pairs[key]
+		if e.a < 0 or e.b < 0:
+			continue
+		var oa := _owner_of(e.a)
+		var ob := _owner_of(e.b)
+		if oa >= 0 and ob >= 0 and oa != ob and game.sim.at_war(oa, ob):
+			_front_l.append_array(e.l)
+
+
 func _redraw() -> void:
 	queue_redraw()
 	var top := get_node_or_null("Top")
@@ -889,6 +917,8 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		ci.draw_dashed_line(Vector2(ms.x * c / cols, 0), Vector2(ms.x * c / cols, ms.y), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
 	for r in range(1, rows):
 		ci.draw_dashed_line(Vector2(0, ms.y * r / rows), Vector2(ms.x, ms.y * r / rows), Color(0.31, 0.2, 0.08, 0.25), 0.9 * k, 6 * k)
+	if mil_mode:
+		ci.draw_rect(Rect2(Vector2.ZERO, ms), Color(0.06, 0.05, 0.04, 0.38))
 	# Границы и выделение рисует шейдер карты (map.gdshader)
 	_draw_peaks(ci, view, z)
 	if light_mode != "":
@@ -951,8 +981,23 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Военная карта: замки и стены
+	if mil_mode:
+		var ft := Icons.tex("fort", 32, 2.2)
+		for p in P:
+			if (int(p.fort) <= 0 and int(p.get("castle", 0)) <= 0) or not _explored(p.id):
+				continue
+			var cs2: Dictionary = S[p.city]
+			var fp := Vector2(cs2.x + 0.5, cs2.y + 0.5) * CELL + Vector2(-16, -10) * k
+			if not view.has_point(fp):
+				continue
+			ci.draw_set_transform(fp, 0, Vector2(k, k))
+			ci.draw_circle(Vector2.ZERO, 8, Color(0.1, 0.08, 0.06, 0.85))
+			if ft:
+				ci.draw_texture_rect(ft, Rect2(Vector2(-6, -6), Vector2(12, 12)), false, Color("#ffd84a") if int(p.get("castle", 0)) > 0 else Color(0.9, 0.88, 0.8))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в городах: значок у города, при приближении
-	if z >= 1.3:
+	if z >= (0.55 if mil_mode else 1.3):
 		var fs := 12
 		for p in P:
 			if p.army <= 0:
@@ -1006,6 +1051,32 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	if show_routes:
 		_draw_routes(ci, k, tt, view)
 	_draw_revolts(ci, k, tt, view)
+	# Линии фронта: красные, пульсируют
+	if not _front_l.is_empty():
+		var pulse := 0.6 + 0.4 * sin(Time.get_ticks_msec() / 300.0)
+		for l in _front_l:
+			ci.draw_polyline(l, Color(0.85, 0.12, 0.08, 0.55 + 0.35 * pulse), 3.2 * k, true)
+	# Осады: красное кольцо у города
+	var S0: Array = world["subs"]
+	for key in world.get("sieges", {}):
+		var sg: Dictionary = world["sieges"][key]
+		var sp: Dictionary = world["provinces"][int(sg.pid)]
+		if not _vis(sp.id) and int(sg.owner) != game.player:
+			continue
+		var cs1: Dictionary = S0[sp.city]
+		var cpos := Vector2(cs1.x + 0.5, cs1.y + 0.5) * CELL
+		if not view.grow(60 * k).has_point(cpos):
+			continue
+		ci.draw_set_transform(cpos, 0, Vector2(k, k))
+		var rot := Time.get_ticks_msec() / 900.0
+		for q in 8:
+			var a0 := rot + q * TAU / 8
+			ci.draw_arc(Vector2.ZERO, 20, a0, a0 + TAU / 16, 6, Color(0.9, 0.15, 0.1, 0.9), 3.0, true)
+		var txt0 := "осада · %d дн." % int(sg.days)
+		var tw0 := _font.get_string_size(txt0, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		ci.draw_rect(Rect2(Vector2(-tw0 / 2 - 4, -38), Vector2(tw0 + 8, 15)), Color(0.45, 0.05, 0.03, 0.9))
+		ci.draw_string(_font, Vector2(-tw0 / 2, -27), txt0, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 0.92, 0.85))
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	for a in world.get("armies", []):
 		if a.owner != game.player or a.path.is_empty():
 			continue
@@ -1042,6 +1113,19 @@ func _draw_dyn(ci: CanvasItem) -> void:
 		var moving: bool = not a.path.is_empty() and not game.paused
 		_draw_squad(ci, a, n, picked, moving, t)
 		ci.draw_set_transform(pos, 0, Vector2(k, k))
+		# Полководец: золотая звезда; наёмники, вассалы и осада: подпись
+		if int(a.get("gen", -1)) >= 0:
+			var st := PackedVector2Array()
+			for q in 10:
+				var ang := -PI / 2 + q * PI / 5
+				var rr := 2.4 if q % 2 == 1 else 5.5
+				st.append(Vector2(cos(ang) * rr, sin(ang) * rr - 24))
+			ci.draw_colored_polygon(st, Color("#ffd84a"))
+		if int(a.get("siege", -1)) >= 0 or int(a.get("merc", -1)) >= 0 or int(a.get("levy", -1)) >= 0:
+			var tag := "осада" if int(a.get("siege", -1)) >= 0 else ("наёмн." if int(a.get("merc", -1)) >= 0 else "вассал")
+			var tw1 := _font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+			ci.draw_rect(Rect2(Vector2(-tw1 / 2 - 3, 25), Vector2(tw1 + 6, 13)), Color(0.12, 0.1, 0.07, 0.85))
+			ci.draw_string(_font, Vector2(-tw1 / 2, 35), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ffe9b0"))
 		var txt := "%dк" % a.units
 		var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var rect := Rect2(Vector2(-tw / 2 - 5, 8), Vector2(tw + 10, 16))
