@@ -22,11 +22,6 @@ const BUILDS := {
 	"fort": {"name": "Стены", "months": 5, "max": 3},
 	"farm": {"name": "Фермы", "months": 3, "max": 3},
 	"mine": {"name": "Добыча ресурса", "months": 4},
-	"castle": {"name": "Замок", "months": 8, "upkeep": 12, "note": "крепче стены, большие запасы на осаду, склад снабжения, гарнизон растёт сам"},
-	"tower": {"name": "Сторожевая башня", "months": 2, "upkeep": 2, "note": "видно на две области вокруг"},
-	"border": {"name": "Пограничная застава", "months": 4, "upkeep": 5, "note": "ваши войска в этой области бьются на 15% сильнее"},
-	"smithy": {"name": "Оружейная мастерская", "months": 4, "upkeep": 4, "note": "мечники, арбалетчики, тяжёлые войска и рыцари дешевле на 15%"},
-	"barracks": {"name": "Казармы", "months": 3, "upkeep": 3, "note": "новобранцев на треть больше"},
 }
 ## Ресурсы: стратегические (войско и стройки), ценные (монеты и довольство) и еда
 const RESOURCES := {
@@ -227,29 +222,8 @@ func init_state() -> void:
 	w["log_total"] = 0
 	w["turn"] = 0
 	w["spy_ops"] = []
-	w["generals"] = []
-	w["next_gen"] = 1
-	w["mercs"] = []
-	w["next_merc"] = 1
-	w["vassals"] = []
-	w["next_vassal"] = 1
-	w["sieges"] = {}
-	w["reports"] = []
+	_init_market()
 	_init_fog()
-	# Гарнизоны: ополчение и копейщики, у столиц ещё лучники
-	for p in w["provinces"]:
-		var n0: int = p.army
-		var regs := {"militia": n0 - n0 / 3, "spearmen": n0 / 3}
-		if p.owner >= 0 and w["nations"][p.owner].capital == p.id:
-			regs = {"militia": n0 / 3, "spearmen": n0 / 3, "archers": n0 - 2 * (n0 / 3)}
-		p.regs = {}
-		Military.add(p.regs, regs)
-		Military.recount_p(p)
-		p.food = float(food_max(p))
-	for n in w["nations"]:
-		Military.make_general(self, n.id, 1)
-	_make_vassals()
-	_refresh_mercs()
 	for n in w["nations"]:
 		n.manpower = 20.0
 		n.weary = 0.0
@@ -482,12 +456,6 @@ func update_vis() -> void:
 			nv[r] = 1
 			for q in P[r].nb:
 				nv[q] = 1
-	# Сторожевые башни видят на две области вокруг
-	for p in P:
-		if p.owner == me and p.get("tower", 0) > 0:
-			for q in p.nb:
-				for q2 in P[q].nb:
-					nv[q2] = 1
 	var changed: Array = []
 	var vis: PackedByteArray = w["vis"]
 	var exp: PackedByteArray = w["explored"]
@@ -719,6 +687,11 @@ func gear_bonus(id: int) -> float:
 		+ 0.1 * minf(1.0, float(st.get("weapons", 0)) / men)
 
 
+func unit_cost(id: int) -> float:
+	var barr: int = bld_count(id).get("barracks", 0)
+	return UNIT_COST * (1.0 if has_res(id, "horses") else 1.25) * (1.0 - minf(0.3, barr * 0.1))
+
+
 func strength(id: int) -> int:
 	var s := 0
 	for p in w["provinces"]:
@@ -736,10 +709,6 @@ func economy(id: int) -> Dictionary:
 	var army := 0
 	var count := 0
 	var farms := 0
-	var base_inc := 0.0
-	var troops := 0.0
-	var forts := 0.0
-	var barracks := 0
 	for p in w["provinces"]:
 		if p.owner == id:
 			dev += p.dev * (1.0 - 0.4 * region_ruin(p)) * (0.3 if p.get("revolt") else 1.0)
@@ -747,21 +716,9 @@ func economy(id: int) -> Dictionary:
 			army += p.army
 			count += 1
 			farms += p.get("farm", 0)
-			base_inc += (p.dev * 14.0 + p.pop / 1000.0 * 1.2) * vassal_share(p.id)
-			for k in p.get("regs", {}):
-				troops += float(p.regs[k]) * float(Military.UNITS[k]["upkeep"]) * 0.6
-			for b in ["castle", "tower", "border", "smithy", "barracks"]:
-				if p.get(b, 0) > 0:
-					forts += float(BUILDS[b]["upkeep"])
-			forts += int(p.fort) * 2.0
-			barracks += 1 if p.get("barracks", 0) > 0 else 0
 	for a in w["armies"]:
 		if a.owner == id:
 			army += a.units
-			# Наёмникам платят по договору, вассалы содержат войско сами
-			if int(a.get("merc", -1)) < 0 and int(a.get("levy", -1)) < 0:
-				for k in a.regs:
-					troops += float(a.regs[k]) * float(Military.UNITS[k]["upkeep"])
 	var n := nation(id)
 	if n.is_empty():
 		return {}
@@ -783,16 +740,61 @@ func economy(id: int) -> Dictionary:
 	var mm := mines_of(id)
 	for r in mm:
 		mine_inc += float(RESOURCES[r]["income"]) * mm[r]
-	var income := (base_inc + farms * 6.0 + trade + mine_inc) * mult
+	# Постройки: доход, налоги, содержание, казармы
+	var bc := bld_count(id)
+	var b_inc := 0.0
+	var b_upk := 0.0
+	var tax := 0.0
+	for b in bc:
+		var D: Dictionary = Buildings.DEFS[b]
+		b_inc += (float(D.income) + float(D.get("trade_bonus", 0)) * tr) * bc[b]
+		b_upk += float(D.upkeep) * bc[b]
+		tax += float(D.get("tax", 0.0)) * bc[b]
+	mult *= 1.0 + minf(0.3, tax)
+	var em: Dictionary = n.get("eco_m", {})
+	var tm: Dictionary = n.get("trade_m", {})
+	var priv: Dictionary = n.get("privileges", {})
+	# купцы: довольные торгуют бойче, привилегия купцов — пошлины вдвое меньше
+	var mer := 1.0 + 0.15 * estate_loy01(n, "merchants")
+	var duty_k := 0.5 if priv.has("merchants") else 1.0
+	var goods_inc := (float(em.get("sales", 0)) * mer + float(tm.get("export", 0)) * mer + float(tm.get("duties", 0)) * duty_k + float(tm.get("tolls", 0)) - float(tm.get("import", 0)) + float(tm.get("div", 0)) + float(tm.get("inv_in", 0)) - float(tm.get("inv_out", 0))) * 12.0
+	var wages := float(em.get("wages", 0)) * 12.0 * (1.2 if n.get("privileges", {}).has("artisans") else 1.0)
+	# Казна: налоги поспевают за ценами только отчасти, а расходы растут вместе с ценами
+	var pl := float(n.get("price_lvl", 1.0))
+	var tax_k := float(n.get("tax_k", 1.0))
+	var army_k := float(n.get("army_k", 1.0))
+	var court_k := float(n.get("court_k", 1.0))
+	var priv_k := 1.0 - (0.1 if priv.has("peasants") else 0.0) - (0.05 if priv.has("clergy") else 0.0) - (0.08 if priv.has("nobles") else 0.0)
+	var taxes := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult * tax_k * (0.4 + 0.6 * pl) * priv_k
+	if n.get("war_economy", false):
+		taxes *= 1.1
+	var income := taxes + goods_inc
 	var at_war_now := enemies_of(id).size() > 0
-	var upkeep := troops * (1.3 if at_war_now else 1.0)
-	var merc_fee := 0.0
-	for m in w.get("mercs", []):
-		if int(m.employer) == id:
-			merc_fee += float(m.monthly) * 12.0
-	var mp_gain := dev * 1.2 * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005) * (1.0 + mini(barracks, 3) * 0.12)
+	var army_upk := army * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl
+	var mercs := mini(int(n.get("mercs", 0)), army)
+	army_upk += mercs * 2.2 * 1.5 * pl
+	var court := dev * 4.0 * court_k * pl
+	var debt_pay := 0.0
+	for ln in n.get("loans", []):
+		debt_pay += float(ln.pay) * 12.0
+	var schol := 40.0 * pl if priv.has("scholars") else 0.0
+	var subs_y := 0.0
+	for sd in n.get("subsidies", []):
+		subs_y += float(sd.amount) * 12.0
+	var upkeep := army_upk + b_upk * pl + wages * pl + court + debt_pay + schol
+	var barr: int = bc.get("barracks", 0)
+	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
+	mp_gain *= (1.0 + 0.2 * estate_loy01(n, "nobles")) * (1.2 if priv.has("nobles") else 1.0) * (1.0 + 0.1 * estate_loy01(n, "peasants"))
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
-		"income": income, "upkeep": upkeep, "forts": forts, "mercs": merc_fee, "net": income - upkeep - forts - merc_fee, "mp_gain": mp_gain, "mp_cap": dev * 8.0}
+		"buildings": b_inc * mult, "b_upkeep": b_upk, "goods": goods_inc, "wages": wages,
+		"sales": float(em.get("sales", 0)) * 12.0, "export": float(tm.get("export", 0)) * 12.0,
+		"import": float(tm.get("import", 0)) * 12.0, "duties": float(tm.get("duties", 0)) * 12.0,
+		"delivery": float(tm.get("delivery", 0)) * 12.0, "tolls": float(tm.get("tolls", 0)) * 12.0,
+		"div": float(tm.get("div", 0)) * 12.0, "inv_in": float(tm.get("inv_in", 0)) * 12.0, "inv_out": float(tm.get("inv_out", 0)) * 12.0,
+		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
+		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * 2.2 * 1.5 * pl, "court": court, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
+		"price_lvl": pl, "debt": debt_of(id), "subsidies": subs_y,
+		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
 # ---------- Новости ----------
@@ -808,48 +810,20 @@ func add_log(text: String, kind := "info", about: Array = []) -> void:
 
 # ---------- Наём и стройки ----------
 
-func recruit(id: int, pid: int, count: int, kind := "militia") -> Dictionary:
+func recruit(id: int, pid: int, count: int) -> Dictionary:
 	var p: Dictionary = w["provinces"][pid]
 	var n := nation(id)
 	if p.owner != id:
 		return {"ok": false, "why": "Это не ваша провинция."}
-	var can_k := can_recruit(id, kind)
-	if not can_k.ok:
-		return can_k
-	var uc := unit_cost(id, kind)
+	var uc := unit_cost(id)
 	var can := mini(count, int(floor(n.gold / uc)))
 	can = mini(can, int(n.manpower))
 	if can <= 0:
 		return {"ok": false, "why": "Не хватает монет." if n.gold < uc else "Не хватает людей: подождите новобранцев."}
 	n.gold -= can * uc
 	n.manpower -= can
-	if not p.has("regs"):
-		p.regs = {}
-	Military.add(p.regs, {kind: can})
-	Military.recount_p(p)
+	p.army += can
 	return {"ok": true, "count": can, "cost": can * uc}
-
-
-## Можно ли нанимать этот вид войск: нужны железо и лошади
-func can_recruit(id: int, kind: String) -> Dictionary:
-	var u: Dictionary = Military.UNITS[kind]
-	for r in u.req:
-		if not has_res(id, r):
-			return {"ok": false, "why": "Для «%s» нужен ресурс: %s (свой рудник или торговый договор)." % [u.name, RESOURCES[r]["name"].to_lower()]}
-	return {"ok": true}
-
-
-func unit_cost(id: int, kind := "militia") -> float:
-	var c: float = Military.UNITS[kind]["cost"]
-	var smithy := 0
-	for p in w["provinces"]:
-		if p.owner == id and p.get("smithy", 0) > 0:
-			smithy += 1
-	if "iron" in Military.UNITS[kind]["req"] and smithy > 0:
-		c *= 1.0 - minf(0.3, smithy * 0.15)
-	if Military.UNITS[kind]["cls"] == "cav" and smithy == 0 and not has_res(id, "horses"):
-		c *= 1.25
-	return c
 
 
 func build_cost(p: Dictionary, kind: String) -> float:
@@ -863,16 +837,6 @@ func _build_cost0(p: Dictionary, kind: String) -> float:
 			return (50.0 + p.dev * 35.0) * stone
 		"fort":
 			return (80.0 + p.fort * 60.0) * stone
-		"castle":
-			return 260.0 * stone
-		"tower":
-			return 60.0 * stone
-		"border":
-			return 110.0 * stone
-		"smithy":
-			return 120.0
-		"barracks":
-			return 90.0
 		"mine":
 			return float(RESOURCES[p.res]["cost"]) if p.get("res", "") != "" else 0.0
 		_:
@@ -891,18 +855,12 @@ func can_build(id: int, p: Dictionary, kind: String) -> Dictionary:
 		return {"ok": false, "why": "Это не ваша провинция."}
 	if p.get("build"):
 		return {"ok": false, "why": "Здесь уже идёт стройка."}
-	if w["sieges"].has(str(p.id)):
-		return {"ok": false, "why": "Город в осаде."}
 	if kind == "dev" and p.dev >= 8:
 		return {"ok": false, "why": "Город уже самый большой."}
 	if kind == "fort" and p.fort >= 3:
 		return {"ok": false, "why": "Стены уже самые крепкие."}
 	if kind == "farm" and p.get("farm", 0) >= 3:
 		return {"ok": false, "why": "Ферм уже три."}
-	if kind in ["castle", "tower", "border", "smithy", "barracks"] and p.get(kind, 0) > 0:
-		return {"ok": false, "why": "Это уже построено."}
-	if kind == "castle" and p.fort < 1:
-		return {"ok": false, "why": "Сначала постройте городские стены."}
 	if kind == "mine" and (p.get("res", "") == "" or p.get("mine", 0) > 0):
 		return {"ok": false, "why": "Здесь нечего добывать." if p.get("res", "") == "" else "Добыча уже идёт."}
 	if nation(id).gold < build_cost(p, kind):
@@ -931,118 +889,23 @@ func _finish_build(p: Dictionary) -> void:
 		p.fort += 1
 	elif t == "mine":
 		p.mine = 1
-	elif t == "farm":
-		p.farm = p.get("farm", 0) + 1
 	else:
-		p[t] = 1
+		p.farm = p.get("farm", 0) + 1
 	if p.owner == game.player:
 		event.emit("built", {"pid": p.id, "t": t})
 
 
-## Запасы еды в крепости (в днях осады)
-func food_max(p: Dictionary) -> int:
-	return 40 + int(p.fort) * 45 + int(p.get("castle", 0)) * 90 + int(p.get("farm", 0)) * 10
-
-
-# ---------- Полководцы ----------
-
-func general_by_id(gid: int) -> Dictionary:
-	if gid < 0:
-		return {}
-	for g in w["generals"]:
-		if int(g.id) == gid:
-			return g
-	return {}
-
-
-func generals_of(id: int) -> Array:
-	return w["generals"].filter(func(g): return int(g.owner) == id)
-
-
-func gen_cost(id: int) -> float:
-	var k: int = generals_of(id).size()
-	return float(Military.GEN_COST[mini(k, Military.GEN_COST.size() - 1)]) * (1.0 + maxf(0, k - 2) * 0.5)
-
-
-func hire_general(id: int) -> Dictionary:
-	if generals_of(id).size() >= Military.GEN_MAX:
-		return {"ok": false, "why": "Больше %d полководцев держать нельзя." % Military.GEN_MAX}
-	var c := gen_cost(id)
-	if nation(id).gold < c:
-		return {"ok": false, "why": "Не хватает монет."}
-	nation(id).gold -= c
-	var g := Military.make_general(self, id)
-	return {"ok": true, "gen": g}
-
-
-func assign_general(a: Dictionary, gid: int) -> void:
-	for x in w["armies"]:
-		if int(x.gen) == gid:
-			x.gen = -1
-	if int(a.gen) >= 0:
-		var old := general_by_id(int(a.gen))
-		if not old.is_empty():
-			old.army = -1
-	a.gen = gid
-	var g := general_by_id(gid)
-	if not g.is_empty():
-		g.army = a.id
-
-
-func kill_general(g: Dictionary) -> void:
-	for x in w["armies"]:
-		if int(x.gen) == int(g.id):
-			x.gen = -1
-	w["generals"].erase(g)
-	if int(g.owner) == game.player:
-		event.emit("toast", {"text": "Погиб полководец %s." % g.name})
-
-
 # ---------- Войска ----------
-
-func remove_army(a: Dictionary) -> void:
-	if int(a.gen) >= 0:
-		var g := general_by_id(int(a.gen))
-		if not g.is_empty():
-			g.army = -1
-	if int(a.get("siege", -1)) >= 0:
-		end_siege(int(a.siege), "")
-	w["armies"].erase(a)
-
-
-## Куда отступить после боя: ближайшее своё или союзное поселение
-func retreat_spot(a: Dictionary) -> int:
-	var best := -1
-	var best_d := INF
-	for nb in w["subs"][a.at].nb:
-		var o: int = w["provinces"][w["subs"][nb].region].owner
-		var enemy_here := false
-		for f in w["armies"]:
-			if f.at == nb and at_war(a.owner, f.owner):
-				enemy_here = true
-		if enemy_here:
-			continue
-		var score := _sub_dist(a.at, nb)
-		if o == a.owner or allied(a.owner, o):
-			score *= 0.3
-		elif not can_enter(a.owner, nb):
-			continue
-		if score < best_d:
-			best_d = score
-			best = nb
-	return best
-
 
 func muster(id: int, pid: int, half := false) -> Dictionary:
 	var p: Dictionary = w["provinces"][pid]
 	if p.owner != id or p.army <= 0:
 		return {"ok": false, "why": "В городе нет войска."}
-	if w["sieges"].has(str(pid)):
-		return {"ok": false, "why": "Город в осаде: гарнизон не может выйти."}
 	var n: int = p.army if not half else maxi(1, p.army / 2)
-	var regs := Military.take(p.regs, n)
-	Military.recount_p(p)
-	var a := Military.new_army(self, id, regs, p.city)
+	p.army -= n
+	var a := {"id": w["next_army"], "owner": id, "units": n, "at": p.city, "path": [], "prog": 0.0, "edge": 0.0}
+	w["next_army"] += 1
+	w["armies"].append(a)
 	return {"ok": true, "army": a}
 
 
@@ -1050,83 +913,36 @@ func muster(id: int, pid: int, half := false) -> Dictionary:
 func disband_into_city(a: Dictionary) -> bool:
 	var sb: Dictionary = w["subs"][a.at]
 	var p: Dictionary = w["provinces"][sb.region]
-	if p.owner != a.owner or sb.kind != "city" or a.path.size() > 0 or int(a.merc) >= 0 or int(a.levy) >= 0:
+	if p.owner != a.owner or sb.kind != "city" or a.path.size() > 0:
 		return false
-	if not p.has("regs"):
-		p.regs = {}
-	Military.add(p.regs, a.regs)
-	Military.recount_p(p)
-	remove_army(a)
+	p.army += a.units
+	w["armies"].erase(a)
 	return true
 
 
-func split(a: Dictionary, kind := "") -> Dictionary:
+func split(a: Dictionary) -> Dictionary:
 	if a.units < 2:
 		return {}
-	var part: Dictionary
-	if kind != "":
-		var n: int = a.regs.get(kind, 0)
-		if n <= 0 or n >= a.units:
-			return {}
-		part = {kind: n}
-		a.regs.erase(kind)
-	else:
-		part = Military.take(a.regs, a.units / 2)
-	Military.recount(a)
-	var b := Military.new_army(self, a.owner, part, a.at)
-	b.morale = a.morale
-	b.supply = a.supply
-	b.exp = a.exp
-	b.stance = a.stance
+	var half: int = a.units / 2
+	a.units -= half
+	var b := {"id": w["next_army"], "owner": a.owner, "units": half, "at": a.at, "path": [], "prog": 0.0, "edge": 0.0}
+	w["next_army"] += 1
+	w["armies"].append(b)
 	return b
-
-
-## Передать отряды одного вида из армии a в армию b (стоят в одном месте)
-func transfer(a: Dictionary, b: Dictionary, kind: String, n: int) -> Dictionary:
-	if a.at != b.at:
-		return {"ok": false, "why": "Армии должны стоять в одном месте."}
-	n = mini(n, int(a.regs.get(kind, 0)))
-	if n <= 0:
-		return {"ok": false, "why": "Нечего передавать."}
-	a.regs[kind] = int(a.regs[kind]) - n
-	if a.regs[kind] <= 0:
-		a.regs.erase(kind)
-	Military.add(b.regs, {kind: n})
-	Military.recount(a)
-	Military.recount(b)
-	if a.units <= 0:
-		remove_army(a)
-	return {"ok": true}
-
-
-func _absorb(main: Dictionary, b: Dictionary) -> void:
-	var tot := float(main.units + b.units)
-	if tot > 0:
-		main.morale = (float(main.morale) * main.units + float(b.morale) * b.units) / tot
-		main.supply = (float(main.supply) * main.units + float(b.supply) * b.units) / tot
-		main.exp = (float(main.exp) * main.units + float(b.exp) * b.units) / tot
-	Military.add(main.regs, b.regs)
-	Military.recount(main)
-	if int(main.gen) < 0 and int(b.gen) >= 0:
-		main.gen = b.gen
-		var g := general_by_id(int(b.gen))
-		if not g.is_empty():
-			g.army = main.id
-	b.gen = -1
-	remove_army(b)
 
 
 func merge(ids: Array) -> Dictionary:
 	var list: Array = []
 	for i in ids:
 		var a := army_by_id(i)
-		if not a.is_empty() and int(a.merc) < 0 and int(a.levy) < 0:
+		if not a.is_empty():
 			list.append(a)
 	if list.size() < 2:
 		return {}
 	var main: Dictionary = list[0]
 	for a in list.slice(1):
-		_absorb(main, a)
+		main.units += a.units
+		w["armies"].erase(a)
 	return main
 
 
@@ -1145,20 +961,13 @@ func gather(ids: Array) -> Dictionary:
 	var moving := 0
 	for b in list.slice(1):
 		if b.at == leader.at:
-			if int(b.merc) < 0 and int(b.levy) < 0:
-				_absorb(leader, b)
+			leader.units += b.units
+			w["armies"].erase(b)
 		else:
 			var r := order_move(b, leader.at)
 			if r.ok:
-				b.join = leader.id
 				moving += 1
 	return {"ok": true, "leader": leader, "moving": moving}
-
-
-func set_stance(a: Dictionary, st: String) -> void:
-	a.stance = st
-	if st == "hold" or st == "defensive":
-		a.path = []
 
 
 ## Можно ли войску этой страны войти в поселение
@@ -1174,32 +983,17 @@ func _sub_dist(a: int, b: int) -> float:
 	return Vector2(A.x - B.x, A.y - B.y).length()
 
 
-## Время перехода: расстояние, рельеф, время года и самые медленные войска армии
-func edge_hours(a: int, b: int, regs: Dictionary = {}) -> float:
+func edge_hours(a: int, b: int) -> float:
 	var hours := maxf(1.0, _sub_dist(a, b) * 0.22)
 	if is_lake_edge(a, b):
 		# Через озеро: вброд, на плотах, по льду — в пять раз дольше
 		return hours * 5.0
 	var t: String = w["provinces"][w["subs"][b].region].terrain
-	if t == "mountains":
-		hours *= 1.5
-	elif t == "hills" or t == "forest":
-		hours *= 1.2
-	if game.month == 11 or game.month <= 1:
-		hours *= 1.3
-	elif game.month >= 2 and game.month <= 3:
-		hours *= 1.15
-	# Свои земли: дороги лучше
-	var o: int = w["provinces"][w["subs"][b].region].owner
-	if o >= 0 and o == w["provinces"][w["subs"][a].region].owner:
-		hours *= 0.85
-	if not regs.is_empty():
-		hours *= Military.speed_mult(regs)
-	return hours
+	return hours * float(TERRAIN_SPEED.get(t, 1.0))
 
 
 ## Кратчайший путь по поселениям (Дейкстра). Пустой массив — пути нет
-func find_path(owner: int, from: int, to: int, regs: Dictionary = {}) -> Array:
+func find_path(owner: int, from: int, to: int) -> Array:
 	if from == to:
 		return []
 	if not can_enter(owner, to):
@@ -1224,12 +1018,13 @@ func find_path(owner: int, from: int, to: int, regs: Dictionary = {}) -> Array:
 		done[cur] = true
 		if cur == to:
 			break
+		# Через чужие враждебные поселения проходим только к цели
 		if cur != from and not _passable(owner, cur):
 			continue
 		for nb in S[cur].nb:
 			if done.has(nb) or not can_enter(owner, nb):
 				continue
-			var nd: float = dist[cur] + edge_hours(cur, nb, regs)
+			var nd: float = dist[cur] + edge_hours(cur, nb)
 			if not dist.has(nb) or nd < dist[nb]:
 				dist[nb] = nd
 				prev[nb] = cur
@@ -1328,43 +1123,65 @@ func _passable(owner: int, sid: int) -> bool:
 	return sb.kind != "city" and (o < 0 or at_war(owner, o))
 
 
-func path_hours(path: Array, from: int, regs: Dictionary = {}) -> float:
+func path_hours(path: Array, from: int) -> float:
 	var h := 0.0
 	var prev := from
 	for s in path:
-		h += edge_hours(prev, s, regs)
+		h += edge_hours(prev, s)
 		prev = s
 	return h
 
 
-func order_move(a: Dictionary, dest: int, append := false) -> Dictionary:
+func order_move(a: Dictionary, dest: int) -> Dictionary:
 	var start: int = a.at
-	if append and a.path.size() > 0:
-		start = a.path[a.path.size() - 1]
-	var path := find_path(a.owner, start, dest, a.regs)
+	# Войско уже в пути между поселениями: новый приказ — с того места, где оно стоит сейчас.
+	# Либо идёт дальше к следующему поселению, либо разворачивается назад — что быстрее
+	if not a.path.is_empty() and float(a.prog) > 0.0:
+		var nxt: int = a.path[0]
+		var e: float = maxf(1.0, float(a.edge))
+		var done: float = clampf(float(a.prog), 0.0, e)
+		var best_cost := INF
+		var best_path: Array = []
+		var back := false
+		# вперёд
+		var pf: Array = [] if dest == nxt else find_path(a.owner, nxt, dest)
+		if dest == nxt or not pf.is_empty():
+			best_cost = (e - done) + (path_hours(pf, nxt) if not pf.is_empty() else 0.0)
+			best_path = [nxt] + pf
+		# назад
+		var pb: Array = [] if dest == start else find_path(a.owner, start, dest)
+		if dest == start or not pb.is_empty():
+			var cb: float = done + (path_hours(pb, start) if not pb.is_empty() else 0.0)
+			if cb < best_cost:
+				best_cost = cb
+				best_path = [start] + pb
+				back = true
+		if best_path.is_empty():
+			var o2: int = w["provinces"][w["subs"][dest].region].owner
+			if o2 >= 0 and o2 != a.owner and not at_war(a.owner, o2) and not allied(a.owner, o2):
+				return {"ok": false, "why": "С этой страной нет войны. Сначала объявите войну в «Дипломатии»."}
+			return {"ok": false, "why": "Туда не пройти по суше."}
+		if back:
+			# Разворот на месте: та же дорога, но в обратную сторону
+			a.at = nxt
+			a.edge = edge_hours(nxt, start)
+			a.prog = maxf(0.0, a.edge * (1.0 - done / e))
+		a.path = best_path
+		return {"ok": true, "hours": best_cost}
+	var path := find_path(a.owner, start, dest)
 	if path.is_empty():
 		var o: int = w["provinces"][w["subs"][dest].region].owner
 		if o >= 0 and o != a.owner and not at_war(a.owner, o) and not allied(a.owner, o):
 			return {"ok": false, "why": "С этой страной нет войны. Сначала объявите войну в «Дипломатии»."}
 		return {"ok": false, "why": "Туда не пройти по суше."}
-	if int(a.get("siege", -1)) >= 0:
-		end_siege(int(a.siege), "Осада снята: войско ушло.")
-	if append and a.path.size() > 0:
-		a.path.append_array(path)
-	else:
-		a.path = path
-		a.prog = 0.0
-		a.edge = edge_hours(a.at, path[0], a.regs)
-	if a.stance == "hold" or a.stance == "defensive":
-		a.stance = "cautious"
-	a.join = -1
-	return {"ok": true, "hours": path_hours(a.path, a.at, a.regs)}
+	a.path = path
+	a.prog = 0.0
+	a.edge = edge_hours(start, path[0])
+	return {"ok": true, "hours": path_hours(path, start)}
 
 
 func hour() -> void:
 	_move_armies()
-	if game.hour == 0:
-		_day()
 	update_vis()
 	# Военный ИИ разнесён по часам: одна страна за раз, без рывка в начале месяца
 	_hour_n += 1
@@ -1398,40 +1215,25 @@ func _move_armies() -> void:
 				if not can_enter(a.owner, a.path[0]):
 					a.path = []
 				else:
-					a.edge = edge_hours(a.at, a.path[0], a.regs)
-			# Дошли: свои войска в одном месте сливаются в одну армию (кроме резерва, наёмников и вассалов)
+					a.edge = edge_hours(a.at, a.path[0])
+			# Дошли: свои войска в одном месте сливаются в одну армию
 			if w["armies"].has(a) and a.path.is_empty():
 				for b in w["armies"].duplicate():
-					if b == a or b.owner != a.owner or b.at != a.at or not b.path.is_empty():
-						continue
-					var joining: bool = int(a.get("join", -1)) == b.id or int(b.get("join", -1)) == a.id
-					if (joining or (not a.reserve and not b.reserve)) and int(a.merc) < 0 and int(b.merc) < 0 and int(a.levy) < 0 and int(b.levy) < 0:
-						if b.units > a.units:
-							_absorb(b, a)
-						else:
-							_absorb(a, b)
-						event.emit("merged", {})
-						break
+					if b != a and b.owner == a.owner and b.at == a.at and b.path.is_empty():
+						a.units += b.units
+						w["armies"].erase(b)
+						event.emit("merged", {"into": a.id, "from": b.id})
 
 
 func _arrive(a: Dictionary, sid: int) -> void:
 	var sb: Dictionary = w["subs"][sid]
 	var p: Dictionary = w["provinces"][sb.region]
-	# Враг в поле: бой (отступающее войско старается уйти)
+	# Враг в поле: бой
 	for f in w["armies"].duplicate():
-		if f == a or f.at != sid or not w["armies"].has(f) or not w["armies"].has(a):
+		if f == a or f.at != sid or not w["armies"].has(f):
 			continue
 		if at_war(a.owner, f.owner):
-			if f.stance == "retreat" and randf() < 0.6:
-				var back := retreat_spot(f)
-				if back >= 0:
-					Military.lose(f.regs, int(f.units * 0.08))
-					Military.recount(f)
-					f.at = back
-					f.path = []
-					continue
-			_battle(a, f, p)
-			if not w["armies"].has(a) or a.at != sid:
+			if not _field_battle(a, f, p):
 				return
 	var o: int = p.owner
 	if o == a.owner or allied(a.owner, o):
@@ -1453,575 +1255,96 @@ func _arrive(a: Dictionary, sid: int) -> void:
 			sb.ruin = 1.0
 			changed_sub.emit(sid)
 		return
-	# Город: без стен — штурм сразу, за стенами — осада
-	if int(p.fort) > 0 or int(p.get("castle", 0)) > 0:
-		start_siege(a, p)
+	_assault(a, p)
+
+
+func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
+	var where: int = a.at
+	var td: float = TERRAIN_DEF[p.terrain]
+	var att := float(a.units) * army_bonus(a.owner)
+	var def := float(f.units) * (1.0 + td * 0.5) * army_bonus(f.owner)
+	# На озере (вброд, по льду) нападающий слаб, а проигравший теряет почти всех
+	var lake: bool = a.get("via_lake", false)
+	if lake:
+		att *= 0.6
+	var won := att > def
+	var ua0: int = a.units
+	var uf0: int = f.units
+	if won:
+		a.units = maxi(1, a.units - int(round(a.units * (def / att) * 0.5)))
+		_defeat(f, a.at, lake)
 	else:
-		_do_assault(a, p, {})
+		f.units = maxi(1, f.units - int(round(f.units * (att / def) * 0.5)))
+		a.at = a.get("prev", a.at)
+		_defeat(a, a.at, lake)
+	# в бою ломают мечи и копья, гибнут кони
+	_gear_loss(a.owner, ua0 - int(a.units) if w["armies"].has(a) else ua0)
+	_gear_loss(f.owner, uf0 - int(f.units) if w["armies"].has(f) else uf0)
+	var A := nation(a.owner)
+	var F := nation(f.owner)
+	add_log("Битва у %s%s. Победитель: %s. Проигравший: %s." % [w["subs"][where].name, " на озере" if lake else "", A.name if won else F.name, F.name if won else A.name], "war", [a.owner, f.owner])
+	_war_point(a.owner if won else f.owner, f.owner if won else a.owner, 2)
+	_strain(f.owner if won else a.owner, a.owner if won else f.owner, p)
+	event.emit("battle", {"sub": where, "mine": a.owner == game.player or f.owner == game.player, "won_by": a.owner if won else f.owner})
+	return won
 
 
-func _battle(a: Dictionary, f: Dictionary, p: Dictionary) -> void:
-	var rep := Military.field_battle(self, a, f, p)
-	var won_owner: int = rep.winner
-	var lost_owner: int = rep.loser
-	add_log("Битва у %s. Победитель: %s. Проигравший: %s." % [rep.place, nation(won_owner).name, nation(lost_owner).name], "war", [a.owner, f.owner])
-	_war_point(won_owner, lost_owner, 2)
-	_strain(lost_owner, won_owner, p)
-	_report(rep)
-	event.emit("battle", {"sub": a.at, "mine": rep.sides[0].owner == game.player or rep.sides[1].owner == game.player, "won_by": won_owner})
-
-
-func _report(rep: Dictionary) -> void:
-	w["reports"].append(rep)
-	if w["reports"].size() > 40:
-		w["reports"] = w["reports"].slice(w["reports"].size() - 40)
-	if int(rep.sides[0].owner) == game.player or int(rep.sides[1].owner) == game.player:
-		event.emit("report", rep)
-
-
-# ---------- Осады ----------
-
-func start_siege(a: Dictionary, p: Dictionary) -> void:
-	var k := str(p.id)
-	a.path = []
-	if w["sieges"].has(k):
-		var s: Dictionary = w["sieges"][k]
-		if int(s.owner) == int(a.owner) or allied(int(s.owner), a.owner):
-			if not s.armies.has(a.id):
-				s.armies.append(a.id)
-			a.siege = p.id
-		return
-	var fm := food_max(p)
-	var s2 := {"pid": p.id, "owner": a.owner, "armies": [a.id], "days": 0, "food": float(p.get("food", fm)), "food_max": fm,
-		"equip": {"ram": 0, "tower": 0, "catapult": 0, "trebuchet": 0}, "build": ""}
-	w["sieges"][k] = s2
-	a.siege = p.id
-	var name_def: String = nation(p.owner).name if p.owner >= 0 else "вольные племена"
-	add_log("%s осаждает %s (%s)." % [nation(a.owner).name, p.name, name_def], "war", [a.owner, p.owner])
-	if p.owner == game.player or a.owner == game.player:
-		event.emit("toast", {"text": "Началась осада %s." % p.name})
-
-
-func siege_of(pid: int) -> Dictionary:
-	return w["sieges"].get(str(pid), {})
-
-
-func siege_armies(s: Dictionary) -> Array:
-	var out: Array = []
-	for aid in s.armies:
-		var a := army_by_id(int(aid))
-		if not a.is_empty():
-			out.append(a)
-	return out
-
-
-func end_siege(pid: int, why: String) -> void:
-	var k := str(pid)
-	if not w["sieges"].has(k):
-		return
-	var s: Dictionary = w["sieges"][k]
-	for a in siege_armies(s):
-		a.siege = -1
-	w["provinces"][pid].food = float(s.food)
-	w["sieges"].erase(k)
-	if why != "" and (int(s.owner) == game.player or w["provinces"][pid].owner == game.player):
-		event.emit("toast", {"text": why})
-
-
-## Строить осадную машину (нужны инженеры, иначе вчетверо медленнее)
-func siege_build(pid: int, equip: String) -> Dictionary:
-	var s := siege_of(pid)
-	if s.is_empty():
-		return {"ok": false, "why": "Осады нет."}
-	s.build = equip
-	return {"ok": true}
-
-
-func siege_assault(pid: int) -> Dictionary:
-	var s := siege_of(pid)
-	if s.is_empty():
-		return {"ok": false, "why": "Осады нет."}
-	var arm := siege_armies(s)
-	if arm.is_empty():
-		return {"ok": false, "why": "Нет войск у стен."}
-	arm.sort_custom(func(x, y): return x.units > y.units)
-	var a: Dictionary = arm[0]
-	for b in arm.slice(1):
-		if b.owner == a.owner and int(b.merc) < 0 and int(b.levy) < 0 and int(a.merc) < 0 and int(a.levy) < 0:
-			_absorb(a, b)
-	_do_assault(a, w["provinces"][pid], s)
-	return {"ok": true}
-
-
-## Предложить сдаться: гарнизон соглашается, если еда кончается или силы неравны
-func siege_offer(pid: int) -> Dictionary:
-	var s := siege_of(pid)
-	var p: Dictionary = w["provinces"][pid]
-	if s.is_empty():
-		return {"ok": false, "why": "Осады нет."}
-	var besiegers := 0
-	for a in siege_armies(s):
-		besiegers += a.units
-	var food_share := float(s.food) / maxf(1, float(s.food_max))
-	var ratio := float(besiegers) / maxf(1, p.army)
-	var chance := (1.0 - food_share) * 0.7 + clampf((ratio - 2.0) * 0.1, 0, 0.4)
-	if randf() < chance:
-		_capitulate(p, s)
-		return {"ok": true, "why": "Гарнизон сдался."}
-	return {"ok": false, "why": "Комендант отказался сдаваться: еды у них ещё на %d дн." % int(s.food)}
-
-
-func _capitulate(p: Dictionary, s: Dictionary) -> void:
-	var by: int = s.owner
+func _assault(a: Dictionary, p: Dictionary) -> void:
 	var o: int = p.owner
-	end_siege(p.id, "")
-	capture(p.id, by)
-	add_log("%s сдаётся после осады. Город взяла %s." % [p.name, nation(by).name], "war" if o >= 0 else "expand", [by, o])
-	if o >= 0:
-		_war_point(by, o, 5)
-	event.emit("captured", {"pid": p.id, "by": by, "from": o})
-
-
-func _do_assault(a: Dictionary, p: Dictionary, s: Dictionary) -> void:
-	var o: int = p.owner
-	if not p.has("regs"):
-		p.regs = {}
-	var rep := Military.assault(self, a, p, s)
-	_report(rep)
-	var name_def: String = nation(o).name if o >= 0 else "вольные племена"
-	if rep.outcome == "captured":
-		if not s.is_empty():
-			end_siege(p.id, "")
+	var def := defense_of(p)
+	var att := float(a.units) * army_bonus(a.owner) * (0.6 if a.get("via_lake", false) else 1.0)
+	var name_def = nation(o).name if o >= 0 else "вольные племена"
+	if att > def:
+		a.units = maxi(1, a.units - int(round(a.units * (def / maxf(att, 1.0)) * 0.5)))
 		capture(p.id, a.owner)
-		add_log("%s берёт штурмом %s (%s)." % [nation(a.owner).name, p.name, name_def], "war" if o >= 0 else "expand", [a.owner, o])
+		add_log("%s берёт %s (%s)." % [nation(a.owner).name, p.name, name_def], "war" if o >= 0 else "expand", [a.owner, o])
 		if o >= 0:
 			_war_point(a.owner, o, 5)
 			_strain(o, a.owner, p)
 		event.emit("captured", {"pid": p.id, "by": a.owner, "from": o})
 	else:
-		if a.units <= 0 or a.morale < 15:
-			remove_army(a)
-		elif s.is_empty():
-			var back := retreat_spot(a)
-			if back >= 0:
-				a.at = back
-			else:
-				remove_army(a)
+		p.army = maxi(0, p.army - int(round(p.army * (att / maxf(def, 1.0)) * 0.5)))
+		a.at = a.get("prev", a.at)
+		_defeat(a, a.at, a.get("via_lake", false))
 		if o >= 0:
-			add_log("%s отбивает штурм %s (напала %s)." % [name_def, p.name, nation(a.owner).name], "war", [a.owner, o])
+			add_log("%s отбивает атаку на %s (напала %s)." % [name_def, p.name, nation(a.owner).name], "war", [a.owner, o])
 			_war_point(o, a.owner, 2)
 			_strain(a.owner, o, p)
 		event.emit("repelled", {"pid": p.id, "att": a.owner, "def": o})
 
 
-func _siege_day() -> void:
-	for k in w["sieges"].keys():
-		var s: Dictionary = w["sieges"][k]
-		var p: Dictionary = w["provinces"][int(s.pid)]
-		var arm := siege_armies(s)
-		if arm.is_empty() or (p.owner >= 0 and not at_war(int(s.owner), p.owner) and p.owner != -1):
-			end_siege(int(s.pid), "Осада %s снята." % p.name)
-			continue
-		s.days = int(s.days) + 1
-		# Блокада: гарнизон ест запасы
-		s.food = maxf(0, float(s.food) - (1.0 + p.army * 0.02))
-		# Осадные машины
-		if String(s.build) != "":
-			var eng := 0
-			var g_bonus := 0
-			for a in arm:
-				eng += int(a.regs.get("engineers", 0))
-				g_bonus = maxi(g_bonus, Military.gen_skill(general_by_id(int(a.gen)), "siege"))
-			var rate := (1.0 if eng > 0 else 0.25) * (1.0 + mini(eng, 5) * 0.2) * (1.0 + g_bonus * 0.25)
-			s.equip[s.build] = float(s.equip[s.build]) + rate
-			if float(s.equip[s.build]) >= float(Military.SIEGE_EQUIP[s.build]["days"]):
-				if int(s.owner) == game.player:
-					event.emit("toast", {"text": "%s у стен %s готова." % [Military.SIEGE_EQUIP[s.build]["name"], p.name]})
-				s.build = ""
-		# Голод: гарнизон сдаётся
-		if float(s.food) <= 0:
-			if p.army > 0 and randf() < 0.5:
-				Military.lose(p.regs, maxi(1, int(p.army * 0.1)))
-				Military.recount_p(p)
-			if p.army <= 0 or randf() < 0.35:
-				_capitulate(p, s)
-				continue
-		# ИИ решает: штурм, если машины готовы или сил намного больше
-		var owner: int = s.owner
-		if owner != game.player:
-			var ready := 0
-			for e in s.equip:
-				if float(s.equip[e]) >= float(Military.SIEGE_EQUIP[e]["days"]):
-					ready += 1
-			var besiegers := 0
-			for a in arm:
-				besiegers += a.units
-			if (ready >= 1 and besiegers > p.army * 1.6) or besiegers > p.army * 4 or (s.days > 20 and randf() < 0.1):
-				siege_assault(int(s.pid))
-			elif String(s.build) == "":
-				for e in ["ram", "catapult", "tower", "trebuchet"]:
-					if float(s.equip[e]) < float(Military.SIEGE_EQUIP[e]["days"]):
-						s.build = e
-						break
-
-
-# ---------- Снабжение, мораль ----------
-
-func _day() -> void:
-	_siege_day()
-	var winter = game.month == 11 or game.month <= 1
-	for a in w["armies"].duplicate():
-		if not w["armies"].has(a):
-			continue
-		var sb: Dictionary = w["subs"][a.at]
-		var p: Dictionary = w["provinces"][sb.region]
-		var o: int = p.owner
-		var gen := general_by_id(int(a.gen))
-		var need := 0.0
-		for k in a.regs:
-			need += float(a.regs[k]) * float(Military.UNITS[k]["supply"])
-		var home: bool = o == a.owner or allied(a.owner, o)
-		if home:
-			var depot := 14.0 if p.get("castle", 0) > 0 else 9.0
-			a.supply = minf(100, float(a.supply) + depot)
-			if float(a.supply) > 50 and a.morale < float(_morale_cap(a)):
-				a.morale = minf(_morale_cap(a), float(a.morale) + 2.5)
-		else:
-			# Чужая земля: войско тратит запасы и кормится грабежом
-			var drain := (3.0 + need * 0.03) * (1.4 if winter else 1.0) * (1.0 - Military.gen_skill(gen, "supply") * 0.12)
-			var forage := 0.0
-			if a.stance != "hold":
-				forage = minf(drain * 0.6, p.pop / 20000.0)
-				p.pop = maxi(200, int(p.pop * 0.996))
-				if p.dev > 1 and randf() < 0.004:
-					p.dev -= 1
-			a.supply = clampf(float(a.supply) - drain + forage, 0, 100)
-		if float(a.supply) <= 0:
-			var lost := maxi(1, int(a.units * 0.012))
-			Military.lose(a.regs, lost)
-			Military.recount(a)
-			a.morale = maxf(0, float(a.morale) - 3)
-			if a.units <= 0:
-				remove_army(a)
-				continue
-		elif float(a.supply) < 25:
-			a.morale = maxf(0, float(a.morale) - 1)
-
-
-func _morale_cap(a: Dictionary) -> float:
-	var m := 0.0
-	var t := 0
-	for k in a.regs:
-		m += float(Military.UNITS[k]["morale"]) * a.regs[k]
-		t += a.regs[k]
-	var base := m / maxf(1, t)
-	var g := general_by_id(int(a.gen))
-	if not g.is_empty():
-		base += 5 + int(g.level) * 3
-	return clampf(base + 20, 30, 100)
-
-
-# ---------- Наёмники ----------
-
-func _merc_company() -> Dictionary:
-	var size := randi_range(4, 14)
-	var exp := randf_range(20, 80)
-	var rep := clampi(int(exp / 20) + randi_range(0, 2), 1, 5)
-	var regs := {"mercs": size}
-	if randf() < 0.4:
-		regs["archers"] = randi_range(1, 4)
-	if randf() < 0.3:
-		regs["light_cav"] = randi_range(1, 3)
-	var tot := Military.total(regs)
-	var used: Array = w["mercs"].map(func(m): return m.name)
-	var name: String = Military.MERC_NAMES.pick_random()
-	for _t in 10:
-		if not used.has(name):
-			break
-		name = Military.MERC_NAMES.pick_random()
-	return {"id": w["next_merc"], "name": name, "regs": regs, "units": tot, "exp": exp, "rep": rep,
-		"hire": round(tot * (14.0 + rep * 6.0)), "monthly": round(tot * (1.2 + rep * 0.35) * 10) / 10.0,
-		"months": randi_range(12, 30), "loyalty": randi_range(40, 80), "employer": -1, "until": 0, "army": -1}
-
-
-func _refresh_mercs() -> void:
-	var free: Array = w["mercs"].filter(func(m): return int(m.employer) < 0)
-	while free.size() < 6:
-		var m := _merc_company()
-		w["next_merc"] = int(w["next_merc"]) + 1
-		w["mercs"].append(m)
-		free.append(m)
-
-
-func hire_mercs(id: int, mid: int) -> Dictionary:
-	var m: Dictionary = {}
-	for x in w["mercs"]:
-		if int(x.id) == mid:
-			m = x
-	if m.is_empty() or int(m.employer) >= 0:
-		return {"ok": false, "why": "Эта рота уже служит другим."}
-	var n := nation(id)
-	if n.gold < float(m.hire):
-		return {"ok": false, "why": "Не хватает монет."}
-	var cap: int = n.capital
-	if cap < 0:
-		return {"ok": false, "why": "Нет столицы."}
-	n.gold -= float(m.hire)
-	m.employer = id
-	m.until = int(w["turn"]) + int(m.months)
-	var a := Military.new_army(self, id, m.regs.duplicate(), w["provinces"][cap].city)
-	a.merc = m.id
-	a.exp = m.exp
-	a.morale = 85.0
-	a.stance = "aggressive"
-	m.army = a.id
-	add_log("%s нанимает наёмников: «%s» (%d тыс.)." % [n.name, m.name, int(m.units)], "war", [id])
-	return {"ok": true, "army": a}
-
-
-func renew_mercs(mid: int) -> Dictionary:
-	for m in w["mercs"]:
-		if int(m.id) == mid and int(m.employer) >= 0:
-			var n := nation(int(m.employer))
-			var cost := float(m.hire) * 0.4
-			if n.gold < cost:
-				return {"ok": false, "why": "Не хватает монет."}
-			n.gold -= cost
-			m.until = int(m.until) + 12
-			return {"ok": true}
-	return {"ok": false, "why": "Нет такого договора."}
-
-
-func merc_of(a: Dictionary) -> Dictionary:
-	if int(a.get("merc", -1)) < 0:
-		return {}
-	for m in w["mercs"]:
-		if int(m.id) == int(a.merc):
-			return m
-	return {}
-
-
-func _mercs_month() -> void:
-	for m in w["mercs"].duplicate():
-		if int(m.employer) < 0:
-			continue
-		var n := nation(int(m.employer))
-		var a := army_by_id(int(m.army))
-		if a.is_empty() or not n.get("alive", false):
-			# Рота разбита или наниматель пал: остатки уходят на рынок
-			m.employer = -1
-			m.army = -1
-			if a.is_empty():
-				w["mercs"].erase(m)
-			continue
-		if n.gold < 0:
-			m.loyalty = int(m.loyalty) - 15
-		if int(w["turn"]) >= int(m.until) or int(m.loyalty) <= 0:
-			var why := "Договор кончился" if int(m.loyalty) > 0 else "Им не платили"
-			m.regs = a.regs.duplicate()
-			m.units = a.units
-			m.exp = a.exp
-			remove_army(a)
-			m.employer = -1
-			m.army = -1
-			add_log("Наёмники «%s» уходят от %s. %s." % [m.name, n.name, why], "war", [n.id])
-			if n.id == game.player:
-				event.emit("toast", {"text": "Наёмники «%s» ушли: %s." % [m.name, why.to_lower()]})
-	if game.month == 0:
-		_refresh_mercs()
-
-
-# ---------- Вассалы ----------
-
-func _make_vassals() -> void:
-	for n in w["nations"]:
-		var own := provinces_of(n.id).filter(func(p): return p.id != n.capital)
-		own.shuffle()
-		var k := mini(3, own.size() / 2)
-		for i in k:
-			var regs_list: Array = [own[i].id]
-			if own.size() > k + i:
-				regs_list.append(own[k + i].id)
-			_add_vassal(n.id, regs_list)
-
-
-func _add_vassal(liege: int, regions: Array) -> Dictionary:
-	var dev := 0
-	for pid in regions:
-		dev += int(w["provinces"][pid].dev)
-	var v := {"id": w["next_vassal"], "liege": liege, "name": Military.VASSAL_TITLES.pick_random() + " " + Sim.person(),
-		"regions": regions, "loyalty": randi_range(45, 80), "levy": maxi(3, dev * 2), "service": randi_range(4, 8),
-		"ready": 0, "army": -1, "until": 0}
-	w["next_vassal"] = int(w["next_vassal"]) + 1
-	w["vassals"].append(v)
-	return v
-
-
-func vassals_of(id: int) -> Array:
-	return w["vassals"].filter(func(v): return int(v.liege) == id)
-
-
-func vassal_of_region(pid: int) -> Dictionary:
-	for v in w["vassals"]:
-		if v.regions.has(pid):
-			return v
-	return {}
-
-
-## Созвать вассала на войну: согласие зависит от верности
-func call_vassal(id: int, vid: int) -> Dictionary:
-	var v: Dictionary = {}
-	for x in w["vassals"]:
-		if int(x.id) == vid and int(x.liege) == id:
-			v = x
-	if v.is_empty():
-		return {"ok": false, "why": "Нет такого вассала."}
-	if int(v.army) >= 0:
-		return {"ok": false, "why": "Его войско уже служит вам."}
-	if int(v.ready) > int(w["turn"]):
-		return {"ok": false, "why": "Он ещё не собрал людей после прошлой службы: %d мес." % (int(v.ready) - int(w["turn"]))}
-	var regions: Array = v.regions.filter(func(pid): return w["provinces"][pid].owner == id)
-	if regions.is_empty():
-		return {"ok": false, "why": "Его земли сейчас не ваши."}
-	var chance := 0.35 + float(v.loyalty) / 100.0 * 0.65
-	if enemies_of(id).is_empty():
-		chance -= 0.25
-	v.loyalty = maxi(0, int(v.loyalty) - 6)
-	if randf() > chance:
-		add_log("%s отказался вести войско сюзерену (%s)." % [v.name, nation(id).name], "bad", [id])
-		return {"ok": false, "why": "%s отказался: его верность %d. Подарок или долгий мир её поднимут." % [v.name, int(v.loyalty)]}
-	var p0: Dictionary = w["provinces"][regions[0]]
-	var n: int = int(v.levy)
-	var regs := {"militia": int(n * 0.45), "spearmen": int(n * 0.3), "archers": int(n * 0.15)}
-	if has_res(id, "horses") and has_res(id, "iron"):
-		regs["knights"] = maxi(1, int(n * 0.1))
-	else:
-		regs["spearmen"] += maxi(1, int(n * 0.1))
-	var a := Military.new_army(self, id, regs, p0.city)
-	a.levy = v.id
-	a.stance = "cautious"
-	v.army = a.id
-	v.until = int(w["turn"]) + int(v.service)
-	return {"ok": true, "army": a, "why": "%s привёл %d тыс. воинов на %d мес." % [v.name, Military.total(regs), int(v.service)]}
-
-
-func vassal_gift(id: int, vid: int) -> Dictionary:
-	if nation(id).gold < 40:
-		return {"ok": false, "why": "Не хватает монет."}
-	for v in w["vassals"]:
-		if int(v.id) == vid:
-			nation(id).gold -= 40
-			v.loyalty = mini(100, int(v.loyalty) + 12)
-			return {"ok": true}
-	return {"ok": false, "why": "Нет такого вассала."}
-
-
-func release_levy(vid: int) -> void:
-	for v in w["vassals"]:
-		if int(v.id) == vid and int(v.army) >= 0:
-			var a := army_by_id(int(v.army))
-			if not a.is_empty():
-				remove_army(a)
-			v.army = -1
-			v.ready = int(w["turn"]) + 6
-			v.loyalty = mini(100, int(v.loyalty) + 4)
-
-
-func vassal_by_id(vid: int) -> Dictionary:
-	for v in w["vassals"]:
-		if int(v.id) == vid:
-			return v
-	return {}
-
-
-func _vassals_month() -> void:
-	for v in w["vassals"].duplicate():
-		var n := nation(int(v.liege))
-		var regions: Array = v.regions.filter(func(pid): return w["provinces"][pid].owner == int(v.liege))
-		if regions.is_empty() or not n.get("alive", false):
-			if int(v.army) >= 0:
-				var a0 := army_by_id(int(v.army))
-				if not a0.is_empty():
-					remove_army(a0)
-			w["vassals"].erase(v)
-			continue
-		if int(v.army) >= 0:
-			var a := army_by_id(int(v.army))
-			if a.is_empty():
-				v.army = -1
-				v.ready = int(w["turn"]) + 12
-				v.loyalty = maxi(0, int(v.loyalty) - 8)
-			elif int(w["turn"]) >= int(v.until):
-				remove_army(a)
-				v.army = -1
-				v.ready = int(w["turn"]) + 6
-				if int(v.liege) == game.player:
-					event.emit("toast", {"text": "%s закончил службу и увёл войско домой." % v.name})
-		# Верность: мир поднимает, долгая война и усталость опускают
-		var d := 1 if enemies_of(int(v.liege)).is_empty() else -1
-		if float(n.weary) > 50:
-			d -= 1
-		if float(n.stability) > 70:
-			d += 1
-		v.loyalty = clampi(int(v.loyalty) + (d if randf() < 0.5 else 0), 0, 100)
-		# ИИ зовёт вассалов на войну
-		if int(v.liege) != game.player and int(v.army) < 0 and not enemies_of(int(v.liege)).is_empty() and randf() < 0.3:
-			var r := call_vassal(int(v.liege), int(v.id))
-			if r.ok:
-				_ai_send(r.army)
-
-
-func _ai_send(a: Dictionary) -> void:
-	var targets: Array = []
-	for p in w["provinces"]:
-		if at_war(a.owner, p.owner):
-			targets.append(p)
-	var best := _nearest_target(a.at, targets, a.units)
-	if best >= 0:
-		order_move(a, best)
-
-
-## Части земель управляют вассалы: они оставляют себе треть дохода
-func vassal_share(pid: int) -> float:
-	return 0.7 if not vassal_of_region(pid).is_empty() else 1.0
-
-
-func _generals_month() -> void:
-	for g in w["generals"].duplicate():
-		var n := nation(int(g.owner))
-		if n.is_empty() or not n.alive:
-			w["generals"].erase(g)
-			continue
-		# Без дела и без жалованья верность падает
-		var d := 0
-		if n.gold < 0:
-			d -= 4
-		if int(g.army) < 0 and not enemies_of(int(g.owner)).is_empty():
-			d -= 1
-		if float(n.stability) > 60:
-			d += 1
-		g.loyalty = clampi(int(g.loyalty) + d, 0, 100)
-		if int(g.loyalty) <= 5 and randf() < 0.3:
-			add_log("%s: полководец %s покинул службу." % [n.name, g.name], "bad", [n.id])
-			if int(g.owner) == game.player:
-				event.emit("toast", {"text": "Полководец %s ушёл со службы: его верность упала." % g.name})
-			kill_general(g)
-
-
-# ---------- Цена войны ----------
-
-func _war_point(winner: int, loser: int, pts: int) -> void:
-	var k := key(winner, loser)
-	if not w["wars"].has(k):
+## Поражение: войско теряет половину и больше (на озере — до 80%) и отходит
+## к ближайшему своему поселению. Если отходить некуда или никого не осталось — оно разбито
+func _defeat(a: Dictionary, from_sid: int, lake: bool) -> void:
+	var loss := 0.8 if lake else randf_range(0.5, 0.7)
+	var left := int(floor(a.units * (1.0 - loss)))
+	if left < 1:
+		w["armies"].erase(a)
 		return
-	var war: Dictionary = w["wars"][k]
-	war["s%d" % winner] = int(war.get("s%d" % winner, 0)) + pts
+	a.units = left
+	a.path = []
+	a.prog = 0.0
+	var home := _nearest_own_sub(a.owner, from_sid)
+	if home < 0 or not order_move(a, home).ok:
+		if not disband_into_city(a) and home != from_sid:
+			w["armies"].erase(a)
 
 
-## Счёт войны для a против b: больше нуля — a побеждает
-func war_score(a: int, b: int) -> int:
-	var war: Dictionary = w["wars"].get(key(a, b), {})
-	return int(war.get("s%d" % a, 0)) - int(war.get("s%d" % b, 0))
+func _nearest_own_sub(id: int, from_sid: int) -> int:
+	var S: Array = w["subs"]
+	var fs: Dictionary = S[from_sid]
+	var best := -1
+	var best_d := INF
+	for p in provinces_of(id):
+		for sid in p.subs:
+			var sb: Dictionary = S[sid]
+			if sid == from_sid or (sb.occ >= 0 and sb.occ != id):
+				continue
+			var d := Vector2(sb.x - fs.x, sb.y - fs.y).length()
+			if d < best_d:
+				best_d = d
+				best = sid
+	return best
 
 
 func capture(pid: int, new_owner: int) -> void:
@@ -2036,20 +1359,19 @@ func capture(pid: int, new_owner: int) -> void:
 	if old >= 0 and new_owner >= 0 and old != new_owner:
 		_plunder(old, new_owner, p)
 	p.owner = new_owner
-	p.regs = {}
 	p.army = 0
 	p.build = null
 	p.dev = maxi(1, p.dev - (1 if p.dev > 2 else 0))
-	if p.fort > 0:
-		p.fort -= 1
-	p.food = float(food_max(p)) * 0.3
-	end_siege(pid, "")
+	# При штурме рушится самая крепкая стена; начатые стройки брошены
+	var cb: Array = w["subs"][p.city].get("bld", [])
+	for wall in ["fortress", "castle", "wall_stone", "wall_wood"]:
+		if cb.has(wall):
+			cb.erase(wall)
+			break
 	for sid in p.subs:
 		w["subs"][sid].occ = -1
-	# Захваченная земля вассала уходит от него
-	var v := vassal_of_region(pid)
-	if not v.is_empty():
-		v.regions.erase(pid)
+		w["subs"][sid].cons = null
+	_recalc_region(p)
 	changed_owner.emit(pid)
 	if old >= 0:
 		var on := nation(old)
@@ -2084,11 +1406,22 @@ func _on_fall(id: int, by: int) -> void:
 				w[d].erase(k)
 	for a in w["armies"].duplicate():
 		if a.owner == id:
-			remove_army(a)
-	for g in w["generals"].duplicate():
-		if int(g.owner) == id:
-			w["generals"].erase(g)
+			w["armies"].erase(a)
 	event.emit("fallen", {"id": id, "by": by})
+
+
+func _war_point(winner: int, loser: int, pts: int) -> void:
+	var k := key(winner, loser)
+	if not w["wars"].has(k):
+		return
+	var war: Dictionary = w["wars"][k]
+	war["s%d" % winner] = int(war.get("s%d" % winner, 0)) + pts
+
+
+## Счёт войны для a против b: больше нуля — a побеждает
+func war_score(a: int, b: int) -> int:
+	var war: Dictionary = w["wars"].get(key(a, b), {})
+	return int(war.get("s%d" % a, 0)) - int(war.get("s%d" % b, 0))
 
 
 func _strain(loser: int, winner: int, p: Dictionary) -> void:
@@ -2405,9 +1738,6 @@ func end_trade(a: int, b: int) -> void:
 func month() -> void:
 	w["turn"] = int(w["turn"]) + 1
 	_spies_month()
-	_mercs_month()
-	_vassals_month()
-	_generals_month()
 	for n in w["nations"]:
 		if not n.alive:
 			continue
@@ -2419,8 +1749,7 @@ func month() -> void:
 			# Казна пуста: часть воинов уходит
 			for p in provinces_of(n.id):
 				if p.army > 1 and randf() < 0.3:
-					Military.lose(p.regs, 1)
-					Military.recount_p(p)
+					p.army -= 1
 	for p in w["provinces"]:
 		if p.get("build"):
 			p.build.left -= 1
@@ -2437,14 +1766,7 @@ func month() -> void:
 			p.pop = mini(cap, int(p.pop * gr + 5))
 		# Вольные племена понемногу собирают воинов
 		if p.owner < 0 and p.army < 1 + p.dev and randf() < 0.08:
-			Military.add(p.regs, {"militia": 1})
-			Military.recount_p(p)
-		# Замок: гарнизон понемногу растёт, запасы пополняются, если нет осады
-		if p.owner >= 0 and p.get("castle", 0) > 0 and p.army < 4 + p.dev and randf() < 0.3:
-			Military.add(p.regs, {"spearmen": 1})
-			Military.recount_p(p)
-		if not w["sieges"].has(str(p.id)):
-			p.food = minf(float(food_max(p)), float(p.get("food", 0)) + 12.0)
+			p.army += 1
 	_weary_month()
 	_mood_month()
 	_estates_month()
@@ -2951,46 +2273,34 @@ func _ai_economy(id: int) -> void:
 	var n := nation(id)
 	var eco := economy(id)
 	var want := int(eco.dev * 1.6) + (10 if enemies_of(id).size() > 0 else 0)
-	if strength(id) < want and n.gold > 80:
-		var cap: int = n.capital
-		var p: Dictionary = w["provinces"][cap] if cap >= 0 else {}
-		if not p.is_empty() and p.owner == id:
-			# ИИ набирает смешанное войско из доступных видов
-			var kinds: Array = ["militia", "spearmen", "spearmen", "archers"]
-			for k in ["swordsmen", "crossbowmen", "light_cav", "heavy_cav", "knights", "heavy_inf"]:
-				if can_recruit(id, k).ok:
-					kinds.append(k)
-			if enemies_of(id).size() > 0:
-				kinds.append("engineers")
-			for _i in 3:
-				var k: String = kinds.pick_random()
-				recruit(id, cap, mini(4, int((n.gold - 40) / unit_cost(id, k))), k)
-	# Полководцы и наёмники
-	if generals_of(id).size() < 2 and n.gold > 150:
-		hire_general(id)
-	for g in generals_of(id):
-		if int(g.army) < 0:
-			var best: Dictionary = {}
-			for a in armies_of(id):
-				if int(a.gen) < 0 and (best.is_empty() or a.units > best.units):
-					best = a
-			if not best.is_empty():
-				assign_general(best, int(g.id))
-	if enemies_of(id).size() > 0 and n.gold > 400 and randf() < 0.25:
-		for m in w["mercs"]:
-			if int(m.employer) < 0 and float(m.hire) < n.gold * 0.5:
-				var r := hire_mercs(id, int(m.id))
-				if r.ok:
-					_ai_send(r.army)
-				break
-	if n.gold > 250 and enemies_of(id).is_empty():
-		var own := provinces_of(id).filter(func(q): return not q.get("build"))
-		if own.size() > 0:
-			var p2: Dictionary = own.pick_random()
-			var kind: String = ["dev", "dev", "farm", "fort", "mine", "mine", "castle", "smithy", "barracks", "tower"].pick_random()
-			if kind == "mine" and (p2.get("res", "") == "" or p2.get("mine", 0) > 0):
-				kind = "dev"
-			start_build(id, p2.id, kind)
+	if strength(id) < want and n.gold > UNIT_COST * 6:
+		var at := _recruit_place(id)
+		if at >= 0:
+			recruit(id, at, mini(10, int((n.gold - 40) / UNIT_COST)))
+	# Богатая казна не лежит без дела: несколько строек сразу
+	for _k in clampi(int(n.gold / 350.0), 0, 4):
+		_ai_build(id)
+
+
+## Где набирать войско: в городе у границы, откуда ближе к цели; иначе в столице
+func _recruit_place(id: int) -> int:
+	var war := not enemies_of(id).is_empty()
+	var best := -1
+	var best_v := -1
+	for p in provinces_of(id):
+		var v := 0
+		for q in p.nb:
+			var o: int = w["provinces"][q].owner
+			if (o < 0 and not war) or (o >= 0 and at_war(id, o)):
+				v += 1
+		if v > 0 and v * 10 + p.army > best_v:
+			best_v = v * 10 + p.army
+			best = p.id
+	if best < 0:
+		var cap: int = nation(id).capital
+		if cap >= 0 and w["provinces"][cap].owner == id:
+			best = cap
+	return best
 
 
 func _ai_diplomacy(id: int) -> void:
@@ -3066,28 +2376,7 @@ func _ai_military(id: int) -> void:
 			order_move(a, home)
 	if targets.is_empty():
 		return
-	# Свободные войска в поле идут к ближайшей цели
-	for a in armies_of(id):
-		if not a.path.is_empty() or int(a.siege) >= 0 or a.stance == "hold":
-			continue
-		# Слабое и голодное войско отходит домой
-		if a.morale < 30 or a.supply < 15:
-			var home: Array = provinces_of(id)
-			if home.size() > 0:
-				var near := _nearest_target(a.at, home, 0)
-				if near >= 0 and near != a.at:
-					order_move(a, near)
-			continue
-		var best := _nearest_target(a.at, targets, a.units)
-		if best >= 0:
-			order_move(a, best)
-		elif not disband_into_city(a):
-			# Цели не по силам: возвращаемся в ближайший свой город
-			var home2: Array = provinces_of(id)
-			var near2 := _nearest_target(a.at, home2, 0)
-			if near2 >= 0 and near2 != a.at:
-				order_move(a, near2)
-	# Из приграничных городов выводим войско
+	# Из приграничных городов выводим войско, если его хватит на цель
 	for p in provinces_of(id):
 		if p.army < 2:
 			continue
@@ -3132,11 +2421,6 @@ func _nearest_target(from_sub: int, targets: Array, units: int, id := -1) -> int
 			continue
 		var c: Dictionary = w["subs"][p.city]
 		var d := Vector2(c.x - fs.x, c.y - fs.y).length()
-		# Слабому войску не по зубам крепкий город
-		# За стенами можно взять осадой и голодом: хватит войска чуть больше гарнизона
-		var def: float = float(p.army) * (0.8 if int(p.fort) > 0 else 1.0)
-		if units > 0 and units <= def * 1.15 + 1:
-			continue
 		if d < best_d:
 			best_d = d
 			best = p.city
@@ -4040,9 +3324,7 @@ func to_save() -> Dictionary:
 		nations.append(c)
 	var provs: Array = []
 	for p in w["provinces"]:
-		provs.append({"o": p.owner, "regs": p.get("regs", {}), "dev": p.dev, "fort": p.fort, "farm": p.get("farm", 0), "pop": p.pop,
-			"build": p.get("build"), "mine": p.get("mine", 0), "castle": p.get("castle", 0), "tower": p.get("tower", 0),
-			"border": p.get("border", 0), "smithy": p.get("smithy", 0), "barracks": p.get("barracks", 0), "food": p.get("food", 0)})
+		provs.append([p.owner, p.army, p.dev, p.fort, p.get("farm", 0), p.pop, p.get("build"), p.get("mine", 0)])
 	var occ: Array = []
 	var ruins: Array = []
 	for sb in w["subs"]:
@@ -4057,8 +3339,11 @@ func to_save() -> Dictionary:
 		"rel": w["rel"], "wars": w["wars"], "allies": w["allies"], "naps": w["naps"], "truces": w["truces"],
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
 		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
-		"generals": w["generals"], "next_gen": w["next_gen"], "mercs": w["mercs"], "next_merc": w["next_merc"],
-		"vassals": w["vassals"], "next_vassal": w["next_vassal"], "sieges": w["sieges"], "reports": w["reports"],
+		"blocs": w.get("blocs", []), "ruins": ruins, "bld": _save_bld(),
+		"market": w.get("market", {}), "prices": w.get("prices", {}), "embargo": w.get("embargo", {}),
+		"unions": w.get("unions", []), "shocks": w.get("shocks", []),
+		"revolts": w["provinces"].filter(func(p): return p.get("revolt")).map(func(p): return [p.id, p.revolt]),
+		"investments": w.get("investments", []),
 	}
 
 
@@ -4071,27 +3356,15 @@ func apply_save(s: Dictionary) -> void:
 		w["nations"][i] = n
 	for i in s.provinces.size():
 		var p: Dictionary = w["provinces"][i]
-		var d = s.provinces[i]
-		if typeof(d) == TYPE_ARRAY:
-			p.owner = int(d[0])
-			p.regs = {"militia": int(d[1])}
-			p.dev = int(d[2])
-			p.fort = int(d[3])
-			p.farm = int(d[4])
-			p.pop = int(d[5])
-			p.build = d[6]
-			p.mine = int(d[7]) if d.size() > 7 else 0
-		else:
-			p.owner = int(d.o)
-			var regs := {}
-			for k in d.regs:
-				regs[k] = int(d.regs[k])
-			p.regs = regs
-			for k in ["dev", "fort", "farm", "pop", "mine", "castle", "tower", "border", "smithy", "barracks"]:
-				p[k] = int(d.get(k, 0))
-			p.build = d.build
-			p.food = float(d.get("food", 0))
-		Military.recount_p(p)
+		var d: Array = s.provinces[i]
+		p.owner = int(d[0])
+		p.army = int(d[1])
+		p.dev = int(d[2])
+		p.fort = int(d[3])
+		p.farm = int(d[4])
+		p.pop = int(d[5])
+		p.build = d[6]
+		p.mine = int(d[7]) if d.size() > 7 else 0
 	for sb in w["subs"]:
 		sb.occ = -1
 	var ns: int = w["subs"].size()
@@ -4107,19 +3380,10 @@ func apply_save(s: Dictionary) -> void:
 	for a in s.armies:
 		a.id = int(a.id)
 		a.owner = int(a.owner)
+		a.units = int(a.units)
 		a.at = int(a.at)
-		var regs := {}
-		for k in a.get("regs", {"militia": a.units}):
-			regs[k] = int(a.get("regs", {"militia": a.units})[k])
-		a.regs = regs
-		Military.recount(a)
-		for k in ["gen", "merc", "levy", "siege", "join"]:
-			a[k] = int(a.get(k, -1))
-		for k in ["morale", "supply", "exp"]:
-			a[k] = float(a.get(k, 80.0 if k != "exp" else 0.0))
-		if not a.has("stance"):
-			a.stance = "cautious"
-		a.reserve = bool(a.get("reserve", false))
+		if a.has("prev"):
+			a.prev = int(a.prev)
 		var path: Array = []
 		for x in a.path:
 			path.append(int(x))
@@ -4145,28 +3409,2061 @@ func apply_save(s: Dictionary) -> void:
 			w["explored"] = exp
 			w["known"] = known
 	w["spy_ops"] = s.get("spy_ops", [])
-	for k in ["generals", "mercs", "vassals", "reports"]:
-		if s.has(k):
-			w[k] = s[k]
-	for k in ["next_gen", "next_merc", "next_vassal"]:
-		if s.has(k):
-			w[k] = int(s[k])
-	if s.has("sieges"):
-		w["sieges"] = s.sieges
-	for g in w["generals"]:
-		for k in ["id", "owner", "level", "army", "loyalty", "prestige", "wins", "losses"]:
-			g[k] = int(g.get(k, 0))
-		for k in g.skills:
-			g.skills[k] = int(g.skills[k])
-	for m in w["mercs"]:
-		for k in ["id", "employer", "until", "army", "units", "months", "loyalty", "rep"]:
-			m[k] = int(m.get(k, 0))
-	for v in w["vassals"]:
-		for k in ["id", "liege", "loyalty", "levy", "service", "ready", "army", "until"]:
-			v[k] = int(v.get(k, 0))
-		v.regions = v.regions.map(func(x): return int(x))
-	for k in w["sieges"]:
-		var sg: Dictionary = w["sieges"][k]
-		sg.pid = int(sg.pid)
-		sg.owner = int(sg.owner)
-		sg.armies = sg.armies.map(func(x): return int(x))
+	routes.clear()
+	w["investments"] = []
+	for iv in s.get("investments", []):
+		w["investments"].append({"inv": int(iv.inv), "host": int(iv.host), "sub": int(iv.sub), "bld": String(iv.bld), "since": int(iv.since)})
+	for p in w["provinces"]:
+		p.revolt = null
+	for rv in s.get("revolts", []):
+		if int(rv[0]) < w["provinces"].size():
+			var r2: Dictionary = rv[1]
+			r2.units = int(r2.units)
+			r2.months = int(r2.months)
+			w["provinces"][int(rv[0])].revolt = r2
+	_init_market()
+	if s.has("prices"):
+		for g in s.prices:
+			if Buildings.GOODS.has(g):
+				w["prices"][g] = float(s.prices[g])
+		for g in s.get("market", {}):
+			if Buildings.GOODS.has(g):
+				w["market"][g] = s.market[g]
+		w["embargo"] = s.get("embargo", {})
+		var un: Array = []
+		for u in s.get("unions", []):
+			var mem: Array = []
+			for m in u.members:
+				mem.append(int(m))
+			un.append({"name": u.name, "members": mem, "since": int(u.get("since", 0))})
+		w["unions"] = un
+		w["shocks"] = s.get("shocks", [])
+	var blocs: Array = []
+	for b in s.get("blocs", []):
+		var mem: Array = []
+		for m in b.members:
+			mem.append(int(m))
+		blocs.append({"name": b.name, "members": mem, "since": int(b.since)})
+	w["blocs"] = blocs
+	for n in w["nations"]:
+		if not n.has("stock"):
+			n.stock = _new_stock()
+	if s.has("bld"):
+		for sb in w["subs"]:
+			sb.bld = []
+			sb.cons = null
+		for e in s.bld:
+			if int(e[0]) >= w["subs"].size():
+				continue
+			var sb: Dictionary = w["subs"][int(e[0])]
+			var list: Array = []
+			for b in e[1]:
+				if Buildings.DEFS.has(str(b)):
+					list.append(str(b))
+			sb.bld = list
+			if e.size() > 2 and e[2]:
+				var c: Dictionary = e[2]
+				sb.cons = {"id": str(c.id), "left": int(c.left), "total": int(c.total)}
+		for p in w["provinces"]:
+			_recalc_region(p)
+	else:
+		_migrate_buildings(false)
+	_bdirty = true
+
+
+# ---------- Торговые пути ----------
+## Товар едет от столицы продавца к столице покупателя самым дешёвым путём: караваном по суше,
+## баржами по рекам или кораблями по морю. Морской путь идёт от порта до порта; портом служит
+## поселение у моря с пристанью, верфью или торговым портом (у торгового порта дешевле), или
+## столица на берегу. Узкие проливы держит ближняя к ним страна: чужим она берёт за проход 5%,
+## а во время войны с ней пролив закрыт. Доставка дорожает с расстоянием, склады и караван-сараи
+## её удешевляют. Покупатель скорее берёт товар у ближнего продавца.
+
+const STRAIT_TOLL := 0.05
+const ROUTE_MAX := 0.75          # дороже этого везти невыгодно: торговли нет
+const HARBOR_BLD := ["trade_port", "shipyard", "war_port", "fishery"]
+
+var _rt_ready := false
+var _sea_R := 4
+var _sea_W := 0
+var _sea_H := 0
+var _sea := PackedByteArray()
+var _strait_of := PackedInt32Array()
+var straits: Array = []              # {id, name, x, y, region}
+var _sea_bfs := {}                   # клетка → [dist, prev]
+var _land_dij := {}                  # поселение → [dist, prev, river]
+var routes := {}                     # key(a, b) → путь
+var route_flow := {}                 # key(a, b) → сколько монет товара прошло за месяц
+var routes_ver := 0
+
+
+func _route_prep() -> void:
+	if _rt_ready or not w.has("prov_of"):
+		return
+	_rt_ready = true
+	var W: int = w["W"]
+	var H: int = w["H"]
+	var po: PackedInt32Array = w["prov_of"]
+	var lk: PackedInt32Array = w.get("lake_id", PackedInt32Array())
+	_sea_R = maxi(3, int(W / 220))
+	var R := _sea_R
+	_sea_W = int(ceil(W / float(R)))
+	_sea_H = int(ceil(H / float(R)))
+	_sea.resize(_sea_W * _sea_H)
+	for cy in _sea_H:
+		for cx in _sea_W:
+			var k := 0
+			for o in [Vector2i(R / 2, R / 2), Vector2i(0, 0), Vector2i(R - 1, 0), Vector2i(0, R - 1), Vector2i(R - 1, R - 1)]:
+				var x := mini(W - 1, cx * R + o.x)
+				var y := mini(H - 1, cy * R + o.y)
+				var i := y * W + x
+				if po[i] < 0 and (lk.is_empty() or lk[i] < 0):
+					k += 1
+			_sea[cy * _sea_W + cx] = 1 if k >= 2 else 0
+	# Узкие места: вода, где суша близко с двух сторон по одной линии
+	_strait_of.resize(_sea_W * _sea_H)
+	_strait_of.fill(-1)
+	var narrow := PackedByteArray()
+	narrow.resize(_sea_W * _sea_H)
+	var K := 3
+	for cy in _sea_H:
+		for cx in _sea_W:
+			if _sea[cy * _sea_W + cx] == 0:
+				continue
+			for d in [Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(1, -1)]:
+				if _land_within(cx, cy, d, K) and _land_within(cx, cy, -d, K):
+					narrow[cy * _sea_W + cx] = 1
+					break
+	# Проливы — связные кусочки узкой воды; у каждого есть хозяин — ближняя область
+	straits = []
+	for i in narrow.size():
+		if narrow[i] == 0 or _strait_of[i] >= 0:
+			continue
+		var sid := straits.size()
+		var stack: Array = [i]
+		_strait_of[i] = sid
+		var sx := 0.0
+		var sy := 0.0
+		var cnt := 0
+		while stack.size() > 0:
+			var c: int = stack.pop_back()
+			var cx := c % _sea_W
+			var cy := c / _sea_W
+			sx += cx
+			sy += cy
+			cnt += 1
+			for dy in [-1, 0, 1]:
+				for dx in [-1, 0, 1]:
+					var nx: int = cx + dx
+					var ny: int = cy + dy
+					if nx < 0 or ny < 0 or nx >= _sea_W or ny >= _sea_H:
+						continue
+					var j := ny * _sea_W + nx
+					if narrow[j] == 1 and _strait_of[j] < 0:
+						_strait_of[j] = sid
+						stack.append(j)
+		var px := (sx / cnt + 0.5) * R
+		var py := (sy / cnt + 0.5) * R
+		var reg := _nearest_land_region(px, py)
+		var nm := "Пролив" if reg < 0 else "Пролив у " + str(w["provinces"][reg].name)
+		straits.append({"id": sid, "name": nm, "x": px, "y": py, "region": reg, "size": cnt})
+	# Реки: поселения на реке возят товар баржами
+	var so: PackedInt32Array = w.get("sub_of", PackedInt32Array())
+	for sb in w["subs"]:
+		sb.river = false
+	if not so.is_empty():
+		for r in w.get("rivers", []):
+			var pts: PackedVector2Array = r.pts
+			for v in pts:
+				for o in [Vector2.ZERO, Vector2(2, 0), Vector2(-2, 0), Vector2(0, 2), Vector2(0, -2)]:
+					var x := int(v.x + o.x)
+					var y := int(v.y + o.y)
+					if x < 0 or y < 0 or x >= W or y >= H:
+						continue
+					var s2 := so[y * W + x]
+					if s2 >= 0:
+						w["subs"][s2].river = true
+
+
+func _land_within(cx: int, cy: int, d: Vector2i, K: int) -> bool:
+	for t in range(1, K + 1):
+		var x := cx + d.x * t
+		var y := cy + d.y * t
+		if x < 0 or y < 0 or x >= _sea_W or y >= _sea_H:
+			return false
+		if _sea[y * _sea_W + x] == 0:
+			return true
+	return false
+
+
+func _nearest_land_region(px: float, py: float) -> int:
+	var best := -1
+	var bd := INF
+	for p in w["provinces"]:
+		var d := Vector2(p.x - px, p.y - py).length_squared()
+		if d < bd:
+			bd = d
+			best = p.id
+	return best
+
+
+func strait_owner(st: Dictionary) -> int:
+	if int(st.region) < 0:
+		return -1
+	return int(w["provinces"][st.region].owner)
+
+
+## Ближняя к поселению клетка моря на крупной сетке
+func _sea_cell(sid: int) -> int:
+	var sb: Dictionary = w["subs"][sid]
+	var cx := int(sb.x / _sea_R)
+	var cy := int(sb.y / _sea_R)
+	var best := -1
+	var bd := 99
+	for dy in range(-3, 4):
+		for dx in range(-3, 4):
+			var x := cx + dx
+			var y := cy + dy
+			if x < 0 or y < 0 or x >= _sea_W or y >= _sea_H:
+				continue
+			if _sea[y * _sea_W + x] == 1 and absi(dx) + absi(dy) < bd:
+				bd = absi(dx) + absi(dy)
+				best = y * _sea_W + x
+	return best
+
+
+func _sea_from(cell: int) -> Array:
+	if _sea_bfs.has(cell):
+		return _sea_bfs[cell]
+	var n := _sea_W * _sea_H
+	var dist := PackedInt32Array()
+	dist.resize(n)
+	dist.fill(-1)
+	var prev := PackedInt32Array()
+	prev.resize(n)
+	prev.fill(-1)
+	dist[cell] = 0
+	var q := PackedInt32Array([cell])
+	var qi := 0
+	while qi < q.size():
+		var c := q[qi]
+		qi += 1
+		var cx := c % _sea_W
+		var cy := c / _sea_W
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+			var x: int = cx + d.x
+			var y: int = cy + d.y
+			if x < 0 or y < 0 or x >= _sea_W or y >= _sea_H:
+				continue
+			var j := y * _sea_W + x
+			if _sea[j] == 1 and dist[j] < 0:
+				dist[j] = dist[c] + 1
+				prev[j] = c
+				q.append(j)
+	var res := [dist, prev]
+	_sea_bfs[cell] = res
+	return res
+
+
+## Дейкстра по поселениям от одного: часы пути и сколько из них по реке
+func _land_from(src: int) -> Array:
+	if _land_dij.has(src):
+		return _land_dij[src]
+	var S: Array = w["subs"]
+	var dist := {src: 0.0}
+	var riv := {src: 0.0}
+	var prev := {}
+	var done := {}
+	var hk: Array = [0.0]
+	var hv: Array = [src]
+	while hv.size() > 0:
+		var cur: int = hv[0]
+		_heap_pop(hk, hv)
+		if done.has(cur):
+			continue
+		done[cur] = true
+		for nb in S[cur].nb:
+			if done.has(nb):
+				continue
+			var e := edge_hours(cur, nb)
+			var on_r: bool = S[cur].get("river", false) and S[nb].get("river", false)
+			if on_r:
+				e *= 0.45
+			var nd: float = dist[cur] + e
+			if not dist.has(nb) or nd < dist[nb]:
+				dist[nb] = nd
+				riv[nb] = float(riv[cur]) + (e if on_r else 0.0)
+				prev[nb] = cur
+				_heap_push(hk, hv, nd, nb)
+	var res := [dist, prev, riv]
+	_land_dij[src] = res
+	return res
+
+
+func trade_hub(id: int) -> int:
+	var n := nation(id)
+	if n.capital < 0 or n.capital >= w["provinces"].size():
+		return -1
+	var p: Dictionary = w["provinces"][n.capital]
+	if p.owner != id:
+		var own := provinces_of(id)
+		if own.is_empty():
+			return -1
+		p = own[0]
+	return int(p.city)
+
+
+## Порт страны: торговый порт, иначе верфь, военный порт или пристань, иначе столица у моря
+func trade_port(id: int) -> int:
+	var best := -1
+	var best_v := -1.0
+	var hub := trade_hub(id)
+	for p in provinces_of(id):
+		for sid in p.subs:
+			var sb: Dictionary = w["subs"][sid]
+			if not sb.get("coast", false) or sb.occ >= 0:
+				continue
+			var b: Array = sb.get("bld", [])
+			var v := -1.0
+			if b.has("trade_port"):
+				v = 3.0
+			elif b.has("shipyard") or b.has("war_port"):
+				v = 2.0
+			elif b.has("fishery") or sid == hub:
+				v = 1.0
+			elif sb.kind == "city":
+				# без пристани: лодки грузят с берега, дороже
+				v = 0.3
+			if v < 0:
+				continue
+			if hub >= 0:
+				v -= _sub_dist(sid, hub) * 0.001
+			if v > best_v:
+				best_v = v
+				best = sid
+	return best
+
+
+func _bld_any(id: int, bid: String) -> bool:
+	return bld_count(id).get(bid, 0) > 0
+
+
+## Сколько стоит доставка от a к b, доля цены, и сам путь
+func _make_route(a: int, b: int) -> Dictionary:
+	var ha := trade_hub(a)
+	var hb := trade_hub(b)
+	if ha < 0 or hb < 0:
+		return {}
+	var land_k := 1.0
+	for x in [a, b]:
+		if _bld_any(x, "caravanserai"):
+			land_k -= 0.15
+		if _bld_any(x, "warehouse"):
+			land_k -= 0.1
+	var best := {}
+	# по суше и рекам
+	var L := _land_from(ha)
+	if L[0].has(hb):
+		var hrs: float = L[0][hb]
+		var rv: float = L[2][hb]
+		var pts := PackedVector2Array()
+		var c := hb
+		while c != ha and L[1].has(c):
+			pts.append(Vector2(w["subs"][c].x, w["subs"][c].y))
+			c = L[1][c]
+		pts.append(Vector2(w["subs"][ha].x, w["subs"][ha].y))
+		pts.reverse()
+		var mode := "river" if rv > hrs * 0.35 else "land"
+		best = {"a": a, "b": b, "mode": mode, "hours": hrs, "cost": hrs * 0.004 * land_k, "pts": pts, "straits": []}
+	# по морю
+	var pa := trade_port(a)
+	var pb := trade_port(b)
+	if pa >= 0 and pb >= 0:
+		var ca := _sea_cell(pa)
+		var cb := _sea_cell(pb)
+		if ca >= 0 and cb >= 0:
+			var B := _sea_from(ca)
+			var steps: int = B[0][cb]
+			if steps >= 0:
+				var sea_k := 1.0
+				for x in [[a, pa], [b, pb]]:
+					var pb2: Array = w["subs"][x[1]].get("bld", [])
+					if pb2.has("trade_port"):
+						sea_k -= 0.15
+					elif not (pb2.has("shipyard") or pb2.has("war_port") or pb2.has("fishery")) and x[1] != trade_hub(x[0]):
+						sea_k += 0.3
+					if _bld_any(x[0], "warehouse"):
+						sea_k -= 0.1
+				var hrs := steps * _sea_R * 0.22 * 0.3 + 8.0
+				# до порта своей страны и от порта — по суше
+				var la: Dictionary = _land_from(ha)[0]
+				var lb: Dictionary = _land_from(hb)[0]
+				var inland := float(la.get(pa, 30.0)) + float(lb.get(pb, 30.0))
+				if _sea_pirates():
+					sea_k *= 1.3
+				var cost := (hrs * 0.004 + 0.03) * sea_k + inland * 0.004 * land_k
+				var sts := {}
+				var pts2 := PackedVector2Array()
+				var c2 := cb
+				while c2 >= 0:
+					pts2.append(Vector2((c2 % _sea_W + 0.5) * _sea_R, (c2 / _sea_W + 0.5) * _sea_R))
+					if _strait_of[c2] >= 0:
+						sts[_strait_of[c2]] = true
+					if c2 == ca:
+						break
+					c2 = B[1][c2]
+				pts2.reverse()
+				var sp: Dictionary = w["subs"][pa]
+				var sq: Dictionary = w["subs"][pb]
+				pts2.insert(0, Vector2(sp.x, sp.y))
+				pts2.append(Vector2(sq.x, sq.y))
+				# пролив под врагом закрыт; чужой пролив берёт плату
+				var closed := false
+				var tolls: Array = []
+				for st_id in sts:
+					var ow := strait_owner(straits[st_id])
+					if ow < 0 or ow == a or ow == b:
+						continue
+					if at_war(ow, a) or at_war(ow, b) or embargoed(ow, a) or embargoed(ow, b):
+						closed = true
+					elif not (trading(ow, b) or same_union(ow, b) or allied(ow, b)):
+						tolls.append([st_id, ow])
+				if not closed:
+					var tc := cost + STRAIT_TOLL * tolls.size()
+					if best.is_empty() or tc < float(best.cost) + float(best.get("toll", 0.0)):
+						best = {"a": a, "b": b, "mode": "sea", "hours": hrs + inland, "cost": cost, "pts": _thin(pts2, 3),
+							"straits": sts.keys(), "tolls": tolls, "toll": STRAIT_TOLL * tolls.size(), "ports": [pa, pb]}
+	if best.is_empty():
+		return {}
+	best.cost = clampf(float(best.cost), 0.02, 1.5)
+	return best
+
+
+func _thin(pts: PackedVector2Array, k: int) -> PackedVector2Array:
+	if pts.size() <= 4:
+		return pts
+	var out := PackedVector2Array()
+	for i in pts.size():
+		if i % k == 0 or i == pts.size() - 1:
+			out.append(pts[i])
+	return out
+
+
+func _sea_pirates() -> bool:
+	for sh in w.get("shocks", []):
+		if sh.g == "ships":
+			return true
+	return false
+
+
+## Пути пересчитывают раз в год (и после загрузки): порты, склады и войны меняются
+func refresh_routes() -> void:
+	_route_prep()
+	_land_dij.clear()
+	routes.clear()
+	routes_ver += 1
+	var alive: Array = w["nations"].filter(func(x): return x.alive)
+	for i in alive.size():
+		for j in range(i + 1, alive.size()):
+			var a: int = alive[i].id
+			var b: int = alive[j].id
+			var r := _make_route(a, b)
+			if not r.is_empty():
+				routes[key(a, b)] = r
+
+
+## Доставка от продавца к покупателю: [доля цены, плата за проливы] или [] — не довезти
+func route_cost(seller: int, buyer: int) -> Array:
+	var r: Dictionary = routes.get(key(seller, buyer), {})
+	if r.is_empty():
+		return []
+	if r.mode == "sea" and (blockaded(seller) or blockaded(buyer)):
+		return []
+	var c := float(r.cost) * (0.7 if has_company(seller, buyer) or has_company(buyer, seller) else 1.0)
+	if c + float(r.get("toll", 0.0)) > ROUTE_MAX:
+		return []
+	return [c, float(r.get("toll", 0.0))]
+
+
+func route_of(a: int, b: int) -> Dictionary:
+	return routes.get(key(a, b), {})
+
+
+const ROUTE_MODE := {"land": "караваном", "river": "по реке", "sea": "морем"}
+
+
+
+# ---------- Казна: монета, цены, займы, бюджет ----------
+## У каждой страны своя монета. Пока в ней полное серебро, цены растут медленно (около 1-2% в год).
+## Порча монеты (меньше серебра) сразу даёт казне денег, но цены начинают расти быстрее: дороже
+## войско, постройки, мастера, а налоги поспевают за ценами только отчасти, и народ злится.
+## Перечеканка возвращает полное серебро за плату.
+## Займы дают банкирские дома и богатые страны. Ставка зависит от доверия: долга, порядка в стране
+## и прошлых отказов платить. Платят каждый месяц пять лет. Если казна ушла в долг, а займы не
+## по силам — банкротство: долги списаны, но доверия нет десять лет, порядок и настроение падают,
+## часть войска разбегается, монету портят.
+## Бюджет: налоги, жалованье войску, двор и чиновники — у каждого свои плюсы и минусы.
+
+const BANKERS := [
+	{"id": -2, "name": "Банкирский дом Медзари", "base": 0.07},
+	{"id": -3, "name": "Ломбардская компания", "base": 0.08},
+	{"id": -4, "name": "Дом аль-Фарук", "base": 0.09},
+]
+const LOAN_MONTHS := 60
+const COIN_MIN := 0.4
+const BUDGET := {
+	"tax_k": {"name": "Налоги", "min": 0.6, "max": 1.4, "step": 0.1,
+		"up": "больше денег, народ злится", "down": "народ доволен, денег меньше"},
+	"army_k": {"name": "Жалованье войску", "min": 0.6, "max": 1.3, "step": 0.1,
+		"up": "воины бьются лучше, дороже", "down": "дешевле, но воины бегут и бьются хуже"},
+	"court_k": {"name": "Двор и чиновники", "min": 0.5, "max": 1.5, "step": 0.25,
+		"up": "порядок растёт, дороже", "down": "дешевле, порядок падает"},
+}
+
+
+func debt_of(id: int) -> float:
+	var t := 0.0
+	for ln in nation(id).get("loans", []):
+		t += loan_left(ln)
+	return t
+
+
+## Сколько ещё должны по займу (без будущих процентов)
+func loan_left(ln: Dictionary) -> float:
+	var r := float(ln.rate) / 12.0
+	var m := int(ln.left)
+	if m <= 0:
+		return 0.0
+	if r <= 0.0:
+		return float(ln.pay) * m
+	return float(ln.pay) * (1.0 - pow(1.0 + r, -m)) / r
+
+
+func _annuity(amount: float, rate: float, months: int) -> float:
+	var r := rate / 12.0
+	if r <= 0.0:
+		return amount / months
+	return amount * r / (1.0 - pow(1.0 + r, -months))
+
+
+## Доверие заимодавцев: 0..100
+func credit_score(id: int) -> float:
+	var n := nation(id)
+	var inc := maxf(100.0, float(_income_quick(id)))
+	var sc := 70.0 - debt_of(id) / inc * 35.0 + (float(n.stability) - 50.0) * 0.4
+	sc -= int(n.get("defaults", 0)) * 15.0 + int(n.get("nationalized", 0)) * 5.0
+	if int(w["turn"]) - int(n.get("last_default", -9999)) < 120:
+		sc -= 60.0
+	if not enemies_of(id).is_empty():
+		sc -= 10.0
+	return clampf(sc, 0.0, 100.0)
+
+
+func credit_grade(id: int) -> String:
+	var sc := credit_score(id)
+	if sc >= 80:
+		return "A"
+	if sc >= 60:
+		return "B"
+	if sc >= 40:
+		return "C"
+	if sc >= 20:
+		return "D"
+	return "—"
+
+
+func _income_quick(id: int) -> float:
+	var n := nation(id)
+	return float(n.get("last_income", 300.0))
+
+
+## Кто даст в долг и под какой процент. Страны дают дешевле банкиров, если дружны
+func loan_offers(id: int) -> Array:
+	var out: Array = []
+	var sc := credit_score(id)
+	if sc < 20:
+		return out
+	var risk := (100.0 - sc) * 0.0018
+	var room := maxf(0.0, _income_quick(id) * 1.5 - debt_of(id))
+	if room < 50:
+		return out
+	for b in BANKERS:
+		out.append({"lender": b.id, "name": b.name, "rate": snappedf(float(b.base) + risk, 0.005), "max": room})
+	for m in w["nations"]:
+		if not m.alive or m.id == id or float(m.gold) < 2000 or rel(id, m.id) < 10 or at_war(id, m.id):
+			continue
+		var r := 0.06 + risk - rel(id, m.id) * 0.0003
+		out.append({"lender": m.id, "name": m.name, "rate": snappedf(maxf(0.03, r), 0.005), "max": minf(room, float(m.gold) * 0.4)})
+	out.sort_custom(func(a, b): return float(a.rate) < float(b.rate))
+	return out
+
+
+func take_loan(id: int, offer: Dictionary, amount: float) -> bool:
+	var n := nation(id)
+	amount = minf(amount, float(offer.max))
+	if amount < 10:
+		return false
+	if int(offer.lender) >= 0:
+		var L := nation(int(offer.lender))
+		if float(L.gold) < amount:
+			return false
+		L.gold = float(L.gold) - amount
+		add_rel(id, int(offer.lender), 5)
+	var ln := {"lender": int(offer.lender), "name": offer.name, "amount": amount, "rate": float(offer.rate),
+		"left": LOAN_MONTHS, "pay": _annuity(amount, float(offer.rate), LOAN_MONTHS), "since": int(w["turn"])}
+	if not n.has("loans"):
+		n.loans = []
+	n.loans.append(ln)
+	n.gold = float(n.gold) + amount
+	add_log("%s заняла %d монет у %s под %d%% годовых." % [n.name, int(amount), offer.name, int(round(float(offer.rate) * 100))], "info", [id])
+	return true
+
+
+func repay_loan(id: int, idx: int) -> bool:
+	var n := nation(id)
+	var lns: Array = n.get("loans", [])
+	if idx < 0 or idx >= lns.size():
+		return false
+	var ln: Dictionary = lns[idx]
+	var left := loan_left(ln)
+	if float(n.gold) < left:
+		return false
+	n.gold = float(n.gold) - left
+	if int(ln.lender) >= 0 and nation(int(ln.lender)).alive:
+		nation(int(ln.lender)).gold = float(nation(int(ln.lender)).gold) + left
+		add_rel(id, int(ln.lender), 3)
+	lns.remove_at(idx)
+	return true
+
+
+func coin_of(id: int) -> float:
+	return float(nation(id).get("coin", 1.0))
+
+
+## Сколько даст порча монеты на 10%
+func debase_gain(id: int) -> float:
+	return maxf(120.0, _income_quick(id) * 0.3)
+
+
+func debase(id: int) -> bool:
+	var n := nation(id)
+	if coin_of(id) <= COIN_MIN + 0.001:
+		return false
+	var g := debase_gain(id)
+	n.coin = snappedf(coin_of(id) - 0.1, 0.01)
+	n.gold = float(n.gold) + g
+	n.stability = maxf(0, float(n.stability) - 3)
+	add_log("%s испортила монету: серебра в ней теперь %d%%. Казна получила %d монет, цены поползут вверх." % [n.name, int(round(float(n.coin) * 100)), int(g)], "bad" if id == game.player else "info", [id])
+	return true
+
+
+func recoin_cost(id: int) -> float:
+	return (1.0 - coin_of(id)) * 10.0 * 160.0 * float(nation(id).get("price_lvl", 1.0))
+
+
+func recoin(id: int) -> bool:
+	var n := nation(id)
+	var c := recoin_cost(id)
+	if coin_of(id) >= 0.999 or float(n.gold) < c:
+		return false
+	n.gold = float(n.gold) - c
+	n.coin = 1.0
+	n.stability = minf(100, float(n.stability) + 4)
+	add_log("%s перечеканила монету: снова полное серебро." % n.name, "good", [id])
+	return true
+
+
+func set_budget(id: int, k: String, v: float) -> void:
+	var B: Dictionary = BUDGET[k]
+	nation(id)[k] = clampf(snappedf(v, 0.05), float(B.min), float(B.max))
+
+
+## Рост цен за последний год, доля
+func infl_year(id: int) -> float:
+	var h: Array = nation(id).get("pl_hist", [])
+	if h.size() < 2:
+		return 0.0
+	var a := float(h[maxi(0, h.size() - 13)])
+	return float(h[h.size() - 1]) / maxf(0.01, a) - 1.0
+
+
+func _finance_month(n: Dictionary, eco: Dictionary) -> void:
+	n.last_income = float(eco.income)
+	# цены
+	var pl := float(n.get("price_lvl", 1.0))
+	var coin := coin_of(n.id)
+	var rate := 0.0012 + (1.0 - coin) * 0.04
+	if not enemies_of(n.id).is_empty():
+		rate += 0.0012
+	if float(n.gold) > maxf(2000.0, float(eco.income) * 4.0):
+		rate += 0.0008
+	if coin >= 0.999 and pl > 1.0:
+		rate -= 0.0004
+	pl = clampf(pl * (1.0 + rate), 0.5, 20.0)
+	n.price_lvl = pl
+	var h: Array = n.get("pl_hist", [])
+	h.append(snappedf(pl, 0.001))
+	while h.size() > HIST:
+		h.pop_front()
+	n.pl_hist = h
+	# двор и чиновники держат порядок
+	var ck := float(n.get("court_k", 1.0))
+	n.stability = clampf(float(n.stability) + (ck - 1.0) * 0.3, 0, 100)
+	# недоплаченные воины бегут
+	var ak := float(n.get("army_k", 1.0))
+	if ak < 0.95:
+		for a in armies_of(n.id):
+			if a.units > 2 and randf() < (1.0 - ak) * 0.25:
+				a.units -= 1
+	# субсидии союзникам
+	var subs: Array = n.get("subsidies", [])
+	for i in range(subs.size() - 1, -1, -1):
+		var sd: Dictionary = subs[i]
+		var to := int(sd.to)
+		if not nation(to).alive or at_war(n.id, to):
+			subs.remove_at(i)
+			continue
+		n.gold = float(n.gold) - float(sd.amount)
+		nation(to).gold = float(nation(to).gold) + float(sd.amount)
+		if int(sd.left) % 3 == 0:
+			add_rel(n.id, to, 1)
+		sd.left = int(sd.left) - 1
+		if int(sd.left) <= 0:
+			subs.remove_at(i)
+	# займы
+	var lns: Array = n.get("loans", [])
+	for i in range(lns.size() - 1, -1, -1):
+		var ln: Dictionary = lns[i]
+		if int(ln.lender) >= 0 and nation(int(ln.lender)).alive:
+			var L := nation(int(ln.lender))
+			L.gold = float(L.gold) + float(ln.pay)
+		ln.left = int(ln.left) - 1
+		if int(ln.left) <= 0:
+			lns.remove_at(i)
+			add_log("%s расплатилась с займом у %s." % [n.name, ln.name], "good", [n.id])
+	# банкротство: казна глубоко в долгу, а платить по займам нечем
+	if float(n.gold) < -maxf(150.0, float(eco.income) * 0.15) and lns.size() > 0:
+		_bankrupt(n)
+	# ИИ: следит за казной
+	if n.id != game.player:
+		_ai_finance(n, eco)
+		_ai_estates(n)
+
+
+func _bankrupt(n: Dictionary) -> void:
+	var lns: Array = n.get("loans", [])
+	var debt := debt_of(n.id)
+	for ln in lns:
+		if int(ln.lender) >= 0:
+			add_rel(n.id, int(ln.lender), -40)
+	n.loans = []
+	n.defaults = int(n.get("defaults", 0)) + 1
+	n.last_default = int(w["turn"])
+	n.gold = 0.0
+	n.stability = maxf(0, float(n.stability) - 20)
+	n.mood = maxf(-100, float(n.get("mood", 0)) - 15)
+	n.coin = maxf(COIN_MIN, coin_of(n.id) - 0.15)
+	for a in armies_of(n.id):
+		a.units = maxi(1, int(a.units * 0.8))
+	add_log("%s объявила себя банкротом и отказалась платить %d монет долга. Заимодавцы в ярости, войско разбегается, монету портят." % [n.name, int(debt)], "bad", [n.id])
+	if n.id == game.player:
+		event.emit("toast", {"text": "Банкротство! Долги списаны, но в долг вам не дадут десять лет."})
+
+
+func _ai_finance(n: Dictionary, eco: Dictionary) -> void:
+	if int(w["turn"]) % 3 != n.id % 3:
+		return
+	var war := not enemies_of(n.id).is_empty()
+	# бюджет по обстановке
+	n.army_k = 1.1 if war else 1.0
+	if float(n.gold) < 0:
+		n.tax_k = minf(1.3, float(n.get("tax_k", 1.0)) + 0.1)
+		n.court_k = 0.75
+	elif float(n.gold) > 1500:
+		n.tax_k = maxf(0.9, float(n.get("tax_k", 1.0)) - 0.1)
+		n.court_k = 1.0
+	# нужда: занять или испортить монету
+	if float(n.gold) < 100 and (war or float(eco.net) < 0):
+		var offers := loan_offers(n.id)
+		if offers.size() > 0 and randf() < 0.6:
+			take_loan(n.id, offers[0], minf(float(offers[0].max), maxf(300.0, -float(eco.net))))
+		elif coin_of(n.id) > 0.6 and randf() < 0.3:
+			debase(n.id)
+	# богатые гасят долги и перечеканивают
+	var lns: Array = n.get("loans", [])
+	if lns.size() > 0 and float(n.gold) > loan_left(lns[0]) + 800:
+		repay_loan(n.id, 0)
+	if coin_of(n.id) < 0.999 and float(n.gold) > recoin_cost(n.id) + 1000:
+		recoin(n.id)
+
+
+
+# ---------- Сословия ----------
+## Народ делится на сословия: крестьяне, ремесленники, купцы, духовенство, знать и учёные. Доля
+## каждого зависит от хозяйства страны (больше мастерских — больше ремесленников, больше торговли —
+## больше купцов), а сила — от доли и богатства. У каждого свои нужды; от них растёт или падает
+## верность. Верные сословия помогают: крестьяне плодятся и идут в войско, ремесленники работают
+## лучше, купцы бойчее торгуют, духовенство держит порядок, знать ведёт войско, учёные удешевляют
+## стройки. Обиженные вредят, а в гневе поднимают мятеж в одной из областей: она почти не платит
+## налогов, а через восемь месяцев отпадёт, если мятеж не подавить войском или уступками.
+
+const ESTATES := {
+	"peasants": {"name": "Крестьяне", "icon": "est_peasants", "weight": 0.4,
+		"good": "плодятся быстрее, больше новобранцев", "priv": "Вольности общин", "priv_cost": "налоги −10%", "priv_gain": "людей прибавляется быстрее"},
+	"artisans": {"name": "Ремесленники", "icon": "est_artisans", "weight": 1.6,
+		"good": "мастерские дают больше", "priv": "Цеховые права", "priv_cost": "зарплаты мастеров +20%", "priv_gain": "мастерские +5%"},
+	"merchants": {"name": "Купцы", "icon": "est_merchants", "weight": 4.0,
+		"good": "продажи и вывоз выше", "priv": "Купеческие вольности", "priv_cost": "пошлины в казну вдвое меньше", "priv_gain": "купцы довольны"},
+	"clergy": {"name": "Духовенство", "icon": "est_clergy", "weight": 5.0,
+		"good": "порядок крепче, народ спокойнее", "priv": "Десятина", "priv_cost": "налоги −5%", "priv_gain": "порядок растёт"},
+	"nobles": {"name": "Знать", "icon": "est_nobles", "weight": 8.0,
+		"good": "войско сильнее, больше новобранцев", "priv": "Права дворянства", "priv_cost": "налоги −8%", "priv_gain": "новобранцы +20%, войско +5%"},
+	"scholars": {"name": "Учёные", "icon": "est_scholars", "weight": 5.0,
+		"good": "стройки дешевле", "priv": "Вольности университетов", "priv_cost": "40 монет в год", "priv_gain": "учёные довольны"},
+}
+const EST_ORDER := ["peasants", "artisans", "merchants", "clergy", "nobles", "scholars"]
+const REVOLT_MONTHS := 8
+
+
+func _est_init(n: Dictionary) -> void:
+	if n.has("estates"):
+		return
+	var e := {}
+	for k in EST_ORDER:
+		e[k] = {"share": 0.0, "loy": randf_range(-5, 20), "power": 0.0}
+	n.estates = e
+
+
+func estate_loy01(n: Dictionary, k: String) -> float:
+	var e: Dictionary = n.get("estates", {})
+	if not e.has(k):
+		return 0.0
+	return clampf(float(e[k].loy) / 100.0, -1.0, 1.0)
+
+
+func scholars_k(id: int) -> float:
+	var n := nation(id)
+	var u := int(bld_count(id).get("university", 0))
+	var k := 1.0 - 0.1 * maxf(0.0, estate_loy01(n, "scholars")) * minf(1.0, u * 0.5 + 0.3)
+	if n.get("privileges", {}).has("scholars"):
+		k -= 0.05
+	return k
+
+
+## Доли сословий в народе
+func _est_shares(n: Dictionary) -> Dictionary:
+	var bc := bld_count(n.id)
+	var em: Dictionary = n.get("eco_m", {})
+	var tm: Dictionary = n.get("trade_m", {})
+	var pop := maxf(1.0, float(em.get("pop", 1.0)))
+	var inc := maxf(50.0, float(n.get("last_income", 300.0)) / 12.0)
+	var sh := {}
+	sh["artisans"] = clampf(0.03 + float(em.get("workers", 0)) / pop * 4.0, 0.03, 0.3)
+	sh["merchants"] = clampf(0.01 + (float(tm.get("export", 0)) + float(tm.get("import", 0))) / inc * 0.04 + int(bc.get("market", 0)) * 0.003 + int(bc.get("guild", 0)) * 0.01 + int(bc.get("trade_port", 0)) * 0.006, 0.01, 0.15)
+	sh["clergy"] = clampf(0.015 + int(bc.get("monastery", 0)) * 0.005 + (0.03 if n.gov == "theocracy" else 0.0), 0.01, 0.08)
+	sh["nobles"] = clampf(0.015 + (int(bc.get("castle", 0)) + int(bc.get("fortress", 0))) * 0.003 + (0.015 if n.gov == "monarchy" else 0.0), 0.01, 0.06)
+	sh["scholars"] = clampf(0.002 + int(bc.get("university", 0)) * 0.006 + int(bc.get("townhall", 0)) * 0.001, 0.001, 0.04)
+	var rest := 1.0
+	for k in sh:
+		rest -= float(sh[k])
+	sh["peasants"] = maxf(0.3, rest)
+	return sh
+
+
+## К чему тянется верность сословия и почему: [итог, [[причина, число], ...]]
+func estate_target(id: int, k: String) -> Array:
+	var n := nation(id)
+	var parts: Array = []
+	var bc := bld_count(id)
+	var em: Dictionary = n.get("eco_m", {})
+	var cov: Dictionary = em.get("cover", {})
+	var tk := float(n.get("tax_k", 1.0))
+	var iy := infl_year(id)
+	var wars := enemies_of(id).size()
+	match k:
+		"peasants":
+			parts.append(["Обычная жизнь", 10])
+			var fc := float(cov.get("food", 1.0))
+			if fc < 0.95:
+				parts.append(["Голод", roundf((fc - 1.0) * 80.0)])
+			if absf(tk - 1.0) > 0.01:
+				parts.append(["Налоги", roundf((1.0 - tk) * 80.0)])
+			if float(n.get("weary", 0)) > 10:
+				parts.append(["Война разоряет деревни", -roundf(float(n.weary) * 0.4)])
+		"artisans":
+			parts.append(["Обычная жизнь", 5])
+			var wk := int(em.get("workers", 0))
+			if wk > 0:
+				parts.append(["Есть работа в мастерских", mini(20, wk / 60)])
+			else:
+				parts.append(["Нет мастерских", -10])
+			var tc := float(cov.get("tools", 0.0))
+			parts.append(["Инструменты", roundf((tc - 0.5) * 20.0)])
+			var gch := 0
+			var gban := 0
+			for gk2 in GUILDS:
+				var stt := guild_status(n, gk2)
+				if stt == "charter":
+					gch += 1
+				elif stt == "banned":
+					gban += 1
+			if gch > 0:
+				parts.append(["Грамоты гильдиям", mini(15, gch * 5)])
+			if gban > 0:
+				parts.append(["Запрет гильдий", -10 * gban])
+			if absf(tk - 1.0) > 0.01:
+				parts.append(["Налоги", roundf((1.0 - tk) * 40.0)])
+		"merchants":
+			var tm: Dictionary = n.get("trade_m", {})
+			var vol := float(tm.get("export", 0)) + float(tm.get("import", 0))
+			parts.append(["Обороты торговли", mini(30, int(vol / 6.0))])
+			var tf := tariff_of(id)
+			if tf > 0.15:
+				parts.append(["Высокие пошлины", -roundf((tf - 0.15) * 80.0)])
+			var emb := 0
+			for m in w["nations"]:
+				if m.alive and m.id != id and embargoed(id, m.id):
+					emb += 1
+			if emb > 0:
+				parts.append(["Эмбарго", -8 * emb])
+			if wars > 0:
+				parts.append(["Война мешает торговле", -10 * wars])
+			if n.get("war_economy", false):
+				parts.append(["Военное хозяйство", -10])
+			if not n.get("blockade", []).is_empty():
+				parts.append(["Морская блокада", -15])
+			if union_of(id) >= 0:
+				parts.append(["Торговый союз", 10])
+			var cps: Array = n.get("companies", [])
+			if cps.size() > 0:
+				parts.append(["Торговые компании (%d)" % cps.size(), mini(20, cps.size() * 7)])
+			if int(n.get("nationalized", 0)) > 0 and int(w["turn"]) - int(n.get("nat_turn", -999)) < 60:
+				parts.append(["Отобрали чужие мастерские", -15])
+			var cn := coin_of(id)
+			if cn < 0.999:
+				parts.append(["Порченая монета", -roundf((1.0 - cn) * 100.0)])
+		"clergy":
+			parts.append(["Обычная жизнь", 10])
+			if n.gov == "theocracy":
+				parts.append(["Священная власть", 20])
+			var mo := int(bc.get("monastery", 0))
+			if mo > 0:
+				parts.append(["Монастыри (%d)" % mo, mini(20, mo * 4)])
+			parts.append(["Порядок в стране", roundf((float(n.stability) - 50.0) * 0.3)])
+		"nobles":
+			parts.append(["Обычная жизнь", 10])
+			if n.get("war_economy", false):
+				parts.append(["Военное хозяйство", 10])
+			if n.gov == "monarchy":
+				parts.append(["Королевская милость", 15])
+			elif n.gov == "republic":
+				parts.append(["Власть у горожан", -10])
+			var ak := float(n.get("army_k", 1.0))
+			if absf(ak - 1.0) > 0.01:
+				parts.append(["Жалованье войску", roundf((ak - 1.0) * 60.0)])
+			var ck := float(n.get("court_k", 1.0))
+			if absf(ck - 1.0) > 0.01:
+				parts.append(["Двор", roundf((ck - 1.0) * 30.0)])
+			if absf(tk - 1.0) > 0.01:
+				parts.append(["Налоги", roundf((1.0 - tk) * 30.0)])
+		"scholars":
+			var un := int(bc.get("university", 0))
+			if un > 0:
+				parts.append(["Университеты (%d)" % un, mini(30, un * 10)])
+			else:
+				parts.append(["Негде учить", -5])
+			parts.append(["Порядок в стране", roundf((float(n.stability) - 50.0) * 0.3)])
+			if float(n.gold) > 1000:
+				parts.append(["Казна полна", 10])
+			if wars > 0:
+				parts.append(["Война", -8 * wars])
+	if iy > 0.05 and k != "clergy":
+		parts.append(["Растут цены", -roundf(minf(30.0, iy * 120.0))])
+	if n.get("privileges", {}).has(k):
+		parts.append(["Привилегия", 30])
+	var sweet := float(n.get("est_bonus", {}).get(k, 0.0))
+	if absf(sweet) >= 1.0:
+		parts.append(["Подарки и обиды", roundf(sweet)])
+	var t := 0.0
+	for pt in parts:
+		t += float(pt[1])
+	return [clampf(t, -100, 100), parts]
+
+
+func _estates_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		_est_init(n)
+		var sh := _est_shares(n)
+		var tot_pow := 0.0
+		for k in EST_ORDER:
+			var e: Dictionary = n.estates[k]
+			e.share = snappedf(lerpf(float(e.share) if float(e.share) > 0 else float(sh[k]), float(sh[k]), 0.2), 0.0001)
+			e.power = float(e.share) * float(ESTATES[k].weight)
+			tot_pow += float(e.power)
+			var tg: float = estate_target(n.id, k)[0]
+			e.loy = clampf(float(e.loy) + (tg - float(e.loy)) * 0.08 + randf_range(-0.6, 0.6), -100, 100)
+		for k in EST_ORDER:
+			n.estates[k].power = snappedf(float(n.estates[k].power) / maxf(0.0001, tot_pow) * 100.0, 0.1)
+		# подарки и обиды забываются
+		var eb: Dictionary = n.get("est_bonus", {})
+		for k in eb.keys():
+			eb[k] = float(eb[k]) * 0.95
+			if absf(float(eb[k])) < 0.5:
+				eb.erase(k)
+		# духовенство и знать держат порядок, учёные изредка открывают новое
+		n.stability = clampf(float(n.stability) + estate_loy01(n, "clergy") * 0.4 + estate_loy01(n, "nobles") * 0.25 + (0.2 if n.get("privileges", {}).has("clergy") else 0.0), 0, 100)
+		if estate_loy01(n, "scholars") > 0.4 and int(bld_count(n.id).get("university", 0)) > 0 and randf() < 0.02:
+			_discovery(n)
+		# стачка
+		if estate_loy01(n, "artisans") < -0.6 and int(n.get("strike", 0)) == 0 and randf() < 0.1:
+			n.strike = 2
+			add_log("%s: ремесленники бросили работу. Два месяца мастерские почти стоят." % n.name, "bad", [n.id])
+			if n.id == game.player:
+				event.emit("toast", {"text": "Стачка ремесленников: мастерские почти стоят."})
+		_revolts_month(n)
+
+
+func _discovery(n: Dictionary) -> void:
+	var opts := [
+		["учёные придумали новый плуг: зерна больше", "grain", 30.0],
+		["учёные улучшили водяное колесо: муки больше", "flour", 20.0],
+		["учёные нашли новый сплав: железа больше", "iron", 15.0],
+		["учёные составили новые карты: корабли ходят смелее", "ships", 2.0],
+	]
+	var o: Array = opts.pick_random()
+	n.stock[o[1]] = float(n.stock.get(o[1], 0)) + float(o[2])
+	n.stability = minf(100, float(n.stability) + 2)
+	add_log("%s: %s." % [n.name, o[0]], "good", [n.id])
+
+
+func _revolts_month(n: Dictionary) -> void:
+	var own := provinces_of(n.id)
+	# идущие мятежи
+	for p in own:
+		var rv = p.get("revolt")
+		if not rv:
+			continue
+		rv.months = int(rv.months) + 1
+		n.stability = maxf(0, float(n.stability) - 0.5)
+		# своё войско в области подавляет мятеж
+		var force := float(p.army)
+		var best: Dictionary = {}
+		for a in armies_of(n.id):
+			if w["subs"][a.at].region == p.id and a.path.is_empty():
+				force += float(a.units)
+				if best.is_empty() or a.units > best.units:
+					best = a
+		if force >= float(rv.units):
+			var loss := maxi(1, int(float(rv.units) * 0.4))
+			if not best.is_empty():
+				best.units = maxi(1, int(best.units) - loss)
+			else:
+				p.army = maxi(0, int(p.army) - loss)
+			_bump_estate(n, String(rv.estate), -15.0)
+			_bump_estate(n, "nobles", 5.0)
+			p.revolt = null
+			add_log("%s подавила мятеж (%s) в области %s." % [n.name, ESTATES[rv.estate].name.to_lower(), p.name], "war", [n.id])
+			continue
+		# ИИ: уступает, если есть деньги, или стягивает силы
+		if n.id != game.player:
+			if float(n.gold) > revolt_cost(n, p) + 300 and randf() < 0.4:
+				concede_revolt(n.id, p.id)
+				continue
+			if randf() < 0.25:
+				for a in armies_of(n.id):
+					if a.units >= int(rv.units) and a.path.is_empty():
+						var ok := order_move(a, p.city)
+						if ok.get("ok", false):
+							break
+		if int(rv.months) >= REVOLT_MONTHS:
+			_break_away(n, p, rv)
+	# новые мятежи
+	for k in EST_ORDER:
+		var loy := float(n.estates[k].loy)
+		if loy > -45:
+			continue
+		var ch := (-loy - 40.0) / 100.0 * 0.2 * clampf(float(n.estates[k].power) / 15.0, 0.5, 1.5)
+		if randf() > ch:
+			continue
+		var cand: Array = own.filter(func(q): return q.id != n.capital and not q.get("revolt"))
+		if cand.is_empty():
+			continue
+		var p: Dictionary = cand.pick_random()
+		if k in ["artisans", "merchants", "scholars"]:
+			cand.sort_custom(func(a, b): return a.dev > b.dev)
+			p = cand[0]
+		var units := maxi(2, int(round(p.dev * 1.5 + float(n.estates[k].power) / 8.0)))
+		p.revolt = {"estate": k, "units": units, "months": 0}
+		_bump_estate(n, k, 20.0)
+		add_log("%s: %s подняли мятеж в области %s! Мятежников %d тыс." % [n.name, ESTATES[k].name.to_lower(), p.name, units], "bad", [n.id])
+		if n.id == game.player:
+			event.emit("toast", {"text": "Мятеж в области %s: %s. Пошлите войско или уступите." % [p.name, ESTATES[k].name.to_lower()]})
+		break
+
+
+func _bump_estate(n: Dictionary, k: String, v: float) -> void:
+	if not n.has("est_bonus"):
+		n.est_bonus = {}
+	n.est_bonus[k] = clampf(float(n.est_bonus.get(k, 0.0)) + v, -60, 60)
+	_est_init(n)
+	n.estates[k].loy = clampf(float(n.estates[k].loy) + v * 0.5, -100, 100)
+
+
+func _break_away(n: Dictionary, p: Dictionary, rv: Dictionary) -> void:
+	_bdirty = true
+	p.owner = -1
+	p.army = int(rv.units)
+	p.build = null
+	p.revolt = null
+	for sid in p.subs:
+		w["subs"][sid].occ = -1
+		w["subs"][sid].cons = null
+	_recalc_region(p)
+	changed_owner.emit(p.id)
+	n.stability = maxf(0, float(n.stability) - 10)
+	n.estates[rv.estate].loy = 0.0
+	add_log("Мятежники отложились: область %s больше не подчиняется стране %s и стала вольной землёй." % [p.name, n.name], "bad", [n.id])
+	if n.id == game.player:
+		event.emit("toast", {"text": "Область %s отложилась и стала вольной землёй." % p.name})
+
+
+func revolt_cost(n: Dictionary, p: Dictionary) -> float:
+	return roundf(float(p.revolt.units) * 45.0 * float(n.get("price_lvl", 1.0)))
+
+
+func concede_revolt(id: int, pid: int) -> bool:
+	var n := nation(id)
+	var p: Dictionary = w["provinces"][pid]
+	if not p.get("revolt"):
+		return false
+	var c := revolt_cost(n, p)
+	if float(n.gold) < c:
+		return false
+	n.gold = float(n.gold) - c
+	var k: String = p.revolt.estate
+	_bump_estate(n, k, 35.0)
+	p.revolt = null
+	add_log("%s уступила мятежникам в области %s: %s получили своё." % [n.name, p.name, ESTATES[k].name.to_lower()], "info", [id])
+	return true
+
+
+func appease_cost(id: int, k: String) -> float:
+	var n := nation(id)
+	_est_init(n)
+	return roundf((60.0 + float(n.estates[k].power) * 12.0) * float(n.get("price_lvl", 1.0)))
+
+
+func appease(id: int, k: String) -> bool:
+	var n := nation(id)
+	var c := appease_cost(id, k)
+	if float(n.gold) < c:
+		return false
+	n.gold = float(n.gold) - c
+	_bump_estate(n, k, 20.0)
+	return true
+
+
+## Прижать: отобрать часть богатств. Казне деньги, сословию обида, крестьяне злорадствуют
+func squeeze_gain(id: int, k: String) -> float:
+	var n := nation(id)
+	_est_init(n)
+	return roundf((40.0 + float(n.estates[k].power) * 10.0) * float(n.get("price_lvl", 1.0)))
+
+
+func squeeze(id: int, k: String) -> void:
+	var n := nation(id)
+	n.gold = float(n.gold) + squeeze_gain(id, k)
+	_bump_estate(n, k, -30.0)
+	if k != "peasants":
+		_bump_estate(n, "peasants", 5.0)
+	n.stability = maxf(0, float(n.stability) - 2)
+
+
+func toggle_privilege(id: int, k: String) -> void:
+	var n := nation(id)
+	if not n.has("privileges"):
+		n.privileges = {}
+	if n.privileges.has(k):
+		n.privileges.erase(k)
+		_bump_estate(n, k, -25.0)
+		add_log("%s отняла у сословия «%s» привилегию «%s»." % [n.name, ESTATES[k].name, ESTATES[k].priv], "info", [id])
+	else:
+		n.privileges[k] = int(w["turn"])
+		add_log("%s даровала сословию «%s» привилегию «%s»." % [n.name, ESTATES[k].name, ESTATES[k].priv], "info", [id])
+
+
+func _ai_estates(n: Dictionary) -> void:
+	if n.id == game.player or int(w["turn"]) % 4 != n.id % 4:
+		return
+	_est_init(n)
+	# гильдии: грамота, когда ремесленники ворчат; вольность, когда они и так довольны
+	var al := float(n.estates.artisans.loy)
+	for g in GUILDS:
+		var st := guild_status(n, g)
+		if st == "free" and al < -5 and randf() < 0.2:
+			set_guild(n.id, g, "charter")
+		elif st == "charter" and al > 50 and randf() < 0.05:
+			set_guild(n.id, g, "free")
+	for k in EST_ORDER:
+		var loy := float(n.estates[k].loy)
+		if loy < -35:
+			if not n.get("privileges", {}).has(k) and randf() < 0.3:
+				toggle_privilege(n.id, k)
+			elif float(n.gold) > appease_cost(n.id, k) + 500 and randf() < 0.4:
+				appease(n.id, k)
+		elif loy > 60 and n.get("privileges", {}).has(k) and randf() < 0.1:
+			toggle_privilege(n.id, k)
+
+
+
+# ---------- Гильдии, торговые компании, вложения ----------
+## Гильдия собирается сама, когда в стране две мастерские одного ремесла. Вольная гильдия даёт
+## +5% выпуска. Грамота: +15% выпуска и товар дороже на 10% внутри страны, ремесленники
+## довольны, но новые мастерские этого ремесла дороже на четверть (гильдия не пускает чужаков).
+## Запрет: выпуск −5%, мастерские дешевле на 10%, ремесленники злятся.
+## Торговая компания торгует с одной страной (или за морем): доставка туда дешевле на 30%,
+## 4% оборота — прибыль, её делят казна (по своей доле) и купцы. Без торговли год — разорится.
+## Вложения: богатая страна ставит мастерскую в чужой стране и забирает половину прибыли.
+## Хозяйке земли — работа, товар и продажи. Мастерскую можно отобрать, но друзья обидятся.
+
+const GUILDS := {
+	"weavers": {"name": "Гильдия ткачей", "blds": ["weaver", "tailor"], "goods": ["cloth", "clothes"], "icon": "cloth"},
+	"smiths": {"name": "Гильдия кузнецов", "blds": ["smelter", "smithy", "toolsmith", "armory"], "goods": ["iron", "swords", "tools", "weapons"], "icon": "swords"},
+	"bakers": {"name": "Гильдия пекарей", "blds": ["mill", "bakery"], "goods": ["flour", "bread"], "icon": "bread"},
+	"vintners": {"name": "Гильдия виноделов", "blds": ["vineyard", "winery"], "goods": ["grapes", "wine"], "icon": "wine"},
+	"joiners": {"name": "Гильдия плотников", "blds": ["sawmill", "carpenter", "shipyard"], "goods": ["planks", "ships"], "icon": "planks"},
+	"tanners": {"name": "Гильдия кожевников", "blds": ["hunt", "tannery"], "goods": ["hides", "leather"], "icon": "leather"},
+}
+const GUILD_STATUS := {"free": "вольная", "charter": "с грамотой", "banned": "запрещена"}
+const COMPANY_COST := 600.0
+
+
+func guild_of_bld(bid: String) -> String:
+	for g in GUILDS:
+		if bid in GUILDS[g].blds:
+			return g
+	return ""
+
+
+func guild_size(id: int, g: String) -> int:
+	var bc := bld_count(id)
+	var k := 0
+	for b in GUILDS[g].blds:
+		k += int(bc.get(b, 0))
+	return k
+
+
+## "" — гильдии нет (меньше двух мастерских), иначе вольная, с грамотой или запрещена
+func guild_status(n: Dictionary, g: String) -> String:
+	if guild_size(n.id, g) < 2:
+		return ""
+	return String(n.get("guilds", {}).get(g, "free"))
+
+
+func set_guild(id: int, g: String, st: String) -> void:
+	var n := nation(id)
+	if not n.has("guilds"):
+		n.guilds = {}
+	var old := String(n.guilds.get(g, "free"))
+	n.guilds[g] = st
+	if st == "banned" and old != "banned":
+		_bump_estate(n, "artisans", -15.0)
+	elif st == "charter" and old != "charter":
+		_bump_estate(n, "artisans", 8.0)
+	_bdirty = true
+
+
+func guild_mult(n: Dictionary, bid: String) -> float:
+	var g := guild_of_bld(bid)
+	if g == "":
+		return 1.0
+	match guild_status(n, g):
+		"free":
+			return 1.05
+		"charter":
+			return 1.15
+		"banned":
+			return 0.95
+	return 1.0
+
+
+func guild_cost_k(n: Dictionary, bid: String) -> float:
+	var g := guild_of_bld(bid)
+	if g == "":
+		return 1.0
+	match guild_status(n, g):
+		"charter":
+			return 1.25
+		"banned":
+			return 0.9
+	return 1.0
+
+
+func _good_chartered(n: Dictionary, good: String) -> bool:
+	for g in GUILDS:
+		if good in GUILDS[g].goods and guild_status(n, g) == "charter":
+			return true
+	return false
+
+
+# --- компании ---
+
+func has_company(owner: int, target: int) -> bool:
+	if owner < 0:
+		return false
+	for c in nation(owner).get("companies", []):
+		if int(c.target) == target:
+			return true
+	return false
+
+
+func company_name(owner: int, target: int) -> String:
+	if target < 0:
+		return "Заморская компания"
+	return "Компания торговли со страной %s" % nation(target).base
+
+
+func company_cost(id: int) -> float:
+	return roundf(COMPANY_COST * float(nation(id).get("price_lvl", 1.0)))
+
+
+## Куда можно основать компанию: страны, с которыми есть путь, и заморье (нужен порт)
+func company_targets(id: int) -> Array:
+	var out: Array = []
+	if not has_company(id, -1) and trade_port(id) >= 0:
+		out.append(-1)
+	for m in w["nations"]:
+		if m.alive and m.id != id and not has_company(id, m.id) and can_trade(id, m.id) and not route_of(id, m.id).is_empty():
+			out.append(m.id)
+	return out
+
+
+func found_company(id: int, target: int) -> bool:
+	var n := nation(id)
+	var c := company_cost(id)
+	if float(n.gold) < c or has_company(id, target):
+		return false
+	n.gold = float(n.gold) - c
+	if not n.has("companies"):
+		n.companies = []
+	n.companies.append({"target": target, "name": company_name(id, target), "share": 0.6, "capital": c,
+		"since": int(w["turn"]), "profit": 0.0, "idle": 0, "hist": []})
+	_bump_estate(n, "merchants", 10.0)
+	add_log("%s основала «%s»: казна вложила %d монет, купцы — остальное." % [n.name, company_name(id, target), int(c)], "good", [id])
+	return true
+
+
+func company_value(c: Dictionary) -> float:
+	return float(c.capital) * (1.0 + float(c.profit) * 12.0 / maxf(1.0, float(c.capital)))
+
+
+## Продать или выкупить десятую часть доли казны
+func trade_shares(id: int, idx: int, sell: bool) -> bool:
+	var n := nation(id)
+	var cs: Array = n.get("companies", [])
+	if idx < 0 or idx >= cs.size():
+		return false
+	var c: Dictionary = cs[idx]
+	var v := company_value(c) * 0.1
+	if sell:
+		if float(c.share) < 0.1:
+			return false
+		c.share = snappedf(float(c.share) - 0.1, 0.01)
+		n.gold = float(n.gold) + v
+	else:
+		if float(c.share) > 0.91 or float(n.gold) < v * 1.1:
+			return false
+		c.share = snappedf(float(c.share) + 0.1, 0.01)
+		n.gold = float(n.gold) - v * 1.1
+	return true
+
+
+func _companies_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var cs: Array = n.get("companies", [])
+		for i in range(cs.size() - 1, -1, -1):
+			var c: Dictionary = cs[i]
+			var t := int(c.target)
+			var flow := 0.0
+			if t < 0:
+				flow = float(n.trade_m.get("ext", 0.0))
+			elif nation(t).alive:
+				flow = float(route_flow.get(key(n.id, t), 0.0))
+			var pr := flow * 0.04
+			c.profit = snappedf(pr, 0.01)
+			var h: Array = c.get("hist", [])
+			h.append(c.profit)
+			while h.size() > 24:
+				h.pop_front()
+			c.hist = h
+			n.trade_m.div = float(n.trade_m.get("div", 0.0)) + pr * float(c.share)
+			if pr > 0.05:
+				c.idle = 0
+				if randf() < 0.1:
+					_bump_estate(n, "merchants", 1.0)
+			else:
+				c.idle = int(c.idle) + 1
+				if int(c.idle) >= 12:
+					cs.remove_at(i)
+					_bump_estate(n, "merchants", -10.0)
+					add_log("%s: «%s» разорилась — целый год не было торговли." % [n.name, c.name], "bad", [n.id])
+		if n.id != game.player and cs.size() < 2 and float(n.gold) > company_cost(n.id) + 800 and randf() < 0.06:
+			var best := -2
+			var bv := 0.0
+			for t2 in company_targets(n.id):
+				var f2 := float(n.trade_m.get("ext", 0.0)) if t2 < 0 else float(route_flow.get(key(n.id, t2), 0.0))
+				if f2 > bv:
+					bv = f2
+					best = t2
+			if best > -2 and bv > 5.0:
+				found_company(n.id, best)
+
+
+# --- вложения ---
+
+## Что поставит инвестор в стране host: самая выгодная мастерская, на которую у хозяйки есть сырьё
+func invest_plan(investor: int, host: int) -> Dictionary:
+	var H := nation(host)
+	var pr: Dictionary = w.get("prices", {})
+	var cands: Array = []
+	for bid in Buildings.DEFS:
+		var D: Dictionary = Buildings.DEFS[bid]
+		if D.get("make", {}).is_empty() or bid == "extract":
+			continue
+		if not _ai_inputs_ok(H, bid):
+			continue
+		cands.append([float(Buildings.econ(bid, pr).profit), bid])
+	cands.sort_custom(func(a, b): return a[0] > b[0])
+	for cd in cands.slice(0, 6):
+		if float(cd[0]) <= 0.2:
+			break
+		for p in provinces_of(host):
+			for sid in [p.city] + p.subs:
+				if can_build_b(host, sid, cd[1]).ok or _can_place(host, sid, cd[1]):
+					var cost := build_cost_b(w["subs"][sid], cd[1]) * 1.2
+					return {"sub": sid, "bld": cd[1], "cost": roundf(cost), "profit": float(cd[0])}
+	return {}
+
+
+## Место под мастерскую есть, даже если у хозяйки нет денег
+func _can_place(host: int, sid: int, bid: String) -> bool:
+	var sb: Dictionary = w["subs"][sid]
+	var D: Dictionary = Buildings.DEFS[bid]
+	var p: Dictionary = w["provinces"][sb.region]
+	if p.owner != host or sb.occ >= 0 or sb.get("cons"):
+		return false
+	var b: Array = sb.get("bld", [])
+	if b.size() >= Buildings.slots(sb) or b.has(bid):
+		return false
+	if D.where == "city" and sb.kind != "city":
+		return false
+	var need: Dictionary = D.get("need", {})
+	if need.get("coast", false) and not sb.get("coast", false):
+		return false
+	if need.has("terrain") or need.get("res", false) or need.has("has") or need.get("lake", false):
+		return false
+	return true
+
+
+func _place_investment(investor: int, host: int, sid: int, bid: String) -> void:
+	var sb: Dictionary = w["subs"][sid]
+	if not sb.has("bld"):
+		sb.bld = []
+	if sb.bld.has(bid) or w["provinces"][sb.region].owner != host:
+		return
+	sb.bld.append(bid)
+	_bdirty = true
+	if not w.has("investments"):
+		w["investments"] = []
+	w["investments"].append({"inv": investor, "host": host, "sub": sid, "bld": bid, "since": int(w["turn"])})
+	add_rel(investor, host, 5)
+	add_log("Купцы страны %s построили мастерскую «%s» в городе %s (%s). Половина прибыли уходит им." % [nation(investor).name, Buildings.DEFS[bid].name, sb.name, nation(host).name], "info", [investor, host])
+	changed_owner.emit(sb.region)
+
+
+## Игрок или ИИ вкладывает в чужую страну: платит за стройку, получает половину прибыли
+func invest_abroad(investor: int, host: int) -> bool:
+	var pl := invest_plan(investor, host)
+	if pl.is_empty():
+		return false
+	var n := nation(investor)
+	if float(n.gold) < float(pl.cost):
+		return false
+	n.gold = float(n.gold) - float(pl.cost)
+	_place_investment(investor, host, int(pl.sub), String(pl.bld))
+	return true
+
+
+func investments_of(id: int, as_host: bool) -> Array:
+	return w.get("investments", []).filter(func(iv): return int(iv.host if as_host else iv.inv) == id)
+
+
+func nationalize(host: int, iv: Dictionary) -> void:
+	w["investments"].erase(iv)
+	var n := nation(host)
+	add_rel(host, int(iv.inv), -40)
+	n.nationalized = int(n.get("nationalized", 0)) + 1
+	n.nat_turn = int(w["turn"])
+	_bump_estate(n, "merchants", -15.0)
+	add_log("%s отобрала мастерскую «%s», построенную купцами страны %s." % [n.name, Buildings.DEFS[iv.bld].name, nation(int(iv.inv)).name], "dip", [host, int(iv.inv)])
+
+
+func invest_share(iv: Dictionary) -> float:
+	return maxf(0.0, float(Buildings.econ(String(iv.bld), w.get("prices", {})).profit)) * 0.5
+
+
+func _investments_month() -> void:
+	var ivs: Array = w.get("investments", [])
+	for i in range(ivs.size() - 1, -1, -1):
+		var iv: Dictionary = ivs[i]
+		var sb: Dictionary = w["subs"][int(iv.sub)]
+		var host := int(iv.host)
+		var inv := int(iv.inv)
+		if not nation(inv).alive or w["provinces"][sb.region].owner != host or not sb.get("bld", []).has(iv.bld):
+			ivs.remove_at(i)
+			continue
+		if at_war(inv, host) or embargoed(inv, host):
+			continue
+		var pay := invest_share(iv)
+		nation(host).trade_m.inv_out = float(nation(host).trade_m.get("inv_out", 0.0)) + pay
+		nation(inv).trade_m.inv_in = float(nation(inv).trade_m.get("inv_in", 0.0)) + pay
+	# новые вложения ИИ
+	if int(w["turn"]) % 3 != 0:
+		return
+	for n in w["nations"]:
+		if not n.alive or n.id == game.player or float(n.gold) < 2500 or randf() > 0.15 * float(STRATEGIES[strategy_of(n.id)].invest):
+			continue
+		var hosts: Array = w["nations"].filter(func(m): return m.alive and m.id != n.id and rel(n.id, m.id) >= 25 and not at_war(n.id, m.id))
+		if hosts.is_empty():
+			continue
+		var h: Dictionary = hosts.pick_random()
+		var pl := invest_plan(n.id, h.id)
+		if pl.is_empty() or float(n.gold) < float(pl.cost) + 1500:
+			continue
+		if h.id == game.player:
+			var dup := false
+			for r in w["pending"]:
+				if r.type == "invest":
+					dup = true
+			if not dup:
+				n.gold = float(n.gold) - float(pl.cost)
+				w["pending"].append({"type": "invest", "from": n.id, "sub": pl.sub, "bld": pl.bld, "cost": pl.cost})
+		else:
+			invest_abroad(n.id, h.id)
+	# ИИ отбирает мастерские у врагов
+	for iv in ivs.duplicate():
+		var host2 := int(iv.host)
+		if host2 != game.player and rel(host2, int(iv.inv)) <= -50 and randf() < 0.1:
+			nationalize(host2, iv)
+
+
+
+# ---------- Дипломатия через хозяйство и замыслы ИИ ----------
+## Каждая страна ИИ живёт по замыслу: торговец, завоеватель, мастеровой, ростовщик или затворник.
+## Замысел задаёт пошлины, что строить, как часто воевать, вкладываться и давать в долг; раз в
+## несколько лет его меняют по обстановке. Торговля связывает страны: кто покупает у соседа треть
+## ввоза, тот на него не нападает, а сосед может давить на него — требовать денег и снятия пошлин
+## под угрозой эмбарго. Торговая война — особая пошлина против одной страны. Субсидия — деньги
+## союзнику каждый месяц, отношения растут. Можно дать в долг другой стране.
+
+const STRATEGIES := {
+	"merchant": {"name": "Торговец", "desc": "низкие пошлины, торговые компании и союзы, войн избегает",
+		"tariff": 0.05, "war": 0.5, "invest": 1.0, "lend": 0.5, "build": ["market", "trade_port", "warehouse", "caravanserai", "guild", "shipyard"]},
+	"conqueror": {"name": "Завоеватель", "desc": "копит войско и оружие, давит на соседей",
+		"tariff": 0.15, "war": 1.8, "invest": 0.3, "lend": 0.2, "build": ["barracks", "armory", "smithy", "stud", "wall_wood", "war_port", "shipyard"]},
+	"industrial": {"name": "Мастеровой", "desc": "строит мастерские, защищает своих мастеров пошлинами",
+		"tariff": 0.25, "war": 0.8, "invest": 0.7, "lend": 0.3, "build": ["weaver", "tailor", "smelter", "toolsmith", "carpenter", "mill", "bakery"]},
+	"banker": {"name": "Ростовщик", "desc": "копит золото, даёт в долг и вкладывается в чужие мастерские",
+		"tariff": 0.1, "war": 0.6, "invest": 2.0, "lend": 1.5, "build": ["bank", "treasury", "guild", "market"]},
+	"isolation": {"name": "Затворник", "desc": "высокие пошлины, живёт своим, не любит чужих купцов",
+		"tariff": 0.35, "war": 0.9, "invest": 0.2, "lend": 0.1, "build": ["farm", "pasture", "mill", "weaver", "monastery"]},
+}
+
+
+func strategy_of(id: int) -> String:
+	var s := String(nation(id).get("strategy", ""))
+	return s if STRATEGIES.has(s) else "merchant"
+
+
+func _pick_strategy(n: Dictionary) -> void:
+	var tm: Dictionary = n.get("trade_m", {})
+	var vol := float(tm.get("export", 0)) + float(tm.get("import", 0))
+	var inc := maxf(1.0, float(n.get("last_income", 300.0)) / 12.0)
+	var sc := {
+		"merchant": vol / inc * 2.0 + partners_of(n.id).size() * 0.4 + (1.0 if trade_port(n.id) >= 0 else 0.0),
+		"conqueror": float(n.get("aggr", 0.5)) * 3.0 + float(strength(n.id)) / maxf(1.0, float(n.get("last_income", 300.0))) * 2.0,
+		"industrial": float(n.get("eco_m", {}).get("workers", 0)) / 300.0 + (1.0 if n.gov == "monarchy" else 0.0),
+		"banker": float(n.gold) / 1500.0 + (1.5 if n.gov == "republic" else 0.0),
+		"isolation": float(n.get("caution", 0.5)) * 2.0 + (1.5 if partners_of(n.id).size() == 0 else 0.0),
+	}
+	var best := "merchant"
+	var bv := -1.0
+	for k in sc:
+		var v := float(sc[k]) * randf_range(0.7, 1.3)
+		if v > bv:
+			bv = v
+			best = k
+	if String(n.get("strategy", "")) != best:
+		if n.has("strategy"):
+			add_log("%s меняет замысел: теперь %s." % [n.name, STRATEGIES[best].name.to_lower()], "dip", [n.id])
+		n.strategy = best
+
+
+## Какую долю торговли страна a ведёт со страной b (сглажено по месяцам)
+func depends(a: int, b: int) -> float:
+	return float(nation(a).get("dep", {}).get(str(b), 0.0))
+
+
+func _dependency_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var pt: Dictionary = n.get("trade_m", {}).get("partners", {})
+		var tot := 0.0
+		for k in pt:
+			tot += float(pt[k])
+		var ext := float(n.get("trade_m", {}).get("ext", 0.0))
+		tot += ext
+		var dp: Dictionary = n.get("dep", {})
+		var keys := {}
+		for k in dp:
+			keys[str(k)] = true
+		for k in pt:
+			keys[str(k)] = true
+		for k in keys:
+			var share := float(pt.get(int(k), pt.get(k, 0.0))) / tot if tot > 0 else 0.0
+			var v := lerpf(float(dp.get(k, 0.0)), share, 0.15)
+			if v < 0.005:
+				dp.erase(k)
+			else:
+				dp[k] = snappedf(v, 0.001)
+		n.dep = dp
+	# крепкие связи сближают страны
+	if int(w["turn"]) % 3 == 0:
+		for a in w["nations"]:
+			for k in a.get("dep", {}):
+				var b := int(k)
+				if a.id < b and nation(b).alive and depends(a.id, b) > 0.2 and depends(b, a.id) > 0.2:
+					add_rel(a.id, b, 1)
+
+
+func trade_war(a: int, b: int) -> bool:
+	return nation(a).get("tariff_vs", {}).has(str(b))
+
+
+func set_trade_war(a: int, b: int, on: bool) -> void:
+	var n := nation(a)
+	if not n.has("tariff_vs"):
+		n.tariff_vs = {}
+	if on:
+		n.tariff_vs[str(b)] = 0.25
+		add_rel(a, b, -15)
+		_bump_estate(n, "merchants", -5.0)
+		add_log("%s начала торговую войну со страной %s: особая пошлина 25%% на её товары." % [n.name, nation(b).name], "dip", [a, b])
+	else:
+		n.tariff_vs.erase(str(b))
+		add_rel(a, b, 5)
+		add_log("%s закончила торговую войну со страной %s." % [n.name, nation(b).name], "dip", [a, b])
+
+
+func subsidy_of(a: int, b: int) -> Dictionary:
+	for sd in nation(a).get("subsidies", []):
+		if int(sd.to) == b:
+			return sd
+	return {}
+
+
+func start_subsidy(a: int, b: int, amount: float, months := 24) -> bool:
+	var n := nation(a)
+	if not subsidy_of(a, b).is_empty() or at_war(a, b):
+		return false
+	if not n.has("subsidies"):
+		n.subsidies = []
+	n.subsidies.append({"to": b, "amount": amount, "left": months})
+	add_rel(a, b, 5)
+	add_log("%s платит стране %s субсидию: %d монет в месяц." % [n.name, nation(b).name, int(amount)], "dip", [a, b])
+	return true
+
+
+func stop_subsidy(a: int, b: int) -> void:
+	var sd := subsidy_of(a, b)
+	if not sd.is_empty():
+		nation(a).subsidies.erase(sd)
+		add_rel(a, b, -5)
+
+
+## Дать в долг другой стране: возьмёт, если ей нужны деньги и она доверяет
+func lend_rate(lender: int, borrower: int) -> float:
+	return snappedf(0.06 + (100.0 - credit_score(borrower)) * 0.0015 - rel(lender, borrower) * 0.0002, 0.005)
+
+
+func lend_to(lender: int, borrower: int, amount: float) -> Dictionary:
+	var L := nation(lender)
+	var B := nation(borrower)
+	if float(L.gold) < amount:
+		return {"ok": false, "why": "Не хватает монет."}
+	if credit_score(borrower) < 20:
+		return {"ok": false, "why": "Им уже никто не даёт в долг: слишком много долгов или недавнее банкротство."}
+	var need := float(B.gold) < 800 or not enemies_of(borrower).is_empty() or float(economy(borrower).net) < 0
+	if borrower != game.player and (not need or rel(lender, borrower) < -10):
+		return {"ok": false, "why": "%s сейчас не нуждается в займе." % B.name}
+	var ok := take_loan(borrower, {"lender": lender, "name": L.name, "rate": lend_rate(lender, borrower), "max": amount}, amount)
+	return {"ok": ok, "why": "" if ok else "Займ не состоялся."}
+
+
+## Давление: требуем денег и снятия пошлин у того, кто от нас зависит
+func pressure_ok(a: int, b: int) -> Dictionary:
+	if depends(b, a) < 0.18:
+		return {"ok": false, "why": "%s ведёт с вами меньше пятой части торговли: давить нечем." % nation(b).name}
+	if int(w["turn"]) - int(nation(a).get("pressed", {}).get(str(b), -999)) < 60:
+		return {"ok": false, "why": "Вы уже давили на эту страну недавно."}
+	if at_war(a, b):
+		return {"ok": false, "why": "Между вами война."}
+	return {"ok": true}
+
+
+func econ_pressure(a: int, b: int) -> Dictionary:
+	var chk := pressure_ok(a, b)
+	if not chk.ok:
+		return chk
+	var A := nation(a)
+	var B := nation(b)
+	if not A.has("pressed"):
+		A.pressed = {}
+	A.pressed[str(b)] = int(w["turn"])
+	var amount := roundf(maxf(80.0, float(B.gold) * 0.15))
+	var will := depends(b, a) * 120.0 + float(strength(a)) / maxf(1.0, float(strength(b))) * 15.0 - rel(a, b) * -0.2
+	if will > 45.0 + randf() * 30.0:
+		B.gold = float(B.gold) - amount
+		A.gold = float(A.gold) + amount
+		if not B.has("exempt"):
+			B.exempt = {}
+		B.exempt[str(a)] = true
+		add_rel(a, b, -10)
+		add_log("%s уступила давлению страны %s: заплатила %d монет и сняла пошлины с её купцов." % [B.name, A.name, int(amount)], "dip", [a, b])
+		return {"ok": true, "yield": true, "amount": amount}
+	add_rel(a, b, -20)
+	add_log("%s отвергла требования страны %s." % [B.name, A.name], "dip", [a, b])
+	return {"ok": true, "yield": false}
+
+
+func _ai_econ_diplomacy(n: Dictionary) -> void:
+	var stg := strategy_of(n.id)
+	# ответ на торговую войну — своей торговой войной
+	for m in w["nations"]:
+		if m.alive and m.id != n.id and trade_war(m.id, n.id) and not trade_war(n.id, m.id) and randf() < 0.5:
+			set_trade_war(n.id, m.id, true)
+			return
+	# мир налаживается — торговую войну заканчивают
+	for k in n.get("tariff_vs", {}).keys():
+		if rel(n.id, int(k)) > 0 and randf() < 0.3:
+			set_trade_war(n.id, int(k), false)
+			return
+	# мастеровой и затворник ведут торговые войны с недругами
+	if stg in ["industrial", "isolation"]:
+		for m in w["nations"]:
+			if m.alive and m.id != n.id and rel(n.id, m.id) <= -40 and not trade_war(n.id, m.id) and randf() < 0.2:
+				set_trade_war(n.id, m.id, true)
+				return
+	# торговец и ростовщик платят субсидии союзникам на войне
+	if stg in ["merchant", "banker"] and float(n.gold) > 1500:
+		for al in allies_of(n.id):
+			if not enemies_of(al.id).is_empty() and subsidy_of(n.id, al.id).is_empty() and randf() < 0.3:
+				start_subsidy(n.id, al.id, roundf(float(n.gold) * 0.01), 12)
+				return
+	# ростовщик даёт в долг тем, кто в нужде
+	if randf() < 0.15 * float(STRATEGIES[stg].lend) and float(n.gold) > 2500:
+		for m in w["nations"]:
+			if m.alive and m.id != n.id and m.id != game.player and rel(n.id, m.id) >= 0 and float(m.gold) < 300 and credit_score(m.id) >= 30:
+				lend_to(n.id, m.id, 600.0)
+				return
+	# завоеватель и торговец давят на зависимых
+	if stg in ["conqueror", "merchant"] and randf() < 0.15:
+		for m in w["nations"]:
+			if not m.alive or m.id == n.id or not pressure_ok(n.id, m.id).ok or rel(n.id, m.id) > 30:
+				continue
+			if m.id == game.player:
+				var dup := false
+				for r in w["pending"]:
+					if r.type == "econ_demand":
+						dup = true
+				if not dup:
+					if not n.has("pressed"):
+						n.pressed = {}
+					n.pressed[str(m.id)] = int(w["turn"])
+					w["pending"].append({"type": "econ_demand", "from": n.id, "amount": roundf(maxf(80.0, float(m.gold) * 0.12))})
+			else:
+				econ_pressure(n.id, m.id)
+			return
+
+
+## Хозяйственная сила страны: доход и стоимость сделанного за год
+func econ_power(id: int) -> float:
+	var n := nation(id)
+	var made: Dictionary = n.get("eco_m", {}).get("made", {})
+	var v := 0.0
+	for g in made:
+		v += float(made[g]) * price(g)
+	return float(n.get("last_income", 0.0)) + v * 12.0
+
+
+
+# ---------- Летопись в числах ----------
+## Каждый месяц страны записывают главные числа; хранится десять лет. По ним рисуют графики.
+const STATS_KEEP := 120
+const STATS_KEYS := ["income", "upkeep", "gold", "pop", "army", "export", "import", "price", "mood", "power", "stab"]
+
+
+func _stats_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var eco := economy(n.id)
+		var tm: Dictionary = n.get("trade_m", {})
+		var v := {"income": eco.income, "upkeep": eco.upkeep, "gold": float(n.gold), "pop": float(eco.pop) * 100.0 / 1000000.0,
+			"army": float(strength(n.id)), "export": float(tm.get("export", 0)) * 12.0, "import": float(tm.get("import", 0)) * 12.0,
+			"price": float(n.get("price_lvl", 1.0)), "mood": float(n.get("mood", 0)), "power": econ_power(n.id), "stab": float(n.stability)}
+		if not n.has("stats"):
+			n.stats = {}
+		for k in STATS_KEYS:
+			var h: Array = n.stats.get(k, [])
+			h.append(snappedf(float(v[k]), 0.01))
+			while h.size() > STATS_KEEP:
+				h.pop_front()
+			n.stats[k] = h
+
+
+func stat(id: int, k: String) -> Array:
+	return nation(id).get("stats", {}).get(k, [])
+
+
+
+# ---------- Война и хозяйство ----------
+## Война стоит денег и товаров. Войско в поле ест зерно; без зерна воины слабеют и бегут.
+## В боях ломается оружие и гибнут кони — их надо делать или покупать (на войне казна докупает
+## их на рынке сама). Сильный флот запирает врага: у страны под блокадой закрыты морские пути и
+## заморские купцы. Взятый город отдаёт победителю часть казны и запасов. Военное хозяйство
+## переводит мастерские на оружие: кузни и оружейные +50%, ткачи, портные, винодельни и пекарни
+## −30%, налоги +10%, но народ и купцы недовольны, а знать рада. Наёмники не требуют новобранцев,
+## но стоят вдвое дороже и в содержании; без денег уходят. Побеждённый платит контрибуцию.
+
+var _last_peace_score := 0
+
+const MERC_NAMES := ["Белая рота", "Чёрные копья", "Вольные стрелки", "Железные сапоги", "Рота Серого Волка",
+	"Сыны пустыни", "Степные всадники", "Морские псы", "Красные плащи", "Братство Секиры"]
+
+
+func navy(id: int) -> float:
+	var bc := bld_count(id)
+	return float(nation(id).get("stock", {}).get("ships", 0)) + int(bc.get("war_port", 0)) * 5.0 + int(bc.get("shipyard", 0)) * 2.0 + int(bc.get("trade_port", 0)) * 1.0
+
+
+## Страна под морской блокадой: кто-то из врагов вдвое сильнее на море
+func blockaded(id: int) -> bool:
+	if id < 0:
+		return false
+	return not nation(id).get("blockade", []).is_empty()
+
+
+func _gear_loss(id: int, lost: int) -> void:
+	if id < 0 or lost <= 0:
+		return
+	var st: Dictionary = nation(id).get("stock", {})
+	for g in ["swords", "weapons", "horses"]:
+		st[g] = maxf(0.0, float(st.get(g, 0)) - lost * 0.4)
+
+
+func _plunder(loser: int, winner: int, p: Dictionary) -> void:
+	var L := nation(loser)
+	var W := nation(winner)
+	var tot := 0.0
+	for q in provinces_of(loser):
+		tot += float(q.dev)
+	var share := clampf(float(p.dev) / maxf(1.0, tot), 0.02, 0.3)
+	var g := maxf(0.0, float(L.gold)) * share
+	L.gold = float(L.gold) - g
+	W.gold = float(W.gold) + g
+	var goods := 0.0
+	var ls: Dictionary = L.get("stock", {})
+	var ws: Dictionary = W.get("stock", {})
+	for k in ls:
+		var q := float(ls[k]) * share * 0.6
+		ls[k] = float(ls[k]) - q
+		ws[k] = float(ws.get(k, 0)) + q
+		goods += q * price(k)
+	if g + goods > 20:
+		add_log("%s взяла город %s и вывезла добычу: %d монет и товаров на %d." % [W.name, p.name, int(g), int(goods)], "war", [winner, loser])
+
+
+func _reparations(a: int, b: int) -> void:
+	var sc := _last_peace_score
+	if absi(sc) < 8:
+		return
+	var winner := a if sc > 0 else b
+	var loser := b if sc > 0 else a
+	var amt := roundf(maxf(5.0, float(nation(loser).get("last_income", 200.0)) * 0.15 / 12.0))
+	var L := nation(loser)
+	if not L.has("reparations"):
+		L.reparations = []
+	L.reparations.append({"to": winner, "amount": amt, "left": 60})
+	add_log("%s платит стране %s контрибуцию: %d монет в месяц пять лет." % [L.name, nation(winner).name, int(amt)], "war", [winner, loser])
+
+
+func toggle_war_economy(id: int) -> void:
+	var n := nation(id)
+	n.war_economy = not n.get("war_economy", false)
+	add_log("%s %s." % [n.name, "переводит мастерские на оружие" if n.war_economy else "возвращает мастерские к мирной работе"], "info", [id])
+
+
+func merc_offers(id: int) -> Array:
+	var n := nation(id)
+	var seed := int(w["turn"]) / 6 + id * 7
+	var out: Array = []
+	for i in 3:
+		var k := (seed + i * 3) % MERC_NAMES.size()
+		var units := 4 + (seed * (i + 3)) % 9
+		out.append({"name": MERC_NAMES[k], "units": units, "cost": roundf(units * unit_cost(id) * 2.0 * float(n.get("price_lvl", 1.0)))})
+	return out
+
+
+func hire_mercs(id: int, offer: Dictionary) -> Dictionary:
+	var n := nation(id)
+	if float(n.gold) < float(offer.cost):
+		return {"ok": false, "why": "Не хватает монет."}
+	var p: Dictionary = w["provinces"][n.capital]
+	if p.owner != id:
+		var own := provinces_of(id)
+		if own.is_empty():
+			return {"ok": false, "why": "Нет городов."}
+		p = own[0]
+	n.gold = float(n.gold) - float(offer.cost)
+	p.army += int(offer.units)
+	n.mercs = int(n.get("mercs", 0)) + int(offer.units)
+	if not n.has("merc_hired"):
+		n.merc_hired = []
+	n.merc_hired.append(offer.name)
+	add_log("%s наняла «%s»: %d тыс. наёмников в городе %s." % [n.name, offer.name, int(offer.units), w["subs"][p.city].name], "war", [id])
+	return {"ok": true}
+
+
+func dismiss_mercs(id: int) -> void:
+	var n := nation(id)
+	var m := int(n.get("mercs", 0))
+	_remove_units(id, m)
+	n.mercs = 0
+	n.merc_hired = []
+	add_log("%s распустила наёмников." % n.name, "info", [id])
+
+
+## Убрать воинов: сначала из гарнизонов, потом из войск в поле
+func _remove_units(id: int, k: int) -> void:
+	for p in provinces_of(id):
+		if k <= 0:
+			return
+		var d := mini(k, int(p.army))
+		p.army -= d
+		k -= d
+	for a in armies_of(id):
+		if k <= 0:
+			return
+		var d2 := mini(k, int(a.units) - 1)
+		a.units -= d2
+		k -= d2
+
+
+func war_supply_months(id: int) -> float:
+	var n := nation(id)
+	var need := float(strength(id)) * 0.04 + _field_units(id) * 0.02
+	if need <= 0:
+		return 99.0
+	return float(n.get("stock", {}).get("grain", 0)) / need
+
+
+func _field_units(id: int) -> int:
+	var k := 0
+	for a in armies_of(id):
+		k += int(a.units)
+	return k
+
+
+func _war_economy_month() -> void:
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var enemies := enemies_of(n.id)
+		# блокада: враг вдвое сильнее на море и у него не меньше 5 кораблей
+		var bl: Array = []
+		var my_navy := navy(n.id)
+		for e in enemies:
+			var en := navy(e.id)
+			if en >= 5.0 and en >= my_navy * 2.0:
+				bl.append(e.id)
+		var was := blockaded(n.id)
+		n.blockade = bl
+		if bl.size() > 0 and not was:
+			add_log("%s: флот страны %s запер её гавани. Морская торговля закрыта." % [n.name, nation(bl[0]).name], "war", [n.id, bl[0]])
+			if n.id == game.player:
+				event.emit("toast", {"text": "Морская блокада: ваши гавани заперты, заморской торговли нет."})
+		# войско в поле ест зерно сверх обычного
+		var fu := _field_units(n.id)
+		if fu > 0 and not enemies.is_empty():
+			var st: Dictionary = n.stock
+			var need := fu * 0.02
+			var eat := minf(need, float(st.get("grain", 0)))
+			st.grain = float(st.get("grain", 0)) - eat
+			if eat < need * 0.6:
+				n.hungry_army = true
+				for a in armies_of(n.id):
+					if a.units > 2 and randf() < 0.5:
+						a.units -= maxi(1, int(a.units * 0.03))
+			else:
+				n.hungry_army = false
+		else:
+			n.hungry_army = false
+		# наёмники: без денег уходят, без войны через полгода расходятся
+		var m := int(n.get("mercs", 0))
+		if m > 0:
+			m = mini(m, strength(n.id))
+			n.mercs = m
+			if float(n.gold) < 0:
+				_remove_units(n.id, m)
+				n.mercs = 0
+				n.merc_hired = []
+				add_log("%s не заплатила наёмникам: они ушли, разграбив окрестности." % n.name, "bad", [n.id])
+				n.stability = maxf(0, float(n.stability) - 5)
+			elif enemies.is_empty():
+				n.merc_idle = int(n.get("merc_idle", 0)) + 1
+				if int(n.merc_idle) >= 6 and n.id != game.player:
+					dismiss_mercs(n.id)
+			else:
+				n.merc_idle = 0
+		# контрибуции
+		var rp: Array = n.get("reparations", [])
+		for i in range(rp.size() - 1, -1, -1):
+			var r: Dictionary = rp[i]
+			var to := int(r.to)
+			if not nation(to).alive or at_war(n.id, to):
+				rp.remove_at(i)
+				continue
+			n.gold = float(n.gold) - float(r.amount)
+			nation(to).gold = float(nation(to).gold) + float(r.amount)
+			r.left = int(r.left) - 1
+			if int(r.left) <= 0:
+				rp.remove_at(i)
+		# ИИ: военное хозяйство и наёмники
+		if n.id != game.player:
+			var strong_enemy := false
+			for e in enemies:
+				if strength(e.id) > strength(n.id) * 0.8:
+					strong_enemy = true
+			if strong_enemy and not n.get("war_economy", false) and randf() < 0.3:
+				toggle_war_economy(n.id)
+			elif enemies.is_empty() and n.get("war_economy", false) and randf() < 0.3:
+				toggle_war_economy(n.id)
+			if strong_enemy and float(n.manpower) < 3 and float(n.gold) > 1200 and randf() < 0.15:
+				var offs := merc_offers(n.id)
+				hire_mercs(n.id, offs[0])
