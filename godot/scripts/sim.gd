@@ -55,6 +55,8 @@ var game
 var court: Court
 var faith: Faith
 var war: War
+var mobil: Mobil
+var occup: Occup
 
 
 func _init(world: Dictionary, g) -> void:
@@ -64,6 +66,8 @@ func _init(world: Dictionary, g) -> void:
 	court = Court.new(self)
 	faith = Faith.new(self)
 	war = War.new(self)
+	mobil = Mobil.new(self)
+	occup = Occup.new(self)
 
 
 # ---------- Горы и озёра на дорогах ----------
@@ -274,6 +278,7 @@ func init_state() -> void:
 	court.init_all()
 	faith.init_all()
 	war.init_all()
+	mobil.init_all()
 
 
 ## Имена правителей по народам: [мужские, женские]
@@ -722,7 +727,7 @@ func economy(id: int) -> Dictionary:
 	var farms := 0
 	for p in w["provinces"]:
 		if p.owner == id:
-			dev += p.dev * (1.0 - 0.4 * region_ruin(p)) * (0.3 if p.get("revolt") else 1.0)
+			dev += p.dev * (1.0 - 0.4 * region_ruin(p)) * (0.3 if p.get("revolt") else 1.0) * (0.3 if int(w["subs"][p.city].occ) >= 0 else 1.0)
 			pop += p.pop
 			army += p.army
 			count += 1
@@ -781,12 +786,17 @@ func economy(id: int) -> Dictionary:
 	var court_k := float(n.get("court_k", 1.0))
 	var priv_k := 1.0 - (0.1 if priv.has("peasants") else 0.0) - (0.05 if priv.has("clergy") else 0.0) - (0.08 if priv.has("nobles") else 0.0)
 	var taxes := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult * tax_k * (0.4 + 0.6 * pl) * priv_k
+	# призванные не пашут и не работают: меньше товаров и налогов
+	var mob_k: Array = mobil.econ_k(id)
+	goods_inc *= float(mob_k[0])
+	taxes *= float(mob_k[1])
 	if n.get("war_economy", false):
 		taxes *= 1.1
 	var crown_k = court.tax_mult(id)
 	taxes *= crown_k * faith.tax_mult(id)
 	var pilgrims := faith.income(id)
-	var income = taxes + goods_inc + pilgrims
+	var occ_inc := occup.occ_income(id)
+	var income = taxes + goods_inc + pilgrims + occ_inc
 	var at_war_now := enemies_of(id).size() > 0
 	var army_upk := maxi(0, army - levy) * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl * war.upkeep_mult(id)
 	var mercs := mini(int(n.get("mercs", 0)), army)
@@ -815,6 +825,7 @@ func economy(id: int) -> Dictionary:
 		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * 2.2 * 1.5 * pl, "court": court_c, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
 		"price_lvl": pl, "debt": debt_of(id), "subsidies": subs_y,
 		"crown_k": crown_k, "inst_upk": inst_upk, "pilgrims": pilgrims, "faith_k": faith.tax_mult(id), "levy": levy, "trade_k": trd_k,
+		"occ_inc": occ_inc, "mob_goods_k": mob_k[0], "mob_tax_k": mob_k[1], "labor_loss": mob_k[2],
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -832,6 +843,11 @@ func add_log(text: String, kind := "info", about: Array = []) -> void:
 # ---------- Наём и стройки ----------
 
 func recruit(id: int, pid: int, count: int) -> Dictionary:
+	# Войско больше не возникает в городе сразу: его собирают мобилизацией (scripts/mobil.gd)
+	return mobil.mobilize(id, pid, count)
+
+
+func _recruit_old(id: int, pid: int, count: int) -> Dictionary:
 	var p: Dictionary = w["provinces"][pid]
 	var n := nation(id)
 	if p.owner != id:
@@ -935,6 +951,9 @@ func disband_into_city(a: Dictionary) -> bool:
 	var sb: Dictionary = w["subs"][a.at]
 	var p: Dictionary = w["provinces"][sb.region]
 	if p.owner != a.owner or sb.kind != "city" or a.path.size() > 0:
+		return false
+	# в городе стоит только стража столицы; остальное войско стоит в поле или распускается
+	if int(nation(a.owner).capital) != int(p.id) or int(p.army) + int(a.units) > mobil.guard_cap(a.owner):
 		return false
 	p.army += a.units
 	w["armies"].erase(a)
@@ -1215,6 +1234,7 @@ func hour() -> void:
 	_move_armies()
 	if game.hour == 0:
 		war.day()
+		mobil.day()
 	update_vis()
 	# Военный ИИ разнесён по часам: одна страна за раз, без рывка в начале месяца
 	_hour_n += 1
@@ -1273,8 +1293,14 @@ func _arrive(a: Dictionary, sid: int) -> void:
 	var o: int = p.owner
 	if o == a.owner or allied(a.owner, o):
 		if sb.occ >= 0 and sb.occ != a.owner and at_war(a.owner, sb.occ):
+			if sb.kind == "city":
+				occup.try_liberate(a, p)
+				return
 			sb.occ = -1
 			changed_sub.emit(sid)
+		return
+	# свой (или союзный) занятый город: войско просто входит
+	if sb.occ >= 0 and (sb.occ == a.owner or allied(a.owner, sb.occ)):
 		return
 	if sb.kind != "city":
 		if sb.occ != a.owner:
@@ -1286,8 +1312,9 @@ func _arrive(a: Dictionary, sid: int) -> void:
 					return
 			sb.occ = a.owner
 			_bdirty = true
-			# Занятая деревня разорена: дома горят, потом их отстраивают
-			sb.ruin = 1.0
+			# Занятую деревню грабят, но не стирают с лица земли
+			sb.ruin = maxf(float(sb.get("ruin", 0.0)), 0.35)
+			occup.hurt(p, {"farms": 0.08, "stores": 0.05})
 			changed_sub.emit(sid)
 		return
 	_assault(a, p)
@@ -1317,6 +1344,7 @@ func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
 	_gear_loss(a.owner, ua0 - int(a.units) if w["armies"].has(a) else ua0)
 	_gear_loss(f.owner, uf0 - int(f.units) if w["armies"].has(f) else uf0)
 	war.after_battle(a, f, won, bp[2], String(w["subs"][where].name), String(p.terrain))
+	occup.hurt(p, {"farms": 0.06, "roads": 0.04})
 	var A := nation(a.owner)
 	var F := nation(f.owner)
 	add_log("Битва у %s%s. Победитель: %s. Проигравший: %s." % [w["subs"][where].name, " на озере" if lake else "", A.name if won else F.name, F.name if won else A.name], "war", [a.owner, f.owner])
@@ -1336,6 +1364,10 @@ func _assault(a: Dictionary, p: Dictionary) -> void:
 		return
 	if att > def:
 		a.units = maxi(1, a.units - int(round(a.units * (def / maxf(att, 1.0)) * 0.5)))
+		if o >= 0 and not nation(o).has("rebel_of"):
+			# город государства занимают, а не присоединяют: область отойдёт только по миру
+			occup.take_city(p.id, a.owner, a)
+			return
 		capture(p.id, a.owner)
 		add_log("%s берёт %s (%s)." % [nation(a.owner).name, p.name, name_def], "war" if o >= 0 else "expand", [a.owner, o])
 		if o >= 0:
@@ -1387,32 +1419,41 @@ func _nearest_own_sub(id: int, from_sid: int) -> int:
 	return best
 
 
-func capture(pid: int, new_owner: int) -> void:
+## Область переходит к новому хозяину. treaty — по мирному договору: без штурма, грабежа и пожаров
+func capture(pid: int, new_owner: int, treaty := false) -> void:
 	_bdirty = true
 	court._vdirty = true
 	var p: Dictionary = w["provinces"][pid]
 	var old: int = p.owner
 	_deed(new_owner, "conq", p.name)
-	# Взятый город разрушен, вокруг разорены посёлки
-	for sid0 in p.subs:
-		var s0: Dictionary = w["subs"][sid0]
-		s0.ruin = maxf(float(s0.get("ruin", 0.0)), 1.0 if s0.kind == "city" else 0.6)
-	if old >= 0 and new_owner >= 0 and old != new_owner:
+	# Взятый штурмом город разрушен, вокруг разорены посёлки
+	if not treaty:
+		for sid0 in p.subs:
+			var s0: Dictionary = w["subs"][sid0]
+			s0.ruin = maxf(float(s0.get("ruin", 0.0)), 0.8 if s0.kind == "city" else 0.4)
+		occup.hurt(p, {"houses": 0.5, "market": 0.4, "stores": 0.5, "castle": 0.5})
+	if old >= 0 and new_owner >= 0 and old != new_owner and not treaty:
 		_plunder(old, new_owner, p)
 	if war.D.get("sieges", {}).has(str(pid)):
 		war.end_siege(pid, "")
 	p.owner = new_owner
 	p.army = 0
 	p.build = null
-	p.dev = maxi(1, p.dev - (1 if p.dev > 2 else 0))
-	# При штурме рушится самая крепкая стена; начатые стройки брошены
-	var cb: Array = w["subs"][p.city].get("bld", [])
-	for wall in ["fortress", "castle", "wall_stone", "wall_wood"]:
-		if cb.has(wall):
-			cb.erase(wall)
-			break
+	p.drawn = 0.0
+	p.erase("adm")
+	p.erase("occ_since")
+	p.resist = 0.0
+	if not treaty:
+		p.dev = maxi(1, p.dev - (1 if p.dev > 2 else 0))
+		# При штурме рушится самая крепкая стена; начатые стройки брошены
+		var cb: Array = w["subs"][p.city].get("bld", [])
+		for wall in ["fortress", "castle", "wall_stone", "wall_wood"]:
+			if cb.has(wall):
+				cb.erase(wall)
+				break
 	for sid in p.subs:
 		w["subs"][sid].occ = -1
+		w["subs"][sid].gar = 0
 		w["subs"][sid].cons = null
 	_recalc_region(p)
 	changed_owner.emit(pid)
@@ -1521,7 +1562,17 @@ func _start_war(a: int, b: int) -> void:
 	w["trades"].erase(key(a, b))
 
 
-func make_peace(a: int, b: int) -> void:
+func make_peace(a: int, b: int, treaty := false) -> void:
+	# Мир без договора (ИИ, послы): победитель забирает занятое в пределах очков войны
+	if not treaty and at_war(a, b):
+		var sc := war_score(a, b)
+		if absi(sc) >= 3:
+			var wi := a if sc > 0 else b
+			var lo := b if sc > 0 else a
+			var t: Dictionary = occup.auto_terms(wi, lo)
+			if not t.provs.is_empty() or int(t.rep) > 0:
+				occup.apply_treaty(wi, lo, t)
+				return
 	_last_peace_score = war_score(a, b)
 	w["wars"].erase(key(a, b))
 	_deed(a, "peace", 0)
@@ -1532,6 +1583,7 @@ func make_peace(a: int, b: int) -> void:
 			var o: int = w["provinces"][sb.region].owner
 			if (sb.occ == a and o == b) or (sb.occ == b and o == a):
 				sb.occ = -1
+				sb.gar = 0
 				changed_sub.emit(sb.id)
 	add_log("%s и %s заключили мир." % [nation(a).name, nation(b).name], "peace", [a, b])
 	_reparations(a, b)
@@ -1619,6 +1671,10 @@ func answer_pending(i: int, yes: bool) -> void:
 		return
 	if r.type == "faction":
 		court.answer_faction(int(r.fid), yes)
+		return
+	if r.type == "capit":
+		if yes and at_war(int(r.from), int(r.to)):
+			occup.apply_treaty(int(r.to), int(r.from), r.terms)
 		return
 	if r.type == "church":
 		faith.answer_church(game.player, int(r.org), String(r.kind), yes)
@@ -1829,6 +1885,8 @@ func month() -> void:
 	_estates_month()
 	court.month()
 	faith.month()
+	mobil.month()
+	occup.month()
 	_war_economy_month()
 	_stats_month()
 	_occupation_cleanup()
@@ -1859,7 +1917,13 @@ func _repair_month() -> void:
 	for sb in w["subs"]:
 		var r: float = sb.get("ruin", 0.0)
 		if r > 0.0 and sb.occ < 0:
-			sb.ruin = maxf(0.0, r - 0.085)
+			var o: int = w["provinces"][sb.region].owner
+			var k := 1.0
+			if o >= 0:
+				k = 0.5 + float(nation(o).get("stability", 50.0)) / 100.0
+				if not enemies_of(o).is_empty():
+					k *= 0.5
+			sb.ruin = maxf(0.0, r - 0.06 * k)
 
 
 ## Насколько разорена область: меньше дохода, пока не отстроят
@@ -1867,7 +1931,7 @@ func region_ruin(p: Dictionary) -> float:
 	var t := 0.0
 	for sid in p.subs:
 		t += float(w["subs"][sid].get("ruin", 0.0))
-	return t / maxi(1, p.subs.size())
+	return maxf(t / maxi(1, p.subs.size()), occup.damage(p))
 
 
 func _year() -> void:
@@ -2326,13 +2390,13 @@ func _ai_economy(id: int) -> void:
 	var eco := economy(id)
 	# лишнее золото идёт в войско, пока содержание не съедает доход
 	var spare := maxf(0.0, float(n.gold) - 600.0)
-	var want := int(eco.dev * 1.6) + (10 if enemies_of(id).size() > 0 else 0) + mini(int(eco.dev), int(spare / 250.0))
-	if float(eco.net) < 0 and float(n.gold) < 1500:
-		want = mini(want, int(eco.dev * 1.6))
-	if strength(id) < want and n.gold > UNIT_COST * 6:
-		var at := _recruit_place(id)
-		if at >= 0:
-			recruit(id, at, mini(10 + int(spare / 500.0), int((n.gold - 40) / unit_cost(id))))
+	var want := mobil.ai_target(id)
+	var have := strength(id) + mobil.queued(id)
+	if have < want and n.gold > UNIT_COST * 6:
+		# ИИ призывает по всей стране, но не больше, чем позволяет казна
+		var gap := mini(want - have, int((n.gold - 40) / unit_cost(id)))
+		if gap > 0:
+			mobil.mobilize_all(id, gap)
 	# на войне богатые нанимают наёмников
 	if enemies_of(id).size() > 0 and float(n.gold) > 1200 and randf() < 0.25:
 		var offs: Array = merc_offers(id)
@@ -2418,8 +2482,12 @@ func _ai_military(id: int) -> void:
 	var targets: Array = []
 	if enemies.size() > 0:
 		for p in w["provinces"]:
-			if at_war(id, p.owner):
+			var occ_by: int = w["subs"][p.city].occ
+			if at_war(id, p.owner) and occ_by != id and not (occ_by >= 0 and allied(id, occ_by)):
 				targets.append(p)
+			elif p.owner == id and occ_by >= 0 and at_war(id, occ_by):
+				# свои занятые города — освобождать в первую очередь
+				targets.push_front(p)
 	else:
 		# В мирное время берём соседние вольные земли
 		for p in provinces_of(id):
@@ -2478,7 +2546,14 @@ func _ai_military(id: int) -> void:
 ## Сколько нужно сил, чтобы взять город провинции
 func defense_of(p: Dictionary) -> float:
 	var o: int = p.owner
-	return float(p.army) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) * faith.holy_def(p) + (1.0 if o < 0 else 0.0)
+	return (float(p.army) + city_militia(p)) * (1.0 + p.fort * 0.3 + float(TERRAIN_DEF[p.terrain])) * army_bonus(o) * faith.holy_def(p) + (1.0 if o < 0 else 0.0)
+
+
+## Городское ополчение: горожане сами встают на стены (не войско, не уходит из города)
+func city_militia(p: Dictionary) -> float:
+	if p.owner < 0:
+		return 0.0
+	return 0.6 + float(p.fort) * 0.8 + float(p.dev) * 0.25
 
 
 ## Ближайшая цель, которую войско точно возьмёт (с запасом)
@@ -3388,6 +3463,32 @@ func _save_bld() -> Array:
 
 # ---------- Сохранение ----------
 
+## Новые свойства областей (мобилизация, оккупация, восстановление) — отдельно от старого формата
+const PEXT_KEYS := ["drawn", "adm", "resist", "occ_since", "rebuild", "dmg", "ceded", "ceded_t"]
+
+
+func _save_pext() -> Dictionary:
+	var out := {}
+	for p in w["provinces"]:
+		var e := {}
+		for k in PEXT_KEYS:
+			if p.has(k) and p[k] != null:
+				e[k] = p[k]
+		if not e.is_empty():
+			out[str(p.id)] = e
+	return out
+
+
+func _load_pext(d: Dictionary) -> void:
+	for k in d:
+		var pid := int(k)
+		if pid < 0 or pid >= w["provinces"].size():
+			continue
+		var p: Dictionary = w["provinces"][pid]
+		for kk in d[k]:
+			p[kk] = d[k][kk]
+
+
 func to_save() -> Dictionary:
 	var nations: Array = []
 	for n in w["nations"]:
@@ -3401,7 +3502,7 @@ func to_save() -> Dictionary:
 	var ruins: Array = []
 	for sb in w["subs"]:
 		if sb.occ >= 0:
-			occ.append([sb.id, sb.occ])
+			occ.append([sb.id, sb.occ, int(sb.get("gar", 0))])
 		if float(sb.get("ruin", 0.0)) > 0.0:
 			ruins.append([sb.id, snappedf(float(sb.ruin), 0.01)])
 	return {
@@ -3419,6 +3520,8 @@ func to_save() -> Dictionary:
 		"court": court.to_save(),
 		"faith": faith.to_save(),
 		"war": war.to_save(),
+		"mobil_v": int(w.get("mobil_v", 0)),
+		"pext": _save_pext(),
 	}
 
 
@@ -3449,6 +3552,7 @@ func apply_save(s: Dictionary) -> void:
 	for o in s.occ:
 		if int(o[0]) < ns:
 			w["subs"][int(o[0])].occ = int(o[1])
+			w["subs"][int(o[0])].gar = int(o[2]) if o.size() > 2 else 1
 	for sb in w["subs"]:
 		sb.ruin = 0.0
 	for r in s.get("ruins", []):
@@ -3551,6 +3655,9 @@ func apply_save(s: Dictionary) -> void:
 	court.apply_save(s.get("court", {}))
 	faith.apply_save(s.get("faith", {}))
 	war.apply_save(s.get("war", {}))
+	w["mobil_v"] = int(s.get("mobil_v", 0))
+	_load_pext(s.get("pext", {}))
+	mobil.apply_save()
 	_bdirty = true
 
 
@@ -5478,7 +5585,10 @@ func hire_mercs(id: int, offer: Dictionary) -> Dictionary:
 			return {"ok": false, "why": "Нет городов."}
 		p = own[0]
 	n.gold = float(n.gold) - float(offer.cost)
-	p.army += int(offer.units)
+	var ma := {"id": w["next_army"], "owner": id, "units": int(offer.units), "at": p.city, "path": [], "prog": 0.0, "edge": 0.0, "merc": true, "exp": 40.0}
+	w["next_army"] += 1
+	w["armies"].append(ma)
+	war.comp(ma)
 	n.mercs = int(n.get("mercs", 0)) + int(offer.units)
 	if not n.has("merc_hired"):
 		n.merc_hired = []

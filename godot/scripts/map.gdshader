@@ -513,6 +513,15 @@ vec3 with_detail(vec3 col, vec2 uv) {
 	return terrain_detail(col, q, b, k);
 }
 
+// Оккупация: косая штриховка цветом оккупанта поверх цвета владельца
+vec3 hatch(vec3 col, vec4 occ, vec2 q) {
+	if (occ.a < 0.5) return col;
+	float st = fract((q.x + q.y) * 0.3);
+	float stripe = smoothstep(0.0, 0.07, st) * (1.0 - smoothstep(0.36, 0.43, st));
+	col = mix(col, occ.rgb, 0.16);
+	return mix(col, occ.rgb * 0.92, stripe * 0.62);
+}
+
 // Цвет страны: издалека — заливка, как на политической карте; вблизи — лёгкий оттенок поверх природы
 float tint_k(float a) {
 	float k = mix(1.3, 0.3, smoothstep(0.8, 3.4, zoom));
@@ -548,11 +557,7 @@ void fragment() {
 		if (r0 >= 0) {
 			vec4 tint0 = palv(0, r0);
 			col0 = mix(col0, tint0.rgb, tint_k(tint0.a));
-			vec4 occ0 = palv(2, s0);
-			ivec2 cell0 = ivec2(floor(UV * cells));
-			if (occ0.a > 0.5 && (cell0.x + cell0.y) % 6 < 3) {
-				col0 = mix(col0, occ0.rgb, 0.75);
-			}
+			col0 = hatch(col0, palv(2, s0), UV * cells);
 		}
 		float fa = r0 >= 0 ? info0.g : 0.0;
 		col0 = fog_mix(col0, fa);
@@ -620,11 +625,7 @@ void fragment() {
 		vec4 tint = palv(0, rb);
 		col = mix(col, tint.rgb, tint_k(tint.a));
 		// Занятые врагом провинции — штриховка
-		vec4 occ = palv(2, sb);
-		ivec2 cell = ivec2(floor(UV * cells));
-		if (occ.a > 0.5 && (cell.x + cell.y) % 6 < 3) {
-			col = mix(col, occ.rgb, 0.75);
-		}
+		col = hatch(col, palv(2, sb), UV * cells);
 		// Объём: каждая область — приподнятая плитка, свет сверху слева
 		vec2 gr = vec2(dFdx(wr), dFdy(wr));
 		vec2 go = vec2(dFdx(wo), dFdy(wo));
@@ -644,16 +645,19 @@ void fragment() {
 	}
 	// Границы провинций внутри области
 	float pa = clamp((zoom - 0.6) / 1.2, 0.25, 0.6);
+	// Границы поселений внутри области — тонкий пунктир; границы областей — сплошные и заметнее
 	if (borders_on && sb != ss && rb == rs && rb >= 0) {
-		col = mix(col, vec3(0.2, 0.15, 0.1), line(ds, 0.9) * pa);
+		vec2 qq = UV * cells;
+		float dsh = step(0.42, fract((qq.x + qq.y * 1.37) * 0.9));
+		col = mix(col, vec3(0.22, 0.17, 0.11), line(ds, 0.8) * pa * 0.85 * dsh);
 	}
 	if (rb != rs && borders_on) {
 		bool coast = rb < 0 || rs < 0;
 		if (coast) {
 			col = mix(col, vec3(0.24, 0.17, 0.1), line(dr, 1.4) * 0.85);
 		} else if (ob == os) {
-			col = mix(col, vec3(1.0, 0.97, 0.88), line(dr, 2.6) * 0.3);
-			col = mix(col, vec3(0.16, 0.11, 0.07), line(dr, 1.25) * 0.75);
+			col = mix(col, vec3(1.0, 0.97, 0.88), line(dr, 3.0) * 0.35);
+			col = mix(col, vec3(0.14, 0.1, 0.06), line(dr, 1.6) * 0.9);
 		}
 	}
 	if (borders_on && ob != os && ob != 0 && os != 0) {

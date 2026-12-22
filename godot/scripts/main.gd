@@ -195,6 +195,45 @@ func _self_test() -> void:
 		world["pending"].clear()
 		dialog.visible = false
 		print("война: блокада игрока ", pn2.get("blockade", []), " флот ", game.sim.navy(game.player), " / ", game.sim.navy(foe))
+	if OS.has_environment("STOLETIYA_OCC"):
+		# проверка оккупации: война с соседом, занятые города и деревни, разрушения, мобилизация
+		var sim2 := game.sim
+		var foe2 := -1
+		for n2 in world["nations"]:
+			if n2.id != game.player and n2.alive and sim2.are_neighbors(game.player, n2.id):
+				foe2 = n2.id
+				break
+		world["truces"].clear()
+		world["naps"].clear()
+		world["allies"].clear()
+		sim2._start_war(game.player, foe2)
+		var fps: Array = sim2.provinces_of(foe2)
+		fps.sort_custom(func(a2, b2): return Vector2(a2.x, a2.y).distance_to(Vector2(world["provinces"][cap].x, world["provinces"][cap].y)) < Vector2(b2.x, b2.y).distance_to(Vector2(world["provinces"][cap].x, world["provinces"][cap].y)))
+		sim2.occup.occupy(fps[0].id, game.player, null, "штурмом")
+		for sid2 in fps[1].subs:
+			if world["subs"][sid2].kind == "village":
+				world["subs"][sid2].occ = game.player
+		var myp: Array = sim2.provinces_of(game.player)
+		sim2.occup.hurt(myp[1], {"houses": 0.7, "market": 0.6, "farms": 0.5})
+		world["subs"][myp[1].city].ruin = 0.8
+		sim2.occup.hurt(myp[2], {"houses": 0.4})
+		myp[2].rebuild = 4
+		sim2.mobil.set_level(game.player, 1)
+		world["nations"][game.player].gold = 3000.0
+		sim2.mobil.mobilize_all(game.player, 20)
+		sim2.mobil.mobilize(game.player, myp[3].id, 3)
+		map._build_palette()
+		map._redraw()
+		dialog.visible = false
+		world["pending"].clear()
+		if OS.has_environment("STOLETIYA_PROV"):
+			_open_panel("province", myp[1].id if OS.get_environment("STOLETIYA_PROV") == "1" else fps[0].id)
+			return
+		if OS.has_environment("STOLETIYA_PEACE"):
+			sim2._war_point(game.player, foe2, 30)
+			_peace_sel = {fps[0].id: true}
+			_peace_dialog(foe2)
+			return
 	if OS.has_environment("STOLETIYA_MODE"):
 		_set_map_mode(OS.get_environment("STOLETIYA_MODE"))
 	if OS.has_environment("STOLETIYA_GUILD"):
@@ -1132,6 +1171,8 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_realm()
 		"army":
 			_panel_army()
+		"mobil":
+			_panel_mobil()
 		"diplomacy":
 			_panel_diplomacy()
 		"economy":
@@ -1616,18 +1657,27 @@ func _panel_province(pid: int) -> void:
 	var sg: Dictionary = game.sim.war.siege_of(pid)
 	if not sg.is_empty():
 		_siege_card(pid, int(sg.owner) == game.player)
+	_war_status_card(pid)
 	if owner == me:
 		var n: Dictionary = world["nations"][me]
-		var rc := _card("Нанять войско")
+		var mo = game.sim.mobil
+		var rc := _card("Призыв из области")
 		var uc := game.sim.unit_cost(me)
-		rc.add_child(_note("Отряд — 1000 воинов, %d монет%s. Людей для найма: %d тыс." % [int(uc), "" if uc <= Sim.UNIT_COST else " (без лошадей дороже)", int(n.manpower)]))
+		rc.add_child(UiTheme.row("Годных к службе", "%.1f тыс." % mo.reserve(p)))
+		rc.add_child(UiTheme.row("Уже призвано", "%.1f тыс." % mo.drawn(p)))
+		rc.add_child(UiTheme.row("Можно призвать сейчас", "%d тыс." % int(mo.available(p))))
+		rc.add_child(_note("Войско собирается в городе области несколько дней (5 тыс. — около %d дн.), стоит %d монет за тысячу. Уровень мобилизации меняют в разделе «Мобилизация»." % [mo.days_for(5, me), int(uc)]))
 		var g := _grid2()
 		rc.add_child(g)
-		for k in [1, 5, 10, 25]:
-			g.add_child(_fit(_btn("+%d тыс. · %d мон." % [k, int(k * uc)], func():
-				var r := game.sim.recruit(me, pid, k)
-				toast(("Нанято: %s." % _men(r.count)) if r.ok else r.why)
-				_after_action(), false, n.gold < uc)))
+		for k in [1, 3, 5, 10]:
+			g.add_child(_fit(_btn("Призвать %d тыс. · %d мон." % [k, int(k * uc)], func():
+				var r: Dictionary = mo.mobilize(me, pid, k)
+				toast(("Сбор начат: %s, будут готовы через %d дн." % [_men(r.count), int(r.days)]) if r.ok else r.why)
+				_after_action(), false, n.gold < uc or mo.available(p) < 1.0)))
+		g.add_child(_fit(_btn("Городское ополчение", func():
+			var r: Dictionary = mo.mobilize(me, pid, 99, true)
+			toast(("Горожане вооружаются: %s за %d дн." % [_men(r.count), int(r.days)]) if r.ok else r.why)
+			_after_action(), false, mo.available(p) < 1.0)))
 		if p.army > 0:
 			var mc := _card("Войско в городе: " + _men(p.army))
 			var g2 := _grid2()
@@ -1968,12 +2018,19 @@ func _panel_army_one(aid: int) -> void:
 		a.path = []
 		_after_action())))
 	var p: Dictionary = world["provinces"][sb.region]
-	if p.owner == game.player and sb.kind == "city" and a.path.is_empty():
-		g.add_child(_fit(_btn("Оставить в городе", func():
+	var mo = game.sim.mobil
+	if p.owner == game.player and sb.kind == "city" and a.path.is_empty() and int(world["nations"][game.player].capital) == p.id and int(p.army) + int(a.units) <= mo.guard_cap(game.player):
+		g.add_child(_fit(_btn("В стражу столицы", func():
 			game.sim.disband_into_city(a)
 			_select_armies([])
 			_close_side()
 			map._redraw())))
+	g.add_child(_fit(_danger(_btn("Распустить по домам", func():
+		var r: Dictionary = mo.demobilize(a)
+		toast("Войско распущено: %s вернутся к работе за два месяца." % _men(int(r.back)))
+		_select_armies([])
+		_close_side()
+		map._redraw()))))
 	side_body.add_child(_note("Чтобы послать войско, нажмите на карту или перетащите фигурку. Чужие земли можно брать только у тех, с кем идёт война, и у вольных племён."))
 
 
@@ -2254,6 +2311,253 @@ func _show_report(r: Dictionary) -> void:
 	if r.notes.size() > 0:
 		dialog_box.add_child(_note("Что решило бой: " + ", ".join(r.notes) + "."))
 	dialog_box.add_child(_btn("Закрыть", func(): dialog.visible = false, true))
+
+
+## Состояние области на войне: кто держит, разрушения, восстановление, управление занятым краем
+func _war_status_card(pid: int) -> void:
+	var p: Dictionary = world["provinces"][pid]
+	var oc = game.sim.occup
+	var me := game.player
+	var c := _card("Состояние: " + String(oc.status(p)))
+	var ctrl := int(oc.controller(p))
+	if ctrl >= 0 and ctrl != int(p.owner):
+		c.add_child(UiTheme.row("Владелец / держит", "%s / %s" % [world["nations"][p.owner].base, world["nations"][ctrl].base]))
+	var lost: float = oc.control_lost(p)
+	if lost > 0.0:
+		c.add_child(UiTheme.row("Под чужим контролем", "%d%% области" % int(lost * 100)))
+	var dmg: Dictionary = p.get("dmg", {})
+	var tot: float = oc.damage(p)
+	c.add_child(UiTheme.row("Разрушения", "%d%%" % int(maxf(tot, game.sim.region_ruin(p)) * 100)))
+	for k in Occup.DMG:
+		if float(dmg.get(k, 0.0)) >= 0.05:
+			c.add_child(UiTheme.row("· " + String(Occup.DMG[k]), "разрушено на %d%%" % int(float(dmg[k]) * 100)))
+	if int(p.get("rebuild", 0)) > 0:
+		c.add_child(_note("Идёт восстановление: ещё %d мес." % int(p.rebuild), Color("#7ee08a")))
+	elif p.owner == me and (tot > 0.02 or game.sim.region_ruin(p) > 0.02):
+		var cost: float = oc.rebuild_cost(p)
+		c.add_child(_btn("Восстановить · %d мон." % int(cost), func():
+			var r: Dictionary = oc.start_rebuild(p)
+			toast("Начали отстраивать: полгода работ." if r.ok else r.why)
+			_refresh_panel(), true, float(world["nations"][me].gold) < cost))
+		c.add_child(_note("Само понемногу отстраивается в мире; за деньги — втрое быстрее. Лес и камень удешевляют работы."))
+	var occ: int = oc.occupied_by(p)
+	if occ == me:
+		c.add_child(UiTheme.row("Сопротивление", "%d из 100" % int(p.get("resist", 0.0))))
+		c.add_child(UiTheme.row("Отряд в городе", _men(int(world["subs"][p.city].get("gar", 0)))))
+		var cur := String(p.get("adm", "temp"))
+		c.add_child(_note("Управление: %s — %s." % [Occup.ADM[cur].name, Occup.ADM[cur].note]))
+		var g := _grid2()
+		c.add_child(g)
+		for k in Occup.ADM:
+			var kk: String = k
+			g.add_child(_fit(_btn(String(Occup.ADM[k].name), func():
+				var r: Dictionary = oc.set_adm(p, kk)
+				if not r.ok:
+					toast(r.why)
+				_refresh_panel(), kk == cur)))
+		c.add_child(_note("Область оккупирована: её доходы частью идут вам, но присоединить её можно только миром."))
+
+
+## Мобилизация: резервы областей, сбор войск, расходы и удар по хозяйству
+func _panel_mobil() -> void:
+	side_title.text = "Мобилизация"
+	var me := game.player
+	var mo = game.sim.mobil
+	var n: Dictionary = world["nations"][me]
+	var eco := game.economy(me)
+	var lvl := int(mo.st(n).level)
+	side_body.add_child(UiTheme.tiles([["Резерв всего", "%d тыс." % int(mo.total_reserve(me))], ["Призвано", "%d тыс." % int(mo.total_drawn(me))], ["Можно призвать", "%d тыс." % int(mo.total_available(me))]]))
+	var lc := _card("Уровень: " + String(Mobil.LEVELS[lvl].name))
+	lc.add_child(_note(String(Mobil.LEVELS[lvl].note)))
+	var lg := _grid2()
+	lc.add_child(lg)
+	for k in Mobil.LEVELS:
+		var kk: int = k
+		lg.add_child(_fit(_btn(String(Mobil.LEVELS[k].name), func():
+			mo.set_level(me, kk)
+			_refresh_panel(), kk == lvl)))
+	lc.add_child(_note("Чем выше уровень, тем больше людей можно призвать и тем быстрее сбор. Полная мобилизация понемногу роняет порядок."))
+	var ec := _card("Влияние на хозяйство")
+	ec.add_child(UiTheme.row("Ушло из хозяйства", "%d%% годных мужчин" % int(float(eco.get("labor_loss", 0.0)) * 100)))
+	ec.add_child(UiTheme.row("Товары и ремёсла", "%+d%%" % int((float(eco.get("mob_goods_k", 1.0)) - 1.0) * 100)))
+	ec.add_child(UiTheme.row("Налоги", "%+d%%" % int((float(eco.get("mob_tax_k", 1.0)) - 1.0) * 100)))
+	ec.add_child(UiTheme.row("Содержание войска", "−%s в год" % _fmt(eco.get("army_upk", 0))))
+	ec.add_child(UiTheme.row("Усталость от войны", "%d из 100" % int(n.get("weary", 0))))
+	ec.add_child(_note("Призванные не пашут и не работают в мастерских: чем больше войско, тем меньше товаров и налогов. Распущенные вернутся к работе за два месяца."))
+	# сбор
+	var qc := _card("Идёт сбор")
+	var q: Array = mo.st(n).queue
+	var soon := 0
+	if q.is_empty():
+		qc.add_child(_note("Сейчас никого не собирают."))
+	for i in q.size():
+		var it: Dictionary = q[i]
+		soon += int(it.units)
+		var ii := i
+		var h := HBoxContainer.new()
+		var l := UiTheme.label("%s: %s%s, ещё %d дн." % [world["provinces"][int(it.pid)].name, _men(int(it.units)), " (ополчение)" if it.get("militia", false) else "", int(it.left)], 13)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		h.add_child(_btn("Отменить", func():
+			mo.cancel(me, ii)
+			_refresh_panel()))
+		qc.add_child(h)
+	if soon > 0:
+		qc.add_child(UiTheme.row("Будет готово", "%d тыс. (вместе с войском — %d тыс.)" % [soon, game.sim.strength(me) + soon]))
+	# по всей стране
+	var ac := _card("Призыв по всей стране")
+	var uc := game.sim.unit_cost(me)
+	ac.add_child(_note("Люди собираются из всех областей поровну их резервам и идут в столицу. 10 тыс. — около %d дн., %d монет." % [mo.days_for(5, me), int(10 * uc)]))
+	var ag := _grid2()
+	ac.add_child(ag)
+	for k in [5, 10, 20, 40]:
+		var kk: int = k
+		ag.add_child(_fit(_btn("Призвать %d тыс. · %d мон." % [k, int(k * uc)], func():
+			var r: Dictionary = mo.mobilize_all(me, kk)
+			toast(("Сбор начат: %s." % _men(int(r.count))) if r.ok else r.why)
+			_refresh_panel(), false, float(n.gold) < uc * 2)))
+	# стража
+	var cp: Dictionary = world["provinces"][int(n.capital)]
+	var gc := _card("Стража столицы")
+	gc.add_child(UiTheme.row("В столице", "%s из %d тыс." % [_men(int(cp.army)), mo.guard_cap(me)]))
+	gc.add_child(_note("Постоянный небольшой отряд: против разбойников, для вольных земель и вольных городов. Больше войска в городах не держат — его собирают мобилизацией."))
+	gc.add_child(_btn("Нанять в стражу 1 тыс. · %d мон." % int(uc * 1.2), func():
+		var r: Dictionary = mo.hire_guard(me, 1)
+		toast("Стража пополнена." if r.ok else r.why)
+		_refresh_panel(), false, int(cp.army) >= mo.guard_cap(me)))
+	# демобилизация
+	var dc := _card("Демобилизация")
+	var idle: Array = game.sim.armies_of(me).filter(func(a): return a.path.is_empty() and int(a.get("siege", -1)) < 0)
+	dc.add_child(_note("Распущенные идут домой два месяца; около десятой части — раненые и погибшие в пути, наёмники просто уходят."))
+	dc.add_child(_danger(_btn("Распустить все стоящие войска (%d тыс.)" % idle.reduce(func(s2, a): return s2 + int(a.units), 0), func():
+		for a in idle:
+			mo.demobilize(a)
+		toast("Войска распущены по домам.")
+		_after_action(), false, idle.is_empty())))
+	var rt: Array = mo.st(n).ret
+	if rt.size() > 0:
+		dc.add_child(UiTheme.row("Возвращаются домой", "%d тыс." % rt.reduce(func(s2, r): return s2 + int(r.units), 0)))
+	# по областям
+	var tc := _card("Резервы областей")
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 10)
+	tc.add_child(grid)
+	for hdr in ["Область", "Годных", "Призвано", "Можно"]:
+		grid.add_child(UiTheme.label(hdr, 12, UiTheme.MUTED))
+	var provs: Array = game.sim.provinces_of(me)
+	provs.sort_custom(func(a, b): return mo.available(a) > mo.available(b))
+	for pp in provs:
+		var pid: int = pp.id
+		var nb := _btn(String(pp.name), func(): _open_panel("province", pid, true))
+		nb.flat = true
+		grid.add_child(nb)
+		grid.add_child(UiTheme.label("%.1f" % mo.reserve(pp), 13))
+		grid.add_child(UiTheme.label("%.1f" % mo.drawn(pp), 13))
+		grid.add_child(UiTheme.label("%d" % int(mo.available(pp)), 13, UiTheme.TEXT if mo.available(pp) >= 1 else UiTheme.MUTED))
+	tc.add_child(_note("Карту резервов показывает режим карты «Мобилизация»."))
+
+
+## Мирные переговоры: игрок выбирает отдельные области, контрибуцию и вассалитет; видно цену и вероятность согласия
+var _peace_sel := {}
+var _peace_rep := 0
+var _peace_vassal := false
+
+
+func _peace_dialog(foe: int) -> void:
+	var me := game.player
+	var sim := game.sim
+	var oc = sim.occup
+	game.paused = true
+	_open_dialog("Переговоры: " + String(world["nations"][foe].name))
+	var my_pts: int = oc.available_pts(me, foe)
+	var their_pts: int = oc.available_pts(foe, me)
+	var info := GridContainer.new()
+	info.columns = 3
+	info.add_theme_constant_override("h_separation", 16)
+	for row in [["", "Вы", String(world["nations"][foe].base)], ["Очки войны", str(maxi(0, sim.war_score(me, foe))), str(maxi(0, sim.war_score(foe, me)))],
+			["Можно потребовать", str(my_pts), str(their_pts)], ["Усталость", str(int(world["nations"][me].weary)), str(int(world["nations"][foe].weary))],
+			["Войско", "%d тыс." % sim.strength(me), "%d тыс." % sim.strength(foe)],
+			["Занято городов", str(sim.provinces_of(foe).filter(func(q): return oc.occupied_by(q) == me).size()), str(sim.provinces_of(me).filter(func(q): return oc.occupied_by(q) == foe).size())]]:
+		for x in row:
+			info.add_child(UiTheme.label(x, 13))
+	dialog_box.add_child(info)
+	dialog_box.add_child(_note("Отметьте области, которые хотите получить. Занятые вами — вдвое дешевле. Можно взять и часть земель страны, не занимая всё."))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(560, 230)
+	var lst := VBoxContainer.new()
+	sc.add_child(lst)
+	dialog_box.add_child(sc)
+	var provs: Array = sim.provinces_of(foe)
+	provs.sort_custom(func(a, b): return int(oc.occupied_by(a) == me) > int(oc.occupied_by(b) == me) or (oc.occupied_by(a) == oc.occupied_by(b) and oc.demand_cost(a.id, me) < oc.demand_cost(b.id, me)))
+	var total_l := UiTheme.label("", 14, Color("#f5c518"))
+	var upd := func():
+		var t := {"provs": _peace_sel.keys(), "rep": _peace_rep, "vassal": _peace_vassal}
+		var c: int = oc.treaty_cost(me, foe, t)
+		var ch: float = oc.accept_chance(me, foe, c)
+		total_l.text = "Требования: %d очков из %d · согласятся с вероятностью %d%%" % [c, my_pts, int(ch * 100)]
+	for pp in provs:
+		var pid: int = pp.id
+		var cb := CheckBox.new()
+		var tag := " · занята вами" if oc.occupied_by(pp) == me else (" · столица" if int(world["nations"][foe].capital) == pid else "")
+		cb.text = "%s — %d очк. (развитие %d, стены %d)%s" % [pp.name, oc.demand_cost(pid, me), int(pp.dev), int(pp.fort), tag]
+		cb.button_pressed = _peace_sel.has(pid)
+		cb.add_theme_font_size_override("font_size", 13)
+		cb.toggled.connect(func(on):
+			if on:
+				_peace_sel[pid] = true
+			else:
+				_peace_sel.erase(pid)
+			upd.call())
+		lst.add_child(cb)
+	var rh := HBoxContainer.new()
+	rh.add_child(UiTheme.label("Контрибуция:", 13))
+	for m in [0, 12, 24, 36]:
+		var mm: int = m
+		var b := _btn("нет" if m == 0 else "%d мес." % m, func():
+			_peace_rep = mm
+			_peace_dialog(foe), mm == _peace_rep)
+		b.autowrap_mode = TextServer.AUTOWRAP_OFF
+		b.custom_minimum_size = Vector2(78, 30)
+		rh.add_child(b)
+	dialog_box.add_child(rh)
+	if foe != me and sim.provinces_of(foe).size() <= 6:
+		var vc := CheckBox.new()
+		vc.text = "Сделать страну вассалом"
+		vc.button_pressed = _peace_vassal
+		vc.toggled.connect(func(on):
+			_peace_vassal = on
+			upd.call())
+		dialog_box.add_child(vc)
+	dialog_box.add_child(total_l)
+	upd.call()
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	h.add_child(_fit(_btn("Предложить мир", func():
+		var t := {"provs": _peace_sel.keys(), "rep": _peace_rep, "vassal": _peace_vassal}
+		var c: int = oc.treaty_cost(me, foe, t)
+		var ch: float = oc.accept_chance(me, foe, c)
+		if randf() < ch:
+			oc.apply_treaty(me, foe, t)
+			toast("Мир подписан на ваших условиях.")
+			_peace_sel.clear()
+			_peace_rep = 0
+			_peace_vassal = false
+			dialog.visible = false
+			_after_action()
+		else:
+			toast("Они отказались: условия слишком тяжелы для их положения.")
+			game.sim.add_rel(me, foe, -3), true)))
+	h.add_child(_fit(_btn("Белый мир", func():
+		if randf() < oc.accept_chance(me, foe, 0):
+			game.sim.make_peace(me, foe, true)
+			toast("Мир без условий.")
+			dialog.visible = false
+			_after_action()
+		else:
+			toast("Они не хотят мира без условий."))))
+	h.add_child(_fit(_btn("Закрыть", func(): dialog.visible = false)))
+	dialog_box.add_child(h)
 
 
 func _panel_army() -> void:
@@ -3519,7 +3823,8 @@ func _panel_nation(id: int) -> void:
 		c.add_child(UiTheme.row("Ход войны", how))
 		var pc := _card("Мирные переговоры")
 		pc.add_child(_note("Идёт война. Пока она не кончится, возможен только мир."))
-		pc.add_child(PixelIcons.on(_btn("Предложить мир", func(): _propose("peace", id), true), "peace"))
+		pc.add_child(PixelIcons.on(_btn("Переговоры: выбрать условия", func(): _peace_dialog(id), true), "peace"))
+		pc.add_child(_btn("Предложить мир (условия по очкам войны)", func(): _propose("peace", id)))
 		var sc := _card("Шпионы на войне")
 		_spy_box(sc, id)
 		var price := sim.peace_price(me, id)
@@ -3695,6 +4000,10 @@ func _show_pending() -> void:
 		var cr2 = game.sim.court
 		var f: Dictionary = cr2.faction_by_id(int(r.fid))
 		texts["faction"] = ": " + (cr2.faction_text(f) if not f.is_empty() else "клика распалась.")
+	if r.type == "capit":
+		var tm: Dictionary = r.get("terms", {})
+		var nm: Array = tm.get("provs", []).map(func(q): return world["provinces"][int(q)].name)
+		texts["capit"] = "капитулирует и просит мира. Условия: %s%s." % [("вам отходят " + ", ".join(nm)) if nm.size() > 0 else "земель не отдаёт", (", контрибуция на %d мес." % int(tm.get("rep", 0))) if int(tm.get("rep", 0)) > 0 else ""]
 	if r.type == "econ_demand":
 		texts["econ_demand"] = "пользуется тем, что вы много торгуете с ней, и требует %d монет и снятия пошлин с её купцов. Если откажете, она объявит эмбарго или торговую войну." % int(r.get("amount", 0))
 	if r.type == "invest":
@@ -3817,6 +4126,11 @@ func _on_sim_event(kind: String, data: Dictionary) -> void:
 				toast("Взята провинция %s." % world["provinces"][data.pid].name)
 			elif data.from == me:
 				toast("Враг взял вашу провинцию %s!" % world["provinces"][data.pid].name)
+		"occupied":
+			if data.by == me:
+				toast("Занят город области %s. Она отойдёт к вам только по мирному договору." % world["provinces"][data.pid].name)
+			elif data.from == me:
+				toast("Враг занял город области %s!" % world["provinces"][data.pid].name)
 		"repelled":
 			if data.att == me:
 				toast("Штурм %s отбит." % world["provinces"][data.pid].name)
@@ -5222,7 +5536,7 @@ func _nation_faith_box(box: VBoxContainer, id: int) -> void:
 ## Разделы левого меню: [ключ, название, значок]. "-" — разделитель
 const NAV := [
 	["overview", "Обзор государства", "realm"], ["economy", "Экономика", "economy"], ["market", "Торговля", "trade"],
-	["provinces", "Провинции", "region"], ["build", "Строительство", "build"], ["army", "Армия", "army_tab"],
+	["provinces", "Провинции", "region"], ["build", "Строительство", "build"], ["army", "Армия", "army_tab"], ["mobil", "Мобилизация", "war"],
 	["fleet", "Флот", "ships"], ["diplomacy", "Дипломатия", "diplomacy"], ["vassals", "Вассалы", "est_nobles"],
 	["dynasty", "Династия", "marriage"], ["politics", "Внутренняя политика", "order"], ["religion", "Религия", "monastery"],
 	["culture", "Культура", "people"], ["population", "Население", "people"], ["tech", "Технологии", "university"],
@@ -5564,7 +5878,7 @@ func _nav_go(key: String) -> void:
 		"settings":
 			_show_settings()
 			return
-		"overview", "provinces", "fleet", "population", "intel", "notifs":
+		"overview", "provinces", "fleet", "population", "intel", "notifs", "mobil":
 			_open_panel(key)
 			return
 	if NAV_PANEL.has(key):

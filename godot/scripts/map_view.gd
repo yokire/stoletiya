@@ -599,7 +599,7 @@ func _process(_delta: float) -> void:
 			_light_dirty = false
 			_build_light()
 		_bench_add("borders_us", Time.get_ticks_usec() - _tb)
-	if game and (not game.paused or show_routes):
+	if game and not game.paused:
 		_redraw_dyn()
 	# раз в месяц режим карты перекрашивается
 	if map_mode != "" and game and int(world.get("turn", 0)) != _mode_turn:
@@ -1997,6 +1997,9 @@ static func _preload_art() -> void:
 			_art("settle/%s_%s_m" % [kd, st])
 	for i in 6:
 		_art("peaks/peak_%d" % i)
+	for c in ["cog", "barge", "cart", "camel"]:
+		_art("convoy/" + c)
+		_art("convoy/%s_m" % c)
 
 
 ## Когда видно поселение: [начало появления, полная видимость] по приближению
@@ -2048,6 +2051,7 @@ func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int)
 	mod.a = _settle_a
 	var r := Rect2(Vector2(-sz.x / 2, -sz.y * 0.82), sz)
 	ci.draw_texture_rect(tex, r, false, mod)
+	_draw_damage(ci, sb, p, sz)
 	if _settle_a > 0.6:
 		var fy: float = {"capital": 0.7, "fortress": 0.58, "city": 0.42, "port": 0.42, "town": 0.3, "village": 0.0}[kind]
 		_settlement_flag(ci, sb, p, owner, Vector2(sz.x * 0.04, -sz.y * float(fy)), sz.y * 0.12)
@@ -2055,6 +2059,47 @@ func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int)
 		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
 		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
 	return true
+
+
+## Следы войны на поселении: копоть, развалины, дым и огонь; при восстановлении — леса и кран
+func _draw_damage(ci: CanvasItem, sb: Dictionary, p: Dictionary, sz: Vector2) -> void:
+	var ruin: float = float(sb.get("ruin", 0.0))
+	if sb.kind == "city":
+		ruin = maxf(ruin, game.sim.occup.damage(p))
+	var rb := int(p.get("rebuild", 0)) > 0
+	if ruin < 0.08 and not rb:
+		return
+	var a := _settle_a
+	var seed := int(sb.id) * 13
+	var n := 2 + int(ruin * 4.0)
+	for i in n:
+		var o := Vector2(((seed + i * 37) % 100) / 100.0 - 0.5, ((seed + i * 59) % 100) / 100.0 - 0.5) * Vector2(sz.x * 0.6, sz.y * 0.25) + Vector2(0, -sz.y * 0.22)
+		ci.draw_colored_polygon(_ell(o, sz.x * 0.09, sz.x * 0.045, 12), Color(0.08, 0.06, 0.05, 0.45 * ruin * a))
+		if ruin > 0.3 and i % 2 == 0:
+			# обломки
+			ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-2, 1), o + Vector2(0, -1.6), o + Vector2(2.2, 0.8)]), Color(0.45, 0.4, 0.36, 0.9 * a))
+	if ruin > 0.45 and not rb:
+		# дым над разорённым городом
+		for j in 4:
+			var c := Vector2(sz.x * 0.08 + j * 1.2, -sz.y * 0.35 - j * sz.y * 0.09)
+			ci.draw_circle(c, sz.x * (0.05 + j * 0.02), Color(0.3, 0.29, 0.28, (0.45 - j * 0.08) * a))
+	if (ruin > 0.6 or not game.sim.war.siege_of(p.id).is_empty()) and sb.kind == "city" and not rb:
+		# огонь: красные языки
+		for j in 3:
+			var f := Vector2((j - 1) * sz.x * 0.12, -sz.y * 0.2 - (j % 2) * 2.0)
+			ci.draw_colored_polygon(PackedVector2Array([f + Vector2(-1.6, 0), f + Vector2(0, -4.5), f + Vector2(1.6, 0)]), Color(0.95, 0.35, 0.1, 0.9 * a))
+			ci.draw_colored_polygon(PackedVector2Array([f + Vector2(-0.8, 0), f + Vector2(0, -2.6), f + Vector2(0.8, 0)]), Color(1.0, 0.85, 0.3, 0.95 * a))
+	if rb:
+		# строительные леса и кран
+		var b := Vector2(-sz.x * 0.18, -sz.y * 0.2)
+		var wood := Color(0.55, 0.38, 0.2, 0.95 * a)
+		for x in 3:
+			ci.draw_line(b + Vector2(x * 3.0, 0), b + Vector2(x * 3.0, -8), wood, 0.7)
+		for y in 3:
+			ci.draw_line(b + Vector2(0, -y * 3.0), b + Vector2(6, -y * 3.0), wood, 0.6)
+		ci.draw_line(b + Vector2(10, 0), b + Vector2(10, -12), wood, 0.8)
+		ci.draw_line(b + Vector2(6, -12), b + Vector2(16, -12), wood, 0.8)
+		ci.draw_line(b + Vector2(15, -12), b + Vector2(15, -7), Color(0.2, 0.15, 0.1, 0.8 * a), 0.5)
 
 
 static var _militia := []
@@ -2598,7 +2643,28 @@ func _toy_rider(ci: CanvasItem, o: Vector2, col: Color, c2: Color, cult: String,
 ## Свои пути видны всегда, чужие — только самые оживлённые. Море — синие линии и корабли,
 ## река — бирюзовые и барки, суша — бурые пунктиры и караваны (верблюды у южных народов, повозки у рыцарей).
 ## Проливы на путях отмечены цепью между башен и флагом хозяина.
-const ROUTE_COL := {"sea": Color(0.3, 0.6, 0.95), "river": Color(0.3, 0.82, 0.78), "land": Color(0.86, 0.62, 0.3)}
+## Скорость караванов, точек карты за игровой час (войска идут около 9)
+const CONVOY_SPEED := {"land": 4.0, "river": 5.0, "sea": 7.0}
+
+
+func _game_hours() -> float:
+	if not game:
+		return 0.0
+	return (((float(game.year) * 12.0 + game.month) * Game.MONTH_DAYS + game.day) * 24.0 + game.hour + game.hour_fraction())
+
+
+func _dotted(ci: CanvasItem, pts: PackedVector2Array, acc: PackedFloat32Array, col: Color, r: float, step: float) -> void:
+	var d := step * 0.5
+	var i := 1
+	while i < pts.size():
+		while d <= acc[i]:
+			var seg := maxf(0.0001, acc[i] - acc[i - 1])
+			ci.draw_circle(pts[i - 1].lerp(pts[i], (d - acc[i - 1]) / seg), r * 0.5, col)
+			d += step
+		i += 1
+
+
+const ROUTE_COL := {"sea": Color(0.85, 0.92, 1.0), "river": Color(0.35, 0.7, 0.82), "land": Color(0.9, 0.74, 0.46)}
 
 
 func _route_line(rk: String, r: Dictionary) -> Array:
@@ -2663,13 +2729,18 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 			continue
 		var col: Color = ROUTE_COL.get(r.mode, Color.WHITE)
 		var share := sqrt(fl / top)
-		var wdt := (1.2 + 2.6 * share) * k
-		var a := 0.95 if mine else 0.5
-		ci.draw_polyline(pts, Color(0.08, 0.05, 0.02, 0.5 * a), wdt + 2.0 * k, true)
+		var wdt := (0.9 + 1.7 * share) * k
+		var a := 0.9 if mine else 0.45
 		if r.mode == "land":
-			_dashed(ci, pts, Color(col, a), wdt, 7.0 * k)
+			# дорога: тёмная обочина и светлая колея пунктиром
+			ci.draw_polyline(pts, Color(0.2, 0.13, 0.06, 0.55 * a), wdt + 1.8 * k, true)
+			_dashed(ci, pts, Color(col, a), wdt, 6.0 * k)
+		elif r.mode == "river":
+			ci.draw_polyline(pts, Color(0.06, 0.1, 0.12, 0.35 * a), wdt + 1.4 * k, true)
+			ci.draw_polyline(pts, Color(col, a * 0.9), wdt, true)
 		else:
-			ci.draw_polyline(pts, Color(col, a), wdt, true)
+			# морской путь: светлые точки, как на лоции
+			_dotted(ci, pts, L[1], Color(0.92, 0.96, 1.0, 0.75 * a), (1.0 + 1.1 * share) * k, 7.0 * k)
 		for st in r.get("straits", []):
 			used_st[st] = true
 		if fl > 0.0 or mine:
@@ -2682,30 +2753,32 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		var total := acc[acc.size() - 1]
 		if total < 1.0:
 			continue
-		var n := 1 + int(round(3.0 * float(it[2]) / top))
-		var ic := "route_ship"
+		var n := 1 + int(round(2.0 * float(it[2]) / top))
+		var ic := "cog"
 		if r.mode == "river":
-			ic = "route_barge"
+			ic = "barge"
 		elif r.mode == "land":
 			var st_a := PixelTroops.style_of(world["nations"][r.a])
-			ic = "route_camel" if st_a == "arabs" or st_a == "nomads" else "route_cart"
-		var tex := PixelIcons.tex(ic)
-		var sz := 22.0 * k * clampf(_zoom() / 2.0, 0.8, 1.4)
+			ic = "camel" if st_a == "arabs" or st_a == "nomads" else "cart"
+		# караваны идут по игровому времени, как войска: на паузе стоят, на скорости ×5 идут быстрее
+		var spd: float = CONVOY_SPEED.get(r.mode, 5.0)
+		var gh := _game_hours()
+		var hsz := 22.0 * k * clampf(_zoom() / 2.0, 0.9, 1.6)
+		var seed := float(hash(r.a * 977 + r.b)) * 0.001
 		for i in n:
 			var back := i % 2 == 1
-			var f := fmod(t * 40.0 * k / total + float(i) / n, 1.0)
-			var d := (1.0 - f if back else f) * total
+			var d0 := fmod(gh * spd + seed + total * float(i) / n, total)
+			var d := total - d0 if back else d0
 			var pa := _along(pts, acc, d)
 			var pos: Vector2 = pa[0]
 			if not view.grow(20 * k).has_point(pos):
 				continue
 			var dir: Vector2 = pa[1] * (-1.0 if back else 1.0)
-			var flip := dir.x < 0
-			var rr := Rect2(pos - Vector2(sz / 2, sz * 0.8), Vector2(sz, sz))
-			if flip:
-				ci.draw_texture_rect(tex, Rect2(rr.position + Vector2(sz, 0), Vector2(-sz, sz)), false)
-			else:
-				ci.draw_texture_rect(tex, rr, false)
+			var tex := _art("convoy/%s%s" % [ic, "_m" if dir.x < 0 else ""])
+			if not tex:
+				continue
+			var sz := Vector2(tex.get_width(), tex.get_height()) * (hsz / float(tex.get_height()))
+			ci.draw_texture_rect(tex, Rect2(pos - Vector2(sz.x / 2, sz.y * 0.85), sz), false)
 	# проливы с хозяевами
 	for sid in used_st:
 		var st: Dictionary = sim.straits[sid]
@@ -2751,6 +2824,7 @@ const MODES := [
 	["strategy", "Замыслы стран", "strategy"], ["prices", "Рост цен", "prices"], ["resources", "Ресурсы", "ore"],
 	["feudal", "Феодальные владения", "est_nobles"], ["religion", "Религии мира", "monastery"], ["culture", "Народы мира", "people"],
 	["military", "Военная карта", "war"], ["infra", "Инфраструктура", "build"],
+	["mobil", "Мобилизация и резервы", "army_tab"], ["occup", "Оккупация и контроль", "war"], ["ruin", "Разрушения и восстановление", "build"],
 ]
 const FEUD_CROWN := Color(0.98, 0.9, 0.55, 0.85)
 const FEUD_FACTION := Color(0.95, 0.5, 0.12, 0.85)
@@ -2829,6 +2903,45 @@ func mode_color(pid: int, o: int) -> Color:
 	var top := float(_mode_cache.get("top", 1.0))
 	var none := Color(0.2, 0.18, 0.15, 0.55)
 	match map_mode:
+		"mobil":
+			if o < 0:
+				return none
+			var mo = game.sim.mobil
+			var res: float = mo.reserve(p)
+			if res <= 0.01:
+				return none
+			if int(world["subs"][p.city].occ) >= 0:
+				return Color(0.35, 0.32, 0.3, 0.7)
+			# зелёный — резерв нетронут, жёлтый — половина призвана, красный — пусто
+			return ramp(clampf(1.0 - mo.drawn(p) / res, 0.0, 1.0))
+		"occup":
+			var oc = game.sim.occup
+			var st: String = oc.status(p)
+			if o < 0:
+				return none
+			match st:
+				"оккупирована":
+					var by: Color = world["nations"][oc.occupied_by(p)]["color"]
+					return Color(by, 0.8)
+				"осаждается":
+					return Color(0.95, 0.5, 0.1, 0.8)
+				"в зоне боёв":
+					return Color(0.95, 0.85, 0.25, 0.75)
+				"передана по миру":
+					return Color(0.6, 0.35, 0.85, 0.75)
+				"мятеж":
+					return Color(0.6, 0.05, 0.4, 0.8)
+			var nc: Color = world["nations"][o]["color"]
+			return Color(nc.lerp(Color(0.6, 0.6, 0.6), 0.5), 0.55)
+		"ruin":
+			if o < 0:
+				return none
+			var d: float = maxf(game.sim.occup.damage(p), game.sim.region_ruin(p))
+			if int(p.get("rebuild", 0)) > 0:
+				return Color(0.3, 0.75, 0.9, 0.8)
+			if d < 0.02:
+				return Color(0.45, 0.6, 0.4, 0.5)
+			return Color(0.95, 0.85, 0.35).lerp(Color(0.75, 0.08, 0.05), clampf(d * 1.6, 0.0, 1.0)) * Color(1, 1, 1, 0.82)
 		"wealth":
 			if o < 0:
 				return none
@@ -2955,6 +3068,12 @@ func mode_color(pid: int, o: int) -> Color:
 ## Подпись к режиму: [[цвет, текст], ...]
 func mode_legend() -> Array:
 	match map_mode:
+		"mobil":
+			return [[ramp(1.0), "резерв нетронут"], [ramp(0.5), "половина призвана"], [ramp(0.0), "некого призывать"], [Color(0.35, 0.32, 0.3), "город занят врагом"]]
+		"occup":
+			return [[Color(0.6, 0.6, 0.6), "под контролем владельца"], [Color(0.95, 0.85, 0.25), "в зоне боёв (заняты деревни)"], [Color(0.95, 0.5, 0.1), "осаждается"], [Color(0.85, 0.2, 0.2), "оккупирована (цвет оккупанта)"], [Color(0.6, 0.35, 0.85), "передана по миру"], [Color(0.6, 0.05, 0.4), "мятеж"]]
+		"ruin":
+			return [[Color(0.45, 0.6, 0.4), "цела"], [Color(0.95, 0.85, 0.35), "лёгкие разрушения"], [Color(0.75, 0.08, 0.05), "разорена"], [Color(0.3, 0.75, 0.9), "идёт восстановление"]]
 		"wealth", "pop", "trade":
 			return [[ramp(0.0), "мало"], [ramp(0.5), "средне"], [ramp(1.0), "больше всех"]]
 		"loyalty":

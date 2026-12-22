@@ -561,7 +561,15 @@ func walls_eff(p: Dictionary) -> float:
 
 func siege_def(p: Dictionary) -> float:
 	var o: int = p.owner
-	return float(p.army) * (1.0 + walls_eff(p) * 0.3 + float(sim.TERRAIN_DEF[p.terrain])) * sim.army_bonus(o) * sim.faith.holy_def(p) + (1.0 if o < 0 else 0.0)
+	return (float(p.army) + sim.city_militia(p) * s_food(p)) * (1.0 + walls_eff(p) * 0.3 + float(sim.TERRAIN_DEF[p.terrain])) * sim.army_bonus(o) * sim.faith.holy_def(p) + (1.0 if o < 0 else 0.0)
+
+
+## Голодное ополчение слабеет: доля хлеба в осаждённом городе
+func s_food(p: Dictionary) -> float:
+	var s := siege_of(p.id)
+	if s.is_empty():
+		return 1.0
+	return clampf(0.3 + 0.7 * float(s.food) / maxf(1.0, float(s.food0)), 0.3, 1.0)
 
 
 func siege_att(pid: int) -> float:
@@ -609,11 +617,12 @@ func assault(pid: int) -> Dictionary:
 			a.exp = minf(100, float(a.exp) + 8)
 		end_siege(pid, "")
 		var o: int = p.owner
-		sim.capture(pid, owner)
-		sim.add_log("%s взяла штурмом %s." % [w["nations"][owner].name, where], "war", [owner, o])
 		if o >= 0:
-			sim._war_point(owner, o, 5)
-		sim.event.emit("captured", {"pid": pid, "by": owner, "from": o})
+			sim.occup.take_city(pid, owner, bs[0] if bs.size() > 0 else null, "штурмом")
+		else:
+			sim.capture(pid, owner)
+			sim.add_log("%s взяла штурмом %s." % [w["nations"][owner].name, where], "war", [owner, o])
+			sim.event.emit("captured", {"pid": pid, "by": owner, "from": o})
 	else:
 		p.army = maxi(0, int(p.army) - int(round(float(p.army) * (att / maxf(def, 1.0)) * 0.4)))
 		for a in bs:
@@ -651,14 +660,16 @@ func offer_surrender(pid: int) -> Dictionary:
 func _surrender(p: Dictionary, s: Dictionary, how: String) -> void:
 	var owner := int(s.owner)
 	var o: int = p.owner
-	for a in besiegers(p.id):
+	var bs := besiegers(p.id)
+	for a in bs:
 		a.siege = -1
 	end_siege(p.id, "")
-	sim.capture(p.id, owner)
-	sim.add_log("%s: гарнизон %s. Город перешёл к стране %s." % [p.name, how, w["nations"][owner].name], "war", [owner, o])
+	sim.add_log("%s: гарнизон %s." % [p.name, how], "war", [owner, o])
 	if o >= 0:
-		sim._war_point(owner, o, 4)
-	sim.event.emit("captured", {"pid": p.id, "by": owner, "from": o})
+		sim.occup.take_city(p.id, owner, bs[0] if bs.size() > 0 else null, "сдачей")
+	else:
+		sim.capture(p.id, owner)
+		sim.event.emit("captured", {"pid": p.id, "by": owner, "from": o})
 
 
 func end_siege(pid: int, why: String) -> void:
@@ -687,6 +698,8 @@ func day() -> void:
 			continue
 		s.days = int(s.days) + 1
 		s.food = maxf(0.0, float(s.food) - 1.0)
+		if int(s.days) % 10 == 0:
+			sim.occup.hurt(p, {"farms": 0.04, "stores": 0.04, "castle": 0.02 * float(s.equip.size())})
 		var eng := 0.0
 		var gs := 0.0
 		for a in bs:

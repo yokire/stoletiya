@@ -1892,6 +1892,12 @@ func offer_vassalage(a: int, b: int) -> Dictionary:
 	var ok := vassalage_ok(a, b)
 	if not ok.ok:
 		return ok
+	vassalize(a, b)
+	return {"ok": true}
+
+
+## Страна b становится вассалом страны a (присяга или условие мирного договора)
+func vassalize(a: int, b: int) -> void:
 	var nb: Dictionary = w["nations"][b]
 	var rb := ruler_of(b)
 	var regs: Array = sim.provinces_of(b).map(func(p): return p.id)
@@ -1909,7 +1915,6 @@ func offer_vassalage(a: int, b: int) -> Dictionary:
 	v.tax = float(CONTRACTS.free.tax)
 	v.levy = float(CONTRACTS.free.levy)
 	sim.add_log("%s принесла присягу: %s стал вассалом страны %s." % [name_b, full_name(rb), na.name], "ruler", [a, b])
-	return {"ok": true}
 
 
 # ---------- Клики и гражданские войны ----------
