@@ -3590,7 +3590,7 @@ func to_save() -> Dictionary:
 		"nations": nations, "provinces": provs, "occ": occ, "armies": w["armies"], "next_army": w["next_army"],
 		"rel": w["rel"], "wars": w["wars"], "allies": w["allies"], "naps": w["naps"], "truces": w["truces"],
 		"trades": w["trades"], "pending": w["pending"], "log": w["log"], "log_total": w["log_total"], "turn": w["turn"],
-		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"],
+		"explored": Array(w["explored"]), "known": Array(w["known"]), "spy_ops": w["spy_ops"], "tut": w.get("tut", {}),
 		"blocs": w.get("blocs", []), "ruins": ruins, "bld": _save_bld(),
 		"market": w.get("market", {}), "prices": w.get("prices", {}), "embargo": w.get("embargo", {}),
 		"unions": w.get("unions", []), "shocks": w.get("shocks", []),
@@ -3671,6 +3671,8 @@ func apply_save(s: Dictionary) -> void:
 			w["explored"] = exp
 			w["known"] = known
 	w["spy_ops"] = s.get("spy_ops", [])
+	if s.has("tut") and typeof(s.tut) == TYPE_DICTIONARY and not s.tut.is_empty():
+		w["tut"] = {"step": int(s.tut.get("step", 0)), "skip": bool(s.tut.get("skip", false)), "tier": int(s.tut.get("tier", 3))}
 	routes.clear()
 	w["investments"] = []
 	for iv in s.get("investments", []):

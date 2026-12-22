@@ -33,6 +33,8 @@ var dialog: Control
 var dialog_box: VBoxContainer
 var toast_lbl: Label
 var hint_lbl: Label
+var tut: Tutorial
+var simple_nav := true      # сложные разделы меню открываются постепенно
 var atmo: ColorRect
 
 var mode := "menu"
@@ -390,6 +392,13 @@ func _self_test() -> void:
 						game.sim.order_move(aa, nb[0])
 			game.paused = false
 	var what := OS.get_environment("STOLETIYA_PANEL")
+	if OS.has_environment("STOLETIYA_TUT"):
+		var tv := OS.get_environment("STOLETIYA_TUT")
+		if tv.begins_with("tier"):
+			tut.show_tier(int(tv.substr(4)))
+		else:
+			tut._state().step = int(tv)
+			tut.show_step()
 	if what == "fog":
 		_select_armies([])
 		var far := -1
@@ -1051,6 +1060,9 @@ func _build_ui() -> void:
 	dialog = _overlay()
 	dialog_box = dialog.get_meta("box")
 	dialog.visible = false
+	tut = Tutorial.new().setup(self)
+	ui.add_child(tut)
+	ui.move_child(tut, dialog.get_index())
 
 
 func _overlay() -> Control:
@@ -1223,6 +1235,8 @@ func _show_menu() -> void:
 	side.visible = false
 	hint_lbl.text = ""
 	dialog.visible = false
+	if tut:
+		tut.visible = false
 	menu.visible = true
 	_clear(menu_box)
 	menu_box.add_theme_constant_override("separation", 12)
@@ -1493,6 +1507,7 @@ func _show_pick_panel() -> void:
 
 func _begin_play() -> void:
 	game.player = pick_nation
+	world["tut"] = Tutorial.fresh()
 	_enter_play()
 	toast("Время на паузе. Нажмите 1×, чтобы оно пошло.")
 
@@ -1530,7 +1545,23 @@ func _enter_play() -> void:
 		if mm != "" and MapView.MODES.any(func(x): return x[0] == mm):
 			_set_map_mode(mm)
 	_update_hud()
+	_apply_tiers(false)
+	tut.show_step()
 	_save_game()
+
+
+## Простой режим: сложные разделы меню открываются по годам игры
+func _apply_tiers(announce: bool) -> void:
+	if not game or game.player < 0 or not tut:
+		return
+	var st: Dictionary = tut._state()
+	var t := clampi(int(world.get("turn", 0)) / 12, 0, 3)
+	if t > int(st.tier):
+		st.tier = t
+		if announce and simple_nav:
+			tut.show_tier(t)
+	for k in nav_btns:
+		(nav_btns[k] as Button).visible = not simple_nav or int(Tutorial.TIER.get(k, 0)) <= int(st.tier)
 
 
 # ---------- Боковая панель ----------
@@ -4573,6 +4604,7 @@ func _on_hour() -> void:
 func _on_month() -> void:
 	if mode == "play":
 		_monitors()
+		_apply_tiers(true)
 	_update_hud()
 	_refresh_panel()
 	_save_game()
@@ -6083,6 +6115,7 @@ func _settings_load() -> void:
 	goods_sort = String(cf.get_value("ui", "goods_sort", "name"))
 	goods_cat = int(cf.get_value("ui", "goods_cat", -1))
 	prov_sort = String(cf.get_value("ui", "prov_sort", "dev"))
+	simple_nav = bool(cf.get_value("ui", "simple_nav", true))
 
 
 func _settings_save() -> void:
@@ -6096,6 +6129,7 @@ func _settings_save() -> void:
 	cf.set_value("ui", "goods_sort", goods_sort)
 	cf.set_value("ui", "goods_cat", goods_cat)
 	cf.set_value("ui", "prov_sort", prov_sort)
+	cf.set_value("ui", "simple_nav", simple_nav)
 	if map:
 		cf.set_value("ui", "map_mode", map.map_mode)
 		cf.set_value("ui", "layers", map.layers)
@@ -6800,6 +6834,21 @@ func _show_settings() -> void:
 			_show_settings(), absf(ui_scale - s) < 0.01)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		g.add_child(b)
+	v.add_child(UiTheme.group("Обучение и простой режим"))
+	var cs := CheckButton.new()
+	cs.text = "Простой режим: сложные разделы открываются по ходу игры"
+	cs.button_pressed = simple_nav
+	cs.toggled.connect(func(on):
+		simple_nav = on
+		_apply_tiers(false)
+		_settings_save())
+	v.add_child(cs)
+	v.add_child(_note("Выключите, чтобы сразу видеть все разделы левого меню."))
+	v.add_child(_btn("Пройти обучение заново", func():
+		dialog.visible = false
+		_key_wait = ""
+		_close_side()
+		tut.restart()))
 	v.add_child(UiTheme.group("Панели"))
 	var c1 := CheckButton.new()
 	c1.text = "Левое меню свёрнуто до значков"
@@ -6905,12 +6954,59 @@ func _sec(title: String) -> VBoxContainer:
 	return _card(title)
 
 
+## «Почему так»: откуда деньги, куда уходят, что радует и сердит народ — простыми словами
+func _why_card(me: int, eco: Dictionary) -> void:
+	var n: Dictionary = world["nations"][me]
+	var c := _card("Почему так")
+	var net := float(eco.net)
+	c.add_child(UiTheme.label(("Казна растёт: +%s монет в год." if net >= 0 else "Казна тает: %s монет в год.") % _fmt(net), 15, Color("#7fd38a") if net >= 0 else Color("#ff8a7a")))
+	var inc := [["подати с народа", float(eco.taxes)], ["торговля и продажи товаров", float(eco.goods)], ["паломники", float(eco.get("pilgrims", 0.0))]]
+	var out := [["войско", float(eco.army_upk)], ["двор и чиновники", float(eco.court)],
+		["постройки и мастера", float(eco.b_upk_pl) + float(eco.wages) * float(eco.price_lvl)],
+		["школы, храмы и учреждения", float(eco.get("inst_upk", 0.0))], ["выплаты по долгам", float(eco.debt_pay)]]
+	inc.sort_custom(func(a, b): return a[1] > b[1])
+	out.sort_custom(func(a, b): return a[1] > b[1])
+	var il: Array = []
+	for it in inc.slice(0, 2):
+		if it[1] > 0.5:
+			il.append("%s (%s)" % [it[0], _fmt(it[1])])
+	var ol: Array = []
+	for it in out.slice(0, 2):
+		if it[1] > 0.5:
+			ol.append("%s (%s)" % [it[0], _fmt(it[1])])
+	if il.size() > 0:
+		c.add_child(_note("Больше всего денег дают " + ", ".join(il) + ".", UiTheme.TEXT))
+	if ol.size() > 0:
+		c.add_child(_note("Больше всего уходит на " + ", ".join(ol) + ".", UiTheme.TEXT))
+	if net < 0:
+		var tip := {"войско": "Распустите часть войска в мирное время или поставьте его в города.",
+			"двор и чиновники": "Двор дорожает вместе с ростом страны: стройте рынки и мастерские, чтобы доход рос быстрее.",
+			"постройки и мастера": "Мастерские без сырья работают в убыток: проверьте их в Экономике.",
+			"школы, храмы и учреждения": "Не стройте новых учреждений, пока доход не вырастет.",
+			"выплаты по долгам": "Долги съедают доход: не берите новых займов, пока не расплатитесь."}
+		c.add_child(_note("Совет: " + String(tip.get(out[0][0], "Стройте рынки, фермы и мастерские, заключайте торговые договоры.")), Color("#ffd84a")))
+	# Настроение народа
+	var mt: Dictionary = game.sim.mood_target(me)
+	var parts: Array = mt.get("parts", [])
+	var good: Array = parts.filter(func(x): return float(x[1]) > 0 and String(x[0]) != "Обычная жизнь")
+	var bad: Array = parts.filter(func(x): return float(x[1]) < 0)
+	good.sort_custom(func(a, b): return float(a[1]) > float(b[1]))
+	bad.sort_custom(func(a, b): return float(a[1]) < float(b[1]))
+	var mood := int(n.get("mood", 0))
+	c.add_child(UiTheme.label("Настроение народа: %+d %s." % [mood, "(довольны)" if mood >= 20 else ("(терпят)" if mood >= -20 else "(злы)")], 15, UiTheme.TEXT))
+	if good.size() > 0:
+		c.add_child(_note("Радует: " + ", ".join(good.slice(0, 3).map(func(x): return String(x[0]).to_lower())) + ".", Color("#7fd38a")))
+	if bad.size() > 0:
+		c.add_child(_note("Сердит: " + ", ".join(bad.slice(0, 3).map(func(x): return String(x[0]).to_lower())) + ".", Color("#ff8a7a")))
+
+
 func _panel_overview() -> void:
 	var me := game.player
 	var sim := game.sim
 	var n: Dictionary = world["nations"][me]
 	var eco := game.economy(me)
 	side_title.text = "Обзор государства"
+	_why_card(me, eco)
 	_ruler_block(me)
 	# Финансы
 	var f := _sec("Финансы")
