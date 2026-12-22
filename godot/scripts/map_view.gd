@@ -1348,6 +1348,8 @@ func _dashed(ci: CanvasItem, pts: PackedVector2Array, col: Color, width: float, 
 ## Объёмная фигурка войска, как в браузерной версии: шахматная пешка с оружием рода войск
 ## (мечник, копейщик, лучник, арбалетчик) или шахматный конь для конницы
 func _troop_kind(a: Dictionary) -> String:
+	if game and game.sim.war and a.has("regs"):
+		return game.sim.war.main_kind(a)
 	var n: Dictionary = world["nations"][a.owner]
 	var kinds := ["sword", "spear", "bow", "xbow", "horse"]
 	if n.get("culture", "") == "steppe":
@@ -2240,6 +2242,9 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	# Подставка-подсветка для выбранного отряда
 	if picked:
 		ci.draw_polyline(_ell(Vector2(0, 0), 14, 5.5, 26) + PackedVector2Array([Vector2(14, 0)]), Color("#fff3c4"), 2.0, true)
+	# Осада: красное кольцо вокруг фигурки
+	if int(a.get("siege", -1)) >= 0:
+		ci.draw_arc(Vector2(0, -8), 19.0, 0.0, TAU, 28, Color(0.85, 0.2, 0.15, 0.85), 1.6, true)
 	# Один крупный воин на отряд: так картинка не двоится и не наезжает сама на себя
 	var spots: Array = [Vector2(0, 0)]
 	# Пиксельные солдаты: свой вид у каждой страны, четыре кадра шага, смотрят туда, куда идут

@@ -54,6 +54,7 @@ var w: Dictionary
 var game
 var court: Court
 var faith: Faith
+var war: War
 
 
 func _init(world: Dictionary, g) -> void:
@@ -62,6 +63,7 @@ func _init(world: Dictionary, g) -> void:
 	_prep_graph()
 	court = Court.new(self)
 	faith = Faith.new(self)
+	war = War.new(self)
 
 
 # ---------- Горы и озёра на дорогах ----------
@@ -271,6 +273,7 @@ func init_state() -> void:
 		_est_init(n)
 	court.init_all()
 	faith.init_all()
+	war.init_all()
 
 
 ## Имена правителей по народам: [мужские, женские]
@@ -697,7 +700,7 @@ func gear_bonus(id: int) -> float:
 
 func unit_cost(id: int) -> float:
 	var barr: int = bld_count(id).get("barracks", 0)
-	return UNIT_COST * (1.0 if has_res(id, "horses") else 1.25) * (1.0 - minf(0.3, barr * 0.1))
+	return UNIT_COST * (1.0 if has_res(id, "horses") else 1.25) * (1.0 - minf(0.3, barr * 0.1)) * war.doc_cost(id)
 
 
 func strength(id: int) -> int:
@@ -785,7 +788,7 @@ func economy(id: int) -> Dictionary:
 	var pilgrims := faith.income(id)
 	var income = taxes + goods_inc + pilgrims
 	var at_war_now := enemies_of(id).size() > 0
-	var army_upk := maxi(0, army - levy) * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl
+	var army_upk := maxi(0, army - levy) * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl * war.upkeep_mult(id)
 	var mercs := mini(int(n.get("mercs", 0)), army)
 	army_upk += mercs * 2.2 * 1.5 * pl
 	var court_c := dev * 4.0 * court_k * pl
@@ -942,8 +945,14 @@ func split(a: Dictionary) -> Dictionary:
 	if a.units < 2:
 		return {}
 	var half: int = a.units / 2
+	var r: Dictionary = war.comp(a)
+	var rb := {}
+	for k in r:
+		rb[k] = float(r[k]) * float(half) / float(a.units)
+		r[k] = float(r[k]) - float(rb[k])
 	a.units -= half
-	var b := {"id": w["next_army"], "owner": a.owner, "units": half, "at": a.at, "path": [], "prog": 0.0, "edge": 0.0}
+	var b := {"id": w["next_army"], "owner": a.owner, "units": half, "at": a.at, "path": [], "prog": 0.0, "edge": 0.0,
+		"regs": rb, "morale": a.morale, "exp": a.exp, "supply": a.supply, "gen": -1, "stance": a.stance, "siege": -1}
 	w["next_army"] += 1
 	w["armies"].append(b)
 	return b
@@ -959,6 +968,7 @@ func merge(ids: Array) -> Dictionary:
 		return {}
 	var main: Dictionary = list[0]
 	for a in list.slice(1):
+		war.merge_into(main, a)
 		main.units += a.units
 		w["armies"].erase(a)
 	return main
@@ -979,6 +989,7 @@ func gather(ids: Array) -> Dictionary:
 	var moving := 0
 	for b in list.slice(1):
 		if b.at == leader.at:
+			war.merge_into(leader, b)
 			leader.units += b.units
 			w["armies"].erase(b)
 		else:
@@ -1152,6 +1163,8 @@ func path_hours(path: Array, from: int) -> float:
 
 func order_move(a: Dictionary, dest: int) -> Dictionary:
 	var start: int = a.at
+	if int(a.get("siege", -1)) >= 0 and dest != a.at:
+		a.siege = -1
 	# Войско уже в пути между поселениями: новый приказ — с того места, где оно стоит сейчас.
 	# Либо идёт дальше к следующему поселению, либо разворачивается назад — что быстрее
 	if not a.path.is_empty() and float(a.prog) > 0.0:
@@ -1200,6 +1213,8 @@ func order_move(a: Dictionary, dest: int) -> Dictionary:
 
 func hour() -> void:
 	_move_armies()
+	if game.hour == 0:
+		war.day()
 	update_vis()
 	# Военный ИИ разнесён по часам: одна страна за раз, без рывка в начале месяца
 	_hour_n += 1
@@ -1211,6 +1226,7 @@ func hour() -> void:
 		if ids.size() > 0:
 			_ai_turn = (_ai_turn + 1) % ids.size()
 			_ai_military(ids[_ai_turn])
+			war.ai(ids[_ai_turn])
 
 
 var _hour_n := 0
@@ -1238,6 +1254,7 @@ func _move_armies() -> void:
 			if w["armies"].has(a) and a.path.is_empty():
 				for b in w["armies"].duplicate():
 					if b != a and b.owner == a.owner and b.at == a.at and b.path.is_empty():
+						war.merge_into(a, b)
 						a.units += b.units
 						w["armies"].erase(b)
 						event.emit("merged", {"into": a.id, "from": b.id})
@@ -1279,8 +1296,9 @@ func _arrive(a: Dictionary, sid: int) -> void:
 func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
 	var where: int = a.at
 	var td: float = TERRAIN_DEF[p.terrain]
-	var att := float(a.units) * army_bonus(a.owner)
-	var def := float(f.units) * (1.0 + td * 0.5) * army_bonus(f.owner)
+	var bp: Array = war.battle_powers(a, f, String(p.terrain))
+	var att := float(a.units) * army_bonus(a.owner) * float(bp[0])
+	var def := float(f.units) * (1.0 + td * 0.5) * army_bonus(f.owner) * float(bp[1])
 	# На озере (вброд, по льду) нападающий слаб, а проигравший теряет почти всех
 	var lake: bool = a.get("via_lake", false)
 	if lake:
@@ -1298,6 +1316,7 @@ func _field_battle(a: Dictionary, f: Dictionary, p: Dictionary) -> bool:
 	# в бою ломают мечи и копья, гибнут кони
 	_gear_loss(a.owner, ua0 - int(a.units) if w["armies"].has(a) else ua0)
 	_gear_loss(f.owner, uf0 - int(f.units) if w["armies"].has(f) else uf0)
+	war.after_battle(a, f, won, bp[2], String(w["subs"][where].name), String(p.terrain))
 	var A := nation(a.owner)
 	var F := nation(f.owner)
 	add_log("Битва у %s%s. Победитель: %s. Проигравший: %s." % [w["subs"][where].name, " на озере" if lake else "", A.name if won else F.name, F.name if won else A.name], "war", [a.owner, f.owner])
@@ -1312,6 +1331,9 @@ func _assault(a: Dictionary, p: Dictionary) -> void:
 	var def := defense_of(p)
 	var att := float(a.units) * army_bonus(a.owner) * (0.6 if a.get("via_lake", false) else 1.0)
 	var name_def = nation(o).name if o >= 0 else "вольные племена"
+	# Город за стенами: вместо безнадёжного штурма — осада
+	if war.try_siege(a, p, att, def):
+		return
 	if att > def:
 		a.units = maxi(1, a.units - int(round(a.units * (def / maxf(att, 1.0)) * 0.5)))
 		capture(p.id, a.owner)
@@ -1377,6 +1399,8 @@ func capture(pid: int, new_owner: int) -> void:
 		s0.ruin = maxf(float(s0.get("ruin", 0.0)), 1.0 if s0.kind == "city" else 0.6)
 	if old >= 0 and new_owner >= 0 and old != new_owner:
 		_plunder(old, new_owner, p)
+	if war.D.get("sieges", {}).has(str(pid)):
+		war.end_siege(pid, "")
 	p.owner = new_owner
 	p.army = 0
 	p.build = null
@@ -1824,7 +1848,7 @@ func month() -> void:
 			continue
 		if (id + game.month) % 2 == 0:
 			_ai_economy(id)
-		if id % 12 == game.month:
+		if id % 6 == game.month % 6:
 			_ai_diplomacy(id)
 	if game.month == 0:
 		_year()
@@ -1847,6 +1871,7 @@ func region_ruin(p: Dictionary) -> float:
 
 
 func _year() -> void:
+	war.year()
 	for n in w["nations"]:
 		if n.alive and n.id != game.player and (not n.has("strategy") or randf() < 0.12):
 			_pick_strategy(n)
@@ -2299,13 +2324,22 @@ func _answer_special(r: Dictionary, yes: bool) -> void:
 func _ai_economy(id: int) -> void:
 	var n := nation(id)
 	var eco := economy(id)
-	var want := int(eco.dev * 1.6) + (10 if enemies_of(id).size() > 0 else 0)
+	# лишнее золото идёт в войско, пока содержание не съедает доход
+	var spare := maxf(0.0, float(n.gold) - 600.0)
+	var want := int(eco.dev * 1.6) + (10 if enemies_of(id).size() > 0 else 0) + mini(int(eco.dev), int(spare / 250.0))
+	if float(eco.net) < 0 and float(n.gold) < 1500:
+		want = mini(want, int(eco.dev * 1.6))
 	if strength(id) < want and n.gold > UNIT_COST * 6:
 		var at := _recruit_place(id)
 		if at >= 0:
-			recruit(id, at, mini(10, int((n.gold - 40) / UNIT_COST)))
+			recruit(id, at, mini(10 + int(spare / 500.0), int((n.gold - 40) / unit_cost(id))))
+	# на войне богатые нанимают наёмников
+	if enemies_of(id).size() > 0 and float(n.gold) > 1200 and randf() < 0.25:
+		var offs: Array = merc_offers(id)
+		if offs.size() > 0 and float(offs[0].cost) < float(n.gold) * 0.4:
+			hire_mercs(id, offs[0])
 	# Богатая казна не лежит без дела: несколько строек сразу
-	for _k in clampi(int(n.gold / 350.0), 0, 4):
+	for _k in clampi(int(n.gold / 350.0), 0, 6):
 		_ai_build(id)
 
 
@@ -2349,12 +2383,17 @@ func _ai_diplomacy(id: int) -> void:
 			propose("alliance", id, m.id)
 	# Война со слабым соседом
 	_ai_econ_diplomacy(n)
-	if randf() < n.aggr * 0.6 * float(STRATEGIES[strategy_of(id)].war) and float(n.weary) < 20:
+	# Богатая казна и сильное войско толкают к войне; соперник — первая цель
+	var rich := clampf(float(n.gold) / 2500.0, 0.0, 1.5)
+	var rv: int = war.rival(id)
+	var conq := strategy_of(id) == "conqueror"
+	if randf() < n.aggr * 0.45 * float(STRATEGIES[strategy_of(id)].war) * (1.0 + rich) and float(n.weary) < 25:
 		var my := strength(id)
 		var best := -1
 		var best_v := 0.0
 		for m in neighbors:
-			if not can_declare(id, m.id).ok or rel(id, m.id) > 10:
+			var lim := 10 + (15 if conq else 0) + (15 if m.id == rv else 0)
+			if not can_declare(id, m.id).ok or rel(id, m.id) > lim:
 				continue
 			# кто кормит и одевает страну, на того не нападают
 			if depends(id, m.id) > 0.18 and randf() < 0.7:
@@ -2363,7 +2402,9 @@ func _ai_diplomacy(id: int) -> void:
 			for al in allies_of(m.id):
 				their += strength(al.id)
 			var v := float(my) / maxf(1.0, float(their))
-			if v > 1.35 and v > best_v:
+			if m.id == rv:
+				v *= 1.15
+			if v > (1.2 if conq or rich > 0.6 else 1.35) and v > best_v:
 				best_v = v
 				best = m.id
 		if best >= 0:
@@ -2388,11 +2429,12 @@ func _ai_military(id: int) -> void:
 					targets.append(qp)
 	# Войска в поле: к цели по силам, иначе домой в ближайший свой город
 	for a in armies_of(id).duplicate():
-		if not a.path.is_empty() or not w["armies"].has(a):
+		if not a.path.is_empty() or not w["armies"].has(a) or int(a.get("siege", -1)) >= 0:
 			continue
 		# Две армии в одном месте сливаются
 		for b in armies_of(id):
 			if b != a and b.at == a.at and b.path.is_empty() and w["armies"].has(b):
+				war.merge_into(a, b)
 				a.units += b.units
 				w["armies"].erase(b)
 		var best := _nearest_target(a.at, targets, a.units, id)
@@ -2446,7 +2488,8 @@ func _nearest_target(from_sub: int, targets: Array, units: int, id := -1) -> int
 	var best := -1
 	var best_d := INF
 	for p in targets:
-		if att < defense_of(p) * 1.25 + 1.0:
+		# за стены можно идти и с меньшей силой: город возьмут осадой
+		if att < (defense_of(p) * 0.8 + 1.0 if int(p.fort) >= 1 and p.owner >= 0 else defense_of(p) * 1.25 + 1.0):
 			continue
 		var c: Dictionary = w["subs"][p.city]
 		var d := Vector2(c.x - fs.x, c.y - fs.y).length()
@@ -3375,6 +3418,7 @@ func to_save() -> Dictionary:
 		"investments": w.get("investments", []),
 		"court": court.to_save(),
 		"faith": faith.to_save(),
+		"war": war.to_save(),
 	}
 
 
@@ -3506,6 +3550,7 @@ func apply_save(s: Dictionary) -> void:
 		_est_init(n)
 	court.apply_save(s.get("court", {}))
 	faith.apply_save(s.get("faith", {}))
+	war.apply_save(s.get("war", {}))
 	_bdirty = true
 
 

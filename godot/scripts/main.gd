@@ -310,6 +310,31 @@ func _self_test() -> void:
 		map._redraw()
 		_open_panel("diplomacy")
 		return
+	if what == "armyone" or what == "report":
+		var pc: Dictionary = world["provinces"][cap]
+		var a := {"id": world["next_army"], "owner": game.player, "units": maxi(8, int(pc.army)), "at": pc.city, "path": [], "prog": 0.0, "edge": 0.0}
+		world["next_army"] += 1
+		pc.army = 0
+		world["armies"].append(a)
+		game.sim.war.comp(a)
+		a.exp = 24.0
+		var gcs: Array = game.sim.war.gen_candidates(game.player)
+		if gcs.size() > 0:
+			game.sim.war.assign(a, int(gcs[0].id))
+		camera.position = map.army_pos(a)
+		if what == "report":
+			var rs: Array = game.sim.war.D.reports
+			var rp: Dictionary = {"y": game.year, "m": 3, "where": "Тестов брод", "terrain": "plains", "weather": "дождь", "att": game.player, "def": 1, "won": game.player,
+				"ua": 18, "uf": 14, "la": 4, "lf": 9, "ca": game.sim.war.describe(a), "cf": "коп. 6, луч. 5, л.кон. 3", "ga": "Тест", "gf": "", "sa": "Натиск", "sf": "Оборона", "notes": ["простор для конницы", "искусный полководец"], "kind": "field"}
+			rs.append(rp)
+			_show_report(rp)
+			return
+		_select_armies([a.id])
+		if OS.has_environment("STOLETIYA_SCROLL"):
+			for _i in 4:
+				await get_tree().process_frame
+			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
+		return
 	if what == "map":
 		_select_armies([])
 		_close_side()
@@ -1581,6 +1606,9 @@ func _panel_province(pid: int) -> void:
 		if owner == me and p.get("mine", 0) == 0:
 			resc.add_child(_note("Чтобы добывать, постройте «%s» (Производство)." % R.mine))
 	_region_faith_card(pid)
+	var sg: Dictionary = game.sim.war.siege_of(pid)
+	if not sg.is_empty():
+		_siege_card(pid, int(sg.owner) == game.player)
 	if owner == me:
 		var n: Dictionary = world["nations"][me]
 		var rc := _card("Нанять войско")
@@ -1921,7 +1949,7 @@ func _panel_army_one(aid: int) -> void:
 	if own:
 		ac.add_child(UiTheme.row("Снабжение", "хлеба и оружия на %.1f мес." % game.sim.war_supply_months(a.owner) if not game.sim.enemies_of(a.owner).is_empty() else "в мире войско сыто"))
 		ac.add_child(UiTheme.row("Усталость страны", "%d из 100" % int(world["nations"][a.owner].get("weary", 0))))
-		ac.add_child(_note("Отдельного полководца, морали и состава войск в этой версии нет: сила армии — её численность, оружие и кони на складах, жалованье и знать."))
+	_army_war_cards(a, own)
 	if not own:
 		return
 	var g := _grid2()
@@ -2011,6 +2039,216 @@ func _war_econ_card(me: int) -> void:
 			rc.add_child(UiTheme.row("Платит %s" % it[0].base, "+%s/мес, ещё %d мес." % [_fmt(it[1].amount), int(it[1].left)]))
 
 
+## Состав, дух, полководец, тактика и осада армии
+func _army_war_cards(a: Dictionary, own: bool) -> void:
+	var wr = game.sim.war
+	var cr = game.sim.court
+	wr.comp(a)
+	var cc := _card("Состав и дух")
+	var r: Dictionary = a.regs
+	for k in War.ORDER:
+		if float(r.get(k, 0.0)) >= 0.05:
+			var U: Dictionary = War.UNITS[k]
+			cc.add_child(UiTheme.row(U.name, "%.1f тыс. · %s" % [float(r[k]), U.note]))
+	for it in [["Боевой дух", float(a.morale), "дух растёт на своей земле и падает от поражений и голода; при низком духе армия бьётся хуже"], ["Опыт", float(a.exp), "опыт копится в битвах: до +30% к силе"], ["Снабжение", float(a.supply), "на чужой земле обоз пустеет, фуражиры разоряют край; без хлеба воины бегут"]]:
+		cc.add_child(UiTheme.row(it[0], "%d из 100" % int(it[1])))
+		var bar := ProgressBar.new()
+		bar.value = it[1]
+		bar.show_percentage = false
+		bar.custom_minimum_size = Vector2(0, 6)
+		bar.tooltip_text = it[2]
+		cc.add_child(bar)
+	cc.add_child(_note("Копья бьют конницу, конница — стрелков, стрелки — пехоту. В лесу, холмах и болоте конница вязнет, на равнине сильна. В дождь луки слабеют, в снег и зной тяжело всем."))
+	# полководец
+	var gc := _card("Полководец")
+	var g: Dictionary = wr.general(a)
+	if g.is_empty():
+		gc.add_child(_note("Армию никто не ведёт: она бьётся на 8% хуже и дольше идёт по чужой земле."))
+	else:
+		gc.add_child(UiTheme.row(wr.gen_rank(g), cr.full_name(g)))
+		gc.add_child(UiTheme.row("Военное искусство", "%d" % int(wr.gen_skill(g))))
+		gc.add_child(UiTheme.row("Победы / поражения", "%d / %d" % [int(g.get("wins", 0)), int(g.get("losses", 0))]))
+	if own:
+		var ob := OptionButton.new()
+		ob.add_item("— без полководца —", 0)
+		ob.set_item_metadata(0, -1)
+		var sel := 0
+		for c in wr.gen_candidates(game.player):
+			var busy: Dictionary = wr.commanding(int(c.id))
+			var tag := ""
+			if not busy.is_empty() and busy != a:
+				tag = " (ведёт армию %d)" % int(busy.id)
+			ob.add_item("%s · искусство %d%s" % [cr.full_name(c), int(wr.gen_skill(c)), tag])
+			var idx := ob.item_count - 1
+			ob.set_item_metadata(idx, int(c.id))
+			if int(c.id) == int(a.gen):
+				sel = idx
+		ob.select(sel)
+		ob.item_selected.connect(func(i):
+			wr.assign(a, int(ob.get_item_metadata(i)))
+			_refresh_panel())
+		gc.add_child(ob)
+		gc.add_child(_note("Полководцем можно поставить правителя, родню, придворных и нанятых воевод (в разделе «Армия»). Победы растят его чин и искусство, в бою он может пасть."))
+	# тактика
+	var tc := _card("Тактика: " + String(War.STANCES[String(a.stance)].name))
+	tc.add_child(_note(String(War.STANCES[String(a.stance)].note)))
+	if own:
+		var tg := _grid2()
+		tc.add_child(tg)
+		for k in War.STANCES:
+			var kk: String = k
+			tg.add_child(_fit(_btn(String(War.STANCES[k].name), func():
+				a.stance = kk
+				_refresh_panel(), kk == String(a.stance))))
+		# разделить по родам войск
+		var sc := _card("Разделить по родам войск")
+		var sg := _grid2()
+		sc.add_child(sg)
+		for k in War.ORDER:
+			if float(r.get(k, 0.0)) >= 1.0 and int(a.units) > 1:
+				var kk: String = k
+				sg.add_child(_fit(_btn("Отделить: " + String(War.UNITS[k].name).to_lower(), func():
+					var b: Dictionary = wr.split_kind(a, kk)
+					if not b.is_empty():
+						toast("Отделено: %s." % _men(int(b.units)))
+					_after_action())))
+		# передать тысячу соседней армии
+		for b in game.sim.armies_of(game.player):
+			if b != a and b.at == a.at:
+				var bid: int = b.id
+				var hb := HBoxContainer.new()
+				hb.add_child(UiTheme.label("Армии %d передать:" % bid, 13))
+				for k in War.ORDER:
+					if float(r.get(k, 0.0)) >= 1.0:
+						var kk: String = k
+						var bt := _btn(String(War.UNITS[k].short), func():
+							wr.transfer(a, game.sim.army_by_id(bid), kk)
+							_after_action())
+						bt.tooltip_text = "Передать тысячу: " + String(War.UNITS[k].name).to_lower()
+						hb.add_child(bt)
+				sc.add_child(hb)
+	# осада
+	var sp := int(a.get("siege", -1))
+	if sp >= 0:
+		_siege_card(sp, own)
+
+
+func _siege_card(pid: int, own: bool) -> void:
+	var wr = game.sim.war
+	var s: Dictionary = wr.siege_of(pid)
+	if s.is_empty():
+		return
+	var p: Dictionary = world["provinces"][pid]
+	var c := _card("Осада: " + String(p.name))
+	c.add_child(UiTheme.row("Идёт", "%d дн." % int(s.days)))
+	c.add_child(UiTheme.row("Хлеба в городе", "на %d дн." % int(s.food)))
+	c.add_child(UiTheme.row("Гарнизон", _men(int(p.army))))
+	c.add_child(UiTheme.row("Стены", "%.1f из %d" % [wr.walls_eff(p), int(p.fort)]))
+	c.add_child(UiTheme.row("Сила: ваша / города", "%d / %d" % [int(wr.siege_att(pid)), int(wr.siege_def(p))]))
+	for k in War.EQUIP:
+		var E: Dictionary = War.EQUIP[k]
+		if s.equip.has(k):
+			var v := float(s.equip[k])
+			c.add_child(UiTheme.row(E.name, "готов" if v >= 1.0 else "строят: %d%%" % int(v * 100)))
+	if not own:
+		return
+	var g := _grid2()
+	c.add_child(g)
+	for k in War.EQUIP:
+		if not s.equip.has(k):
+			var kk: String = k
+			var E: Dictionary = War.EQUIP[k]
+			var b := _btn("%s · %d мон." % [E.name, int(E.days) * 3], func():
+				var r: Dictionary = wr.build_equip(pid, kk)
+				if not r.ok:
+					toast(r.why)
+				_refresh_panel())
+			b.tooltip_text = "%s. Строят около %d дн. (инженеры ускоряют)." % [E.note, int(E.days)]
+			g.add_child(_fit(b))
+	g.add_child(_fit(_btn("Штурм", func():
+		var r: Dictionary = wr.assault(pid)
+		toast(("Город взят!" if r.won else "Штурм отбит.") if r.ok else r.why)
+		_after_action(), true)))
+	g.add_child(_fit(_btn("Предложить сдаться", func():
+		var r: Dictionary = wr.offer_surrender(pid)
+		toast(r.why)
+		_after_action())))
+	c.add_child(_note("Город со стенами не взять с ходу. Пока стоит осада, в городе кончается хлеб; осадные машины рушат стены и ослабляют защиту. Голодный город сдаётся сам."))
+
+
+## Состав набора: какие воины приходят при найме
+func _doctrine_card(me: int) -> void:
+	var wr = game.sim.war
+	var n: Dictionary = world["nations"][me]
+	var cur := String(wr.mil(n).doc)
+	var c := _card("Состав набора: " + String(War.DOCTRINES[cur].name))
+	var mix: Dictionary = wr.doc_mix(me)
+	var parts: Array = []
+	for k in War.ORDER:
+		if mix.has(k):
+			parts.append("%s %d%%" % [String(War.UNITS[k].name).to_lower(), int(round(float(mix[k]) * 100))])
+	c.add_child(_note(", ".join(parts), UiTheme.TEXT))
+	c.add_child(UiTheme.row("Цена найма и содержания", "×%.2f / ×%.2f" % [wr.doc_cost(me), wr.doc_upkeep(me)]))
+	var g := _grid2()
+	c.add_child(g)
+	for k in War.DOCTRINES:
+		var kk: String = k
+		g.add_child(_fit(_btn(String(War.DOCTRINES[k].name), func():
+			wr.mil(n).doc = kk
+			_refresh_panel(), kk == cur)))
+	c.add_child(_note("Без коней вместо конницы приходят копейщики (или мечники вместо рыцарей), без железа мечники становятся копейщиками, а арбалетчики — лучниками."))
+
+
+func _generals_card(me: int) -> void:
+	var wr = game.sim.war
+	var cr = game.sim.court
+	var c := _card("Полководцы")
+	var list: Array = wr.gen_candidates(me).slice(0, 6)
+	for g in list:
+		var a: Dictionary = wr.commanding(int(g.id))
+		c.add_child(UiTheme.row("%s · %d" % [cr.full_name(g), int(wr.gen_skill(g))], ("ведёт армию %d" % int(a.id)) if not a.is_empty() else "свободен"))
+	var cost: float = wr.gen_cost(me)
+	c.add_child(_btn("Нанять опытного воеводу · %d мон." % int(cost), func():
+		var r: Dictionary = wr.hire_general(me)
+		toast(("На службу пришёл %s." % cr.full_name(r.c)) if r.ok else r.why)
+		_refresh_panel(), false, float(world["nations"][me].gold) < cost))
+	c.add_child(_note("Поставить полководца во главе армии можно в карточке армии."))
+
+
+func _reports_card(me: int) -> void:
+	var reps: Array = game.sim.war.D.get("reports", []).filter(func(r): return int(r.att) == me or int(r.def) == me)
+	if reps.is_empty():
+		return
+	var c := _card("Отчёты о битвах")
+	for r in reps.slice(-6):
+		var rr: Dictionary = r
+		var won: bool = int(rr.won) == me
+		c.add_child(_btn("%d г. · %s · %s" % [int(rr.y), rr.where, "победа" if won else "поражение"], func(): _show_report(rr)))
+
+
+func _show_report(r: Dictionary) -> void:
+	var me := game.player
+	var na := func(i: int) -> String: return String(world["nations"][i].name) if i >= 0 else "вольные"
+	_open_dialog(("Штурм " if r.get("kind", "") == "assault" else "Битва у ") + String(r.where))
+	var mine_won: bool = int(r.won) == me
+	dialog_box.add_child(_note("%d г. · %s · %s" % [int(r.y), String(War.TERRAIN_RU.get(String(r.terrain), r.terrain)), String(r.weather)], UiTheme.TEXT))
+	dialog_box.add_child(_note(("Победа!" if mine_won else "Поражение.") if int(r.att) == me or int(r.def) == me else "Победила страна " + na.call(int(r.won)), Color("#7ee08a") if mine_won else Color("#ff8a7a")))
+	var g := GridContainer.new()
+	g.columns = 3
+	g.add_theme_constant_override("h_separation", 14)
+	for row in [["", na.call(int(r.att)), na.call(int(r.def))], ["Воинов", "%d тыс." % int(r.ua), "%d тыс." % int(r.uf)], ["Потери", "%d тыс." % int(r.la), "%d тыс." % int(r.lf)],
+			["Состав", String(r.ca), String(r.cf)], ["Полководец", String(r.ga) if String(r.ga) != "" else "—", String(r.gf) if String(r.gf) != "" else "—"], ["Тактика", String(r.sa), String(r.sf)]]:
+		for x in row:
+			var l := UiTheme.label(x, 13)
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l.custom_minimum_size = Vector2(150, 0)
+			g.add_child(l)
+	dialog_box.add_child(g)
+	if r.notes.size() > 0:
+		dialog_box.add_child(_note("Что решило бой: " + ", ".join(r.notes) + "."))
+	dialog_box.add_child(_btn("Закрыть", func(): dialog.visible = false, true))
+
+
 func _panel_army() -> void:
 	side_title.text = "Армия"
 	var me := game.player
@@ -2023,6 +2261,9 @@ func _panel_army() -> void:
 	for p in towns:
 		in_towns += p.army
 	side_body.add_child(UiTheme.tiles([["В поле · %d арм." % field.size(), "%d тыс." % in_field], ["В городах", "%d тыс." % in_towns], ["Для найма", "%d тыс." % int(world["nations"][me].manpower)]]))
+	_doctrine_card(me)
+	_generals_card(me)
+	_reports_card(me)
 	_war_econ_card(me)
 	var ids: Array = field.map(func(a): return a.id)
 	var g := _grid2()
@@ -2039,6 +2280,9 @@ func _panel_army() -> void:
 	for a in field:
 		var where: String = ("идёт, ещё " + _hours(game.sim.path_hours(a.path, a.at))) if not a.path.is_empty() else ("стоит у " + world["subs"][a.at].name)
 		c.add_child(UiTheme.row(_men(a.units), where))
+		var wr = game.sim.war
+		var gch: Dictionary = wr.general(a)
+		c.add_child(_note("%s · дух %d · опыт %d%s" % [wr.describe(a), int(a.morale), int(a.exp), (" · ведёт " + game.sim.court.full_name(gch)) if not gch.is_empty() else " · без полководца"]))
 		var gg := _grid2()
 		c.add_child(gg)
 		var aid: int = a.id
@@ -3571,6 +3815,10 @@ func _on_sim_event(kind: String, data: Dictionary) -> void:
 				toast("Штурм %s отбит." % world["provinces"][data.pid].name)
 			elif data.def == me:
 				toast("Вы отбили штурм %s." % world["provinces"][data.pid].name)
+		"battle_report":
+			var rep: Dictionary = game.sim.war.D.reports[int(data.i)]
+			if int(rep.ua) + int(rep.uf) >= 12 and mode == "play" and not dialog.visible:
+				_show_report(rep)
 		"battle":
 			if data.mine:
 				toast("Битва у %s: %s." % [world["subs"][data.sub].name, "победа" if data.won_by == me else "поражение"])
