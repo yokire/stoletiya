@@ -7,6 +7,7 @@ var world: Dictionary
 var game: Game
 var map: MapView
 var music: Music
+var sfx: Sfx
 var _music_t := 0.0
 var camera: Camera2D
 
@@ -58,6 +59,9 @@ func _ready() -> void:
 	camera.make_current()
 	music = Music.new()
 	add_child(music)
+	sfx = Sfx.new()
+	sfx.music = music
+	add_child(sfx)
 	_build_ui()
 	_new_world(randi(), WorldPreset.KEY)
 	_show_menu()
@@ -701,6 +705,8 @@ func _process(delta: float) -> void:
 		_music_t = 1.0
 		var war: bool = mode == "play" and game and not game.sim.enemies_of(game.player).is_empty()
 		music.play_mood("war" if war else "peace")
+		if sfx and mode == "play" and game and game.player >= 0:
+			sfx.watch(game.sim, game.player)
 	if _toast_t > 0:
 		_toast_t -= delta
 		toast_lbl.modulate.a = clampf(_toast_t, 0, 1)
@@ -4350,11 +4356,15 @@ func _on_sim_event(kind: String, data: Dictionary) -> void:
 		"captured":
 			if data.by == me:
 				toast("Взята провинция %s." % world["provinces"][data.pid].name)
+				if sfx and mode == "play":
+					sfx.play("victory")
 			elif data.from == me:
 				toast("Враг взял вашу провинцию %s!" % world["provinces"][data.pid].name)
 		"occupied":
 			if data.by == me:
 				toast("Занят город области %s. Она отойдёт к вам только по мирному договору." % world["provinces"][data.pid].name)
+				if sfx and mode == "play":
+					sfx.play("victory")
 			elif data.from == me:
 				toast("Враг занял город области %s!" % world["provinces"][data.pid].name)
 		"repelled":
