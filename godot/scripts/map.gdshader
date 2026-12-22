@@ -13,6 +13,11 @@ uniform int sel_region = -1;
 uniform int sel_sub = -1;
 uniform bool light_on = false;
 uniform bool borders_on = true;
+uniform sampler2DArray terr : filter_linear_mipmap_anisotropic, repeat_enable; // текстуры местности
+uniform sampler2D hgt : filter_linear;   // R горы, G неровность, B лес, A пашни
+uniform bool has_terr = false;
+uniform int hover_region = -1;
+uniform int sel_owner = -1;               // код хозяина выбранной страны (как в палитре)
 
 int region_at(ivec2 c) {
 	ivec2 cc = clamp(c, ivec2(0), ivec2(cells) - 1);
@@ -197,17 +202,17 @@ vec3 terrain_detail(vec3 col, vec2 q, int b, float k) {
 		float sd = shore_at(q / cells);
 		float slow = fbm(q * 0.12 + vec2(TIME * 0.01, 0.0));
 		col *= 0.96 + 0.08 * slow;
-		float shallow = smoothstep(-3.5, 0.0, sd);
-		col = mix(col, col * vec3(0.9, 1.08, 1.06) + vec3(0.02, 0.06, 0.05), shallow * 0.55);
+		float shallow = smoothstep(-2.2, 0.0, sd);
+		col = mix(col, col * vec3(0.92, 1.06, 1.04) + vec3(0.02, 0.05, 0.05), shallow * 0.45);
 		float sc = lake ? 1.7 : 1.0;
 		float wv = vn(vec2(q.x * 0.55 * sc + TIME * 0.18, q.y * 1.9 * sc - TIME * 0.05) + slow * 3.0);
 		float crest = smoothstep(0.7, 0.78, wv) * (1.0 - smoothstep(0.8, 0.9, wv));
-		col = mix(col, col + vec3(0.1, 0.13, 0.14), crest * k * (lake ? 0.5 : 1.0));
+		col = mix(col, col + vec3(0.06, 0.08, 0.09), crest * k * (lake ? 0.4 : 0.6));
 		// Солнечные искры на воде
 		vec2 sg = q * 1.6 + vec2(floor(TIME * 1.5) * 7.0, 0.0);
 		float sp = h21(floor(sg));
 		float spd = 1.0 - smoothstep(0.05, 0.16, length(fract(sg) - 0.5));
-		col += vec3(0.2, 0.22, 0.22) * step(0.996, sp) * spd * k;
+		col += vec3(0.12, 0.13, 0.13) * step(0.998, sp) * spd * k * 0.6;
 		if (!lake) {
 			// Волны бегут к берегу полосами пены и разбиваются у кромки
 			float br = vn(q * 0.6 + vec2(0.0, TIME * 0.05));
@@ -346,6 +351,119 @@ int biome_at(vec2 q) {
 	return int(round(texelFetch(biome, c, 0).r * 255.0));
 }
 
+// ---------- Земля: текстуры, рельеф с тенями, снег, скалы, пашни ----------
+int mat_of(int b) {
+	if (b == 2) return 1;      // лес
+	if (b == 4) return 3;      // горы — камень
+	if (b == 5) return 4;      // пустыня — песок
+	if (b == 6) return 6;      // степь
+	if (b == 7) return 8;      // тундра
+	if (b == 8) return 2;      // тайга — хвоя
+	if (b == 9) return 9;      // джунгли
+	if (b == 10) return 7;     // болото
+	return 0;                  // равнина и холмы — трава
+}
+
+vec3 tex_l(int l, vec2 q) {
+	vec2 u = q / 22.0;
+	vec3 a = texture(terr, vec3(u, float(l))).rgb;
+	// вторая выборка под другим углом и масштабом: повторы плитки не видны
+	vec2 u2 = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * u * 0.61 + vec2(0.37, 0.71);
+	vec3 c = texture(terr, vec3(u2, float(l))).rgb;
+	return mix(a, c, 0.25 + 0.5 * vn(q * 0.07));
+}
+
+float height_at(vec2 q) {
+	vec4 h = texture(hgt, q / cells);
+	float ridge = 1.0 - abs(2.0 * vn(q * 0.42) - 1.0);
+	float ridge2 = 1.0 - abs(2.0 * vn(q * 1.05 + 3.0) - 1.0);
+	float hill = smoothstep(0.25, 0.6, h.g);
+	float mnt = h.r * (1.6 + 1.2 * ridge * ridge) + hill * (ridge * ridge * 0.55 + ridge2 * ridge2 * 0.2) + h.g * 0.45 * vn(q * 0.3);
+	return mnt + 0.12 * vn(q * 0.11) + 0.03 * vn(q * 0.9) + h.b * 0.18;
+}
+
+vec3 land(vec3 base, vec2 uv) {
+	vec2 q = uv * cells;
+	// Смесь видов местности по четырём соседним клеткам, край размыт шумом
+	vec2 p = q - 0.5 + (vec2(vn(q * 0.55), vn(q * 0.55 + 9.0)) - 0.5) * 1.3 + (vec2(vn(q * 2.1 + 4.0), vn(q * 2.1 + 1.0)) - 0.5) * 0.35;
+	ivec2 i0 = ivec2(floor(p));
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	ivec2 mx = ivec2(cells) - 1;
+	int bs[4];
+	float ws[4];
+	bs[0] = int(round(texelFetch(biome, clamp(i0, ivec2(0), mx), 0).r * 255.0));
+	bs[1] = int(round(texelFetch(biome, clamp(i0 + ivec2(1, 0), ivec2(0), mx), 0).r * 255.0));
+	bs[2] = int(round(texelFetch(biome, clamp(i0 + ivec2(0, 1), ivec2(0), mx), 0).r * 255.0));
+	bs[3] = int(round(texelFetch(biome, clamp(i0 + ivec2(1, 1), ivec2(0), mx), 0).r * 255.0));
+	ws[0] = (1.0 - f.x) * (1.0 - f.y);
+	ws[1] = f.x * (1.0 - f.y);
+	ws[2] = (1.0 - f.x) * f.y;
+	ws[3] = f.x * f.y;
+	vec3 col = vec3(0.0);
+	float wsum = 0.0;
+	for (int k = 0; k < 4; k++) {
+		int b = bs[k];
+		if (b == 0 || b >= 20) continue;
+		float w = ws[k];
+		// одинаковые виды местности берём один раз
+		for (int m = k + 1; m < 4; m++) {
+			if (bs[m] == b) { w += ws[m]; bs[m] = -1; }
+		}
+		if (w <= 0.001) continue;
+		col += tex_l(mat_of(b), q) * w;
+		wsum += w;
+	}
+	col = wsum > 0.0 ? col / wsum : base;
+	vec4 hv = texture(hgt, uv);
+	// Пашни вокруг поселений: лоскуты полей на равнине
+	// лоскуты полей вокруг поселений: каждый участок — своя полоса, между ними межи
+	if (hv.a > 0.05 && hv.b < 0.6) {
+		vec2 fq = mat2(vec2(0.94, 0.34), vec2(-0.34, 0.94)) * q * 0.85;
+		fq += (vec2(vn(q * 0.4), vn(q * 0.4 + 5.0)) - 0.5) * 0.5;
+		vec2 cid = floor(fq);
+		vec2 fl = fract(fq);
+		float rnd = h21(cid + 13.0);
+		if (rnd < hv.a * 0.95) {
+			float hue = h21(cid + 2.0);
+			vec2 tuv = (rnd < hv.a * 0.5 ? fq.yx : fq) / 6.0;
+			vec3 fc = texture(terr, vec3(tuv, 10.0)).rgb * mix(vec3(1.06, 1.0, 0.82), vec3(0.85, 1.0, 0.8), hue);
+			float edge = min(min(fl.x, 1.0 - fl.x), min(fl.y, 1.0 - fl.y));
+			float hedge = 1.0 - smoothstep(0.02, 0.08, edge);
+			float fa = smoothstep(0.0, 0.25, hv.a - rnd * 0.9) * (1.0 - hv.b);
+			col = mix(col, fc, fa * 0.8);
+			col = mix(col, col * 0.7, hedge * fa * 0.6 * smoothstep(1.6, 2.6, zoom));
+		}
+	}
+	// Рельеф: свет с северо-запада, тень в долинах
+	float e = 0.45;
+	float h0 = height_at(q);
+	float hx = height_at(q + vec2(e, 0.0));
+	float hy = height_at(q + vec2(0.0, e));
+	vec2 g = vec2(hx - h0, hy - h0) / e;
+	vec3 n = normalize(vec3(-g * 1.25, 1.0));
+	vec3 L = normalize(vec3(-0.62, -0.68, 0.62));
+	float dif = dot(n, L);
+	float flat_dif = L.z;
+	float slope = length(g);
+	// Склоны гор — голый камень, вершины — снег
+	float rocky = smoothstep(0.55, 1.2, slope) * smoothstep(0.15, 0.4, hv.g);
+	if (rocky > 0.01) col = mix(col, tex_l(3, q * 1.3), rocky * 0.8);
+	float snow_line = 2.55 - 0.3 * vn(q * 0.3);
+	float snow = smoothstep(snow_line, snow_line + 0.35, h0) * (1.0 - smoothstep(1.6, 2.6, slope) * 0.5);
+	int b0 = int(round(texelFetch(biome, clamp(ivec2(q), ivec2(0), mx), 0).r * 255.0));
+	if (b0 == 7) snow = max(snow, smoothstep(0.5, 0.68, fbm(q * 0.25)) * 0.7);
+	if (snow > 0.01) col = mix(col, tex_l(5, q), clamp(snow, 0.0, 1.0));
+	float light = 1.0 + (dif - flat_dif) * 0.95;
+	col *= clamp(light, 0.5, 1.35);
+	// тень леса на поле с юго-востока
+	float wood_nw = texture(hgt, (q + vec2(-0.7, -0.75)) / cells).b;
+	col *= 1.0 - clamp(wood_nw - hv.b, 0.0, 1.0) * 0.35;
+	// воздушная дымка над низинами и лёгкая тёплая гамма
+	col = mix(col, col * vec3(1.04, 1.0, 0.93), 0.5);
+	return col;
+}
+
 vec3 with_detail(vec3 col, vec2 uv) {
 	if (!detail_on) return col;
 	vec2 q = uv * cells;
@@ -353,6 +471,24 @@ vec3 with_detail(vec3 col, vec2 uv) {
 	float k = smoothstep(1.3, 2.6, zoom);
 	if (b == 0 || b == 20) {
 		return terrain_detail(col, q, b, smoothstep(1.0, 2.2, zoom));
+	}
+	if (has_terr) {
+		vec3 lc = land(col, uv);
+		// пляж у моря
+		float sd = shore_at(uv);
+		if (b == 1 || b == 5 || b == 6) {
+			float bw = 0.5 + 0.3 * vn(q * 0.7);
+			float sand = (1.0 - smoothstep(bw - 0.25, bw, sd)) * smoothstep(-0.1, 0.12, sd);
+			if (sand > 0.01) lc = mix(lc, tex_l(4, q) * 1.05, sand * 0.75);
+		}
+		// мокрая тёмная кромка у самой воды
+		lc *= 0.82 + 0.18 * smoothstep(0.0, 0.25, sd);
+		// вблизи — трава под ветром и камыш
+		float kk = smoothstep(2.4, 3.6, zoom);
+		if (kk > 0.0 && b == 1) {
+			lc = mix(lc, lc * vec3(0.8, 0.9, 0.7), grass_tufts(q, 0.35, TIME) * kk * 0.6);
+		}
+		return lc;
 	}
 	// Песчаный пляж вдоль моря
 	if (b == 1 || b == 2 || b == 5 || b == 6 || b == 9) {
@@ -377,6 +513,20 @@ vec3 with_detail(vec3 col, vec2 uv) {
 	return terrain_detail(col, q, b, k);
 }
 
+// Цвет страны: издалека — заливка, как на политической карте; вблизи — лёгкий оттенок поверх природы
+float tint_k(float a) {
+	float k = mix(1.3, 0.3, smoothstep(0.8, 3.4, zoom));
+	return min(0.82, a * k);
+}
+
+// Туман: природа видна, но тускло и без цвета стран; неразведанное — темнее
+vec3 fog_mix(vec3 col, float fa) {
+	if (fa <= 0.0) return col;
+	float l = dot(col, vec3(0.3, 0.55, 0.15));
+	vec3 g = mix(vec3(l), col, 0.25) * (fa > 0.65 ? 0.55 : 0.7) + vec3(0.05, 0.05, 0.06);
+	return mix(col, g, clamp(fa * 1.3, 0.0, 1.0));
+}
+
 void fragment() {
 	vec2 p = UV * cells - 0.5;
 	ivec2 c0 = ivec2(floor(p)) - ivec2(1);
@@ -397,7 +547,7 @@ void fragment() {
 		vec4 info0 = palv(1, r0);
 		if (r0 >= 0) {
 			vec4 tint0 = palv(0, r0);
-			col0 = mix(col0, tint0.rgb, min(0.85, tint0.a * (1.0 + 0.3 * (1.0 - smoothstep(0.9, 2.2, zoom)))));
+			col0 = mix(col0, tint0.rgb, tint_k(tint0.a));
 			vec4 occ0 = palv(2, s0);
 			ivec2 cell0 = ivec2(floor(UV * cells));
 			if (occ0.a > 0.5 && (cell0.x + cell0.y) % 6 < 3) {
@@ -405,7 +555,9 @@ void fragment() {
 			}
 		}
 		float fa = r0 >= 0 ? info0.g : 0.0;
-		col0 = mix(col0, vec3(fa > 0.65 ? 0.27 : 0.33), fa);
+		col0 = fog_mix(col0, fa);
+		if (r0 >= 0 && r0 == hover_region) col0 = mix(col0, vec3(1.0, 0.96, 0.85), 0.12);
+		if (sel_owner >= 0 && r0 >= 0 && int(round(info0.r * 255.0)) == sel_owner) col0 = mix(col0, vec3(1.0, 0.9, 0.55), 0.1);
 		if (light_on) {
 			vec4 l0 = role_color(r0 < 0 ? 4 : int(round(info0.b * 4.0)));
 			col0 = mix(col0, l0.rgb, l0.a);
@@ -466,8 +618,7 @@ void fragment() {
 	if (rb >= 0) {
 		// Цвет хозяина
 		vec4 tint = palv(0, rb);
-		float farc = 1.0 - smoothstep(0.9, 2.2, zoom);
-		col = mix(col, tint.rgb, min(0.85, tint.a * (1.0 + 0.3 * farc)));
+		col = mix(col, tint.rgb, tint_k(tint.a));
 		// Занятые врагом провинции — штриховка
 		vec4 occ = palv(2, sb);
 		ivec2 cell = ivec2(floor(UV * cells));
@@ -485,8 +636,8 @@ void fragment() {
 		}
 	}
 	// Туман войны: серый, контуры видны
-	float gray = fog_a > 0.65 ? 0.27 : 0.33;
-	col = mix(col, vec3(gray), fog_a);
+	col = fog_mix(col, fog_a);
+	if (rb >= 0 && rb == hover_region) col = mix(col, vec3(1.0, 0.96, 0.85), 0.12);
 	// Подсветка дипломатии и строек
 	if (light_on && lc.a > 0.0) {
 		col = col * (1.0 - lc.a) + lc.rgb;
@@ -506,14 +657,21 @@ void fragment() {
 		}
 	}
 	if (borders_on && ob != os && ob != 0 && os != 0) {
-		// Издалека границы стран ярче и шире: светящаяся кайма цвета страны
+		// Граница страны: внутри полоса её цвета (вблизи шире), светлая кайма и тёмная линия
 		float far = 1.0 - smoothstep(0.9, 2.2, zoom);
-		if (far > 0.0 && rb >= 0) {
-			vec3 nc = palv(0, rb).rgb;
-			col = mix(col, nc * 1.25 + 0.08, line(dn, 9.0) * 0.45 * far);
+		if (rb >= 0) {
+			vec4 nc = palv(0, rb);
+			float bw = mix(9.0, 16.0, 1.0 - far);
+			float band_a = nc.a > 0.3 ? 0.55 : 0.25;
+			float gb = pow(clamp(1.0 - dn / bw, 0.0, 1.0), 1.4);
+			col = mix(col, nc.rgb * 1.1 + 0.04, gb * band_a);
 		}
-		col = mix(col, vec3(1.0, 0.97, 0.89), line(dn, 3.8 + far * 1.6) * (0.5 + far * 0.35));
-		col = mix(col, vec3(0.16, 0.12, 0.1), line(dn, 1.8 + far * 0.8) * 0.95);
+		col = mix(col, vec3(1.0, 0.96, 0.86), line(dn, 3.6 + far * 1.4) * (0.4 + far * 0.3));
+		col = mix(col, vec3(0.13, 0.1, 0.08), line(dn, 1.7 + far * 0.8) * 0.95);
+		if (sel_owner >= 0 && (ob == sel_owner || os == sel_owner)) {
+			col = mix(col, vec3(1.0, 0.85, 0.35), line(dn, 6.0) * 0.55);
+			col = mix(col, vec3(1.0, 0.93, 0.6), line(dn, 2.2) * 0.9);
+		}
 	}
 	// Светящиеся края в подсветке
 	if (light_on) {

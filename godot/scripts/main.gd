@@ -340,6 +340,10 @@ func _self_test() -> void:
 		_close_side()
 		map.fit_view()
 		return
+	if what == "view":
+		_select_armies([])
+		_close_side()
+		return
 	if what == "history":
 		_select_armies([])
 		map.fit_view()
@@ -1088,6 +1092,8 @@ func _open_panel(kind: String, arg := -1, push := false) -> void:
 		_history.clear()
 	panel = kind
 	panel_arg = arg
+	if map:
+		map.set_sel_nation(arg if kind == "nation" else -1)
 	_render_panel()
 
 
@@ -1249,6 +1255,7 @@ func _close_side() -> void:
 	panel = ""
 	if map:
 		map.set_light("", -1)
+		map.set_sel_nation(-1)
 	_history.clear()
 	if map:
 		map.select(-1)

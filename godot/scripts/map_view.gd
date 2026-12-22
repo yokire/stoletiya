@@ -11,8 +11,8 @@ signal garrison_dragged(pid: int, sub: int)
 signal armies_boxed(ids: Array, add: bool)
 
 const CELL := WorldGen.CELL
-const SEA_SHALLOW := Color("#5f93ab")
-const SEA_DEEP := Color("#2a4c66")
+const SEA_SHALLOW := Color("#3d6f82")
+const SEA_DEEP := Color("#1b354b")
 const FREE_TINT := Color("#d6c496")
 const LAKE_SHALLOW := Color("#6a9fae")
 const LAKE_DEEP := Color("#3f6f86")
@@ -122,6 +122,7 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	for f in [_font, _hand, _title]:
 		if f is FontFile or f is SystemFont:
 			f.multichannel_signed_distance_field = true
+	_preload_art()
 	_build_texture()
 	_build_rivers()
 	_build_fog()
@@ -228,12 +229,10 @@ func _build_texture() -> void:
 		var p := po[i]
 		var c: Color
 		if p < 0:
-			c = SEA_SHALLOW.lerp(SEA_DEEP, clampf(dist[i] / 14.0, 0.0, 1.0))
+			c = SEA_SHALLOW.lerp(SEA_DEEP, clampf(pow(dist[i] / 9.0, 0.55), 0.0, 1.0))
 			if lake[i] == 1:
 				c = LAKE_SHALLOW.lerp(LAKE_DEEP, clampf((dist[i] - 1) / 5.0, 0.0, 1.0))
 			# Линии воды вдоль берегов, как на старых картах
-			if has_biome and (dist[i] == 2 or dist[i] == 5):
-				c = c.lightened(0.07 if dist[i] == 2 else 0.04)
 		elif has_biome:
 			c = WorldGen.TERRAIN[WorldPresetGen.ORDER[biome[i]]]["color"]
 			c = c.darkened(tint.get_noise_2d(i % W, i / W) * 0.07)
@@ -280,6 +279,11 @@ func _build_texture() -> void:
 			bd[i] = WorldPresetGen.ORDER.find(P[p].terrain) + 1
 	var biome_tex := ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_R8, bd))
 	var sm := ShaderMaterial.new()
+	sm.set_shader_parameter("hgt", _build_height(bd, relief, has_biome))
+	var ta := terrain_textures()
+	if ta:
+		sm.set_shader_parameter("terr", ta)
+		sm.set_shader_parameter("has_terr", true)
 	sm.shader = load("res://scripts/map.gdshader")
 	sm.set_shader_parameter("biome", biome_tex)
 	sm.set_shader_parameter("shore", _shore_tex)
@@ -288,6 +292,78 @@ func _build_texture() -> void:
 	sm.set_shader_parameter("cells", Vector2(W, H))
 	material = sm
 	_build_palette()
+
+
+## Высоты и покровы для рельефа (линейно сглаженные):
+## R — горы (рельеф), G — неровность местности, B — густота леса, A — пашни вокруг поселений
+func _build_height(bd: PackedByteArray, relief: PackedFloat32Array, has_relief: bool) -> ImageTexture:
+	var W: int = world["W"]
+	var H: int = world["H"]
+	var N := W * H
+	const ROUGH := [0.0, 0.08, 0.2, 0.55, 1.0, 0.12, 0.05, 0.18, 0.25, 0.3, 0.04]
+	const WOOD := [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.25]
+	var d := PackedByteArray()
+	d.resize(N * 4)
+	for i in N:
+		var b: int = bd[i]
+		var bi: int = b if b <= 10 else 0
+		var rl: float = relief[i] if has_relief else (0.6 if bi == 4 else 0.0)
+		d[i * 4] = int(clampf(rl, 0.0, 1.0) * 255.0)
+		d[i * 4 + 1] = int(ROUGH[bi] * 255.0)
+		d[i * 4 + 2] = int(WOOD[bi] * 255.0)
+	# пашни: вокруг городов шире, у деревень — маленький клочок
+	for sb in world["subs"]:
+		var rad := 5 if sb.kind == "city" else (3 if sb.kind == "town" else 2)
+		var cx: int = sb.x
+		var cy: int = sb.y
+		for yy in range(maxi(0, cy - rad), mini(H, cy + rad + 1)):
+			for xx in range(maxi(0, cx - rad), mini(W, cx + rad + 1)):
+				var dd := Vector2(xx - cx, yy - cy).length() / float(rad)
+				if dd < 1.0:
+					var j := yy * W + xx
+					var bj: int = bd[j]
+					if bj in [1, 3, 6]:
+						d[j * 4 + 3] = maxi(d[j * 4 + 3], int((1.0 - dd * dd) * 255.0))
+	var img := Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, d)
+	# мягкие края: уменьшаем и снова увеличиваем — природа переходит плавно
+	var sm := img.duplicate()
+	sm.resize(W / 3, H / 3, Image.INTERPOLATE_BILINEAR)
+	sm.resize(W, H, Image.INTERPOLATE_CUBIC)
+	var o := PackedByteArray(img.get_data())
+	var sd: PackedByteArray = sm.get_data()
+	for i in N:
+		# горы держим резче (половина своих), леса и пашни — мягче
+		o[i * 4] = (int(o[i * 4]) + int(sd[i * 4])) / 2
+		o[i * 4 + 1] = (int(o[i * 4 + 1]) + int(sd[i * 4 + 1]) * 3) / 4
+		o[i * 4 + 2] = (int(o[i * 4 + 2]) + int(sd[i * 4 + 2])) / 2
+		o[i * 4 + 3] = sd[i * 4 + 3]
+	return ImageTexture.create_from_image(Image.create_from_data(W, H, false, Image.FORMAT_RGBA8, o))
+
+
+const TERRAIN_LAYERS := ["grass", "forest", "conifer", "rock", "sand", "snow", "steppe", "marsh", "tundra", "jungle", "fields"]
+static var _terr_arr: Texture2DArray
+
+
+## Текстуры местности одним массивом (art/terrain): трава, лес, хвоя, камень, песок, снег, степь, болото, тундра, джунгли, пашни
+static func terrain_textures() -> Texture2DArray:
+	if _terr_arr:
+		return _terr_arr
+	var imgs: Array[Image] = []
+	for nm in TERRAIN_LAYERS:
+		var path := "res://art/terrain/%s.png" % nm
+		if not ResourceLoader.exists(path):
+			return null
+		var im: Image = (load(path) as Texture2D).get_image()
+		if im.is_compressed():
+			im.decompress()
+		im.convert(Image.FORMAT_RGBA8)
+		if im.get_width() != 512:
+			im.resize(512, 512, Image.INTERPOLATE_LANCZOS)
+		im.generate_mipmaps()
+		imgs.append(im)
+	_terr_arr = Texture2DArray.new()
+	_terr_arr.create_from_images(imgs)
+	return _terr_arr
 
 
 ## Реки: гладкие линии от истока к устью, ширина растёт вниз по течению, вода течёт (river.gdshader)
@@ -593,8 +669,11 @@ func _build_paper() -> void:
 	_paper.region_enabled = true
 	_paper.region_rect = Rect2(Vector2.ZERO, map_size())
 	_paper.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
-	var mat := CanvasItemMaterial.new()
-	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_MUL
+	# Бумага: издалека карта как старинный лист, вблизи бумага уходит и видна природа
+	var sh := Shader.new()
+	sh.code = "shader_type canvas_item;\nrender_mode blend_mul;\nuniform float amount = 1.0;\nvoid fragment() {\n\tCOLOR = mix(vec4(1.0), texture(TEXTURE, UV), amount);\n}\n"
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
 	_paper.material = mat
 	_paper.z_index = 1
 	add_child(_paper)
@@ -820,6 +899,15 @@ func _province_outline(pid: int) -> PackedVector2Array:
 	return out
 
 
+var _hover_r := -1
+
+
+## Подсветить страну (рамка по её границе); -1 — снять
+func set_sel_nation(nid: int) -> void:
+	if material:
+		(material as ShaderMaterial).set_shader_parameter("sel_owner", nid + 3 if nid >= 0 else -1)
+
+
 func select(pid: int) -> void:
 	selected = pid
 	if material:
@@ -868,6 +956,8 @@ func _draw() -> void:
 	if not _tex:
 		return
 	(material as ShaderMaterial).set_shader_parameter("zoom", _zoom())
+	if _paper and _paper.material is ShaderMaterial:
+		(_paper.material as ShaderMaterial).set_shader_parameter("amount", lerpf(0.9, 0.18, smoothstep(0.8, 3.2, _zoom())))
 	for rm in _river_mats:
 		(rm as ShaderMaterial).set_shader_parameter("zoom", _zoom())
 	draw_texture_rect(_tex, Rect2(Vector2.ZERO, map_size()), false)
@@ -959,30 +1049,39 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if not view.has_point(sp0) or not _explored(sb0.region):
 				continue
 			_label(ci, sp0 + Vector2(0, 13) * k, sb0.name, 10, k, Color(0.15, 0.1, 0.06, 0.9), false)
-	# Поселения: дома у стран, юрты и типи у вольных племён
-	if z >= 2.4:
+	# Поселения: появляются плавно по мере приближения — сначала столицы, потом города, посёлки и деревни
+	if z >= SET_FADE["capital"][0]:
+		var vis_s: Array = []
 		for sb in S:
-			var pos := Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
-			if not view.has_point(pos):
+			var pos0 := Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
+			if not view.has_point(pos0):
 				continue
+			var a0 := _settle_alpha(sb, P[sb.region], z)
+			if a0 <= 0.0:
+				continue
+			vis_s.append(sb)
+		vis_s.sort_custom(func(x, y): return x.y < y.y)
+		for sb in vis_s:
+			var pos := Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
 			var spied: bool = sb.kind == "city" and game.sim.spied_city(sb.region)
 			if not _explored(sb.region) and not spied:
 				continue
-			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 1.3, 3.2))
+			_settle_a = _settle_alpha(sb, P[sb.region], z)
+			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 0.85, 3.0))
 			if spied and not _vis(sb.region):
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
 			if sb.kind == "city" and P[sb.region].owner < 0 and P[sb.region].army > 0 and _vis(sb.region):
-				ci.draw_set_transform(pos + Vector2(15, 6) * k * clampf(z / 1.9, 1.3, 3.2), 0, Vector2(k, k) * clampf(z / 2.2, 1.0, 1.7) * 1.3)
+				ci.draw_set_transform(pos + Vector2(15, 6) * k * clampf(z / 1.9, 0.85, 3.0), 0, Vector2(k, k) * clampf(z / 2.2, 1.0, 1.7) * 1.3)
 				_draw_militia(ci, sb, P[sb.region])
-				ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 1.3, 3.2))
+				ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 0.85, 3.0))
 			if z >= 2.4 and layers.ports and sb.get("coast", false) and _owner_of(sb.region) >= 0:
-				_draw_docked(ci, sb, k * clampf(z / 1.9, 1.3, 3.2))
+				_draw_docked(ci, sb, k * clampf(z / 1.9, 0.85, 3.0))
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Столицы: золотая звезда, видна издалека
-	if layers.capitals and z < 2.4:
+	if layers.capitals and z < SET_FADE["capital"][1]:
 		for nn in world["nations"]:
 			if not nn.alive or not _explored(nn.capital):
 				continue
@@ -990,15 +1089,16 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			var cpos := Vector2(cpp.x + 0.5, cpp.y + 0.5) * CELL
 			if not view.has_point(cpos):
 				continue
-			ci.draw_set_transform(cpos, 0, Vector2(k, k))
+			var sa := 1.0 - smoothstep(SET_FADE["capital"][0], SET_FADE["capital"][1], z)
+			ci.draw_set_transform(cpos, 0, Vector2(k, k) * (0.6 + 0.4 * sa))
 			var star := PackedVector2Array()
 			for q in 10:
 				var ang := -PI / 2 + q * PI / 5
 				var rr := 3.4 if q % 2 == 1 else 8.0
 				star.append(Vector2(cos(ang) * rr, sin(ang) * rr))
-			ci.draw_colored_polygon(star, Color("#3b2a17"))
-			ci.draw_set_transform(cpos, 0, Vector2(k, k) * 0.78)
-			ci.draw_colored_polygon(star, Color("#ffd84a"))
+			ci.draw_colored_polygon(star, Color(0.23, 0.16, 0.09, sa))
+			ci.draw_set_transform(cpos, 0, Vector2(k, k) * 0.78 * (0.6 + 0.4 * sa))
+			ci.draw_colored_polygon(star, Color(1.0, 0.85, 0.29, sa))
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в городах: значок у города, при приближении
 	if z >= 1.3 and layers.armies:
@@ -1158,6 +1258,12 @@ func province_at_screen(sp: Vector2) -> int:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and not _dragging:
+		var hr := province_at_screen(event.position)
+		if hr != _hover_r:
+			_hover_r = hr
+			if material:
+				(material as ShaderMaterial).set_shader_parameter("hover_region", hr)
 	if not camera or world.is_empty():
 		return
 	# Два пальца: приближение
@@ -1608,6 +1714,19 @@ static var _art_cache := {}
 static func _art(name: String) -> Texture2D:
 	if _art_cache.has(name):
 		return _art_cache[name]
+	# «_m» в конце — зеркальная копия (зеркалить при рисовании нельзя: часть видеокарт тогда не рисует картинку)
+	if name.ends_with("_m"):
+		var base := _art(name.substr(0, name.length() - 2))
+		var mt: Texture2D = null
+		if base:
+			var mi: Image = base.get_image()
+			if mi.has_mipmaps():
+				mi.clear_mipmaps()
+			mi.flip_x()
+			mi.generate_mipmaps()
+			mt = ImageTexture.create_from_image(mi)
+		_art_cache[name] = mt
+		return mt
 	var path := "res://art/%s.png" % name
 	var t: Texture2D = null
 	if ResourceLoader.exists(path):
@@ -1795,6 +1914,8 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 				ci.draw_line(off + Vector2(-1.5, -11), off + Vector2(1.5, -7), Color("#5a3a1e"), 0.8)
 				ci.draw_line(off + Vector2(1.5, -11), off + Vector2(-1.5, -7), Color("#5a3a1e"), 0.8)
 		return
+	if _draw_settle_art(ci, sb, p, owner):
+		return
 	var roof: Color = world["nations"][owner]["color"]
 	# Картинки поселений из Canva: западный и славянский вид, у других народов — свои рисованные
 	var cult: String = world["nations"][owner].get("culture", "west")
@@ -1865,6 +1986,75 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	if sb.occ >= 0:
 		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
 		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+
+
+## Картинки поселений и гор грузим заранее: текстура, созданная прямо во время рисования,
+## может не успеть попасть в кадр, а неподвижный слой потом не перерисовывается
+static func _preload_art() -> void:
+	for st in ["west", "wood", "south"]:
+		for kd in ["capital", "fortress", "city", "port", "town", "village"]:
+			_art("settle/%s_%s" % [kd, st])
+			_art("settle/%s_%s_m" % [kd, st])
+	for i in 6:
+		_art("peaks/peak_%d" % i)
+
+
+## Когда видно поселение: [начало появления, полная видимость] по приближению
+const SET_FADE := {"capital": [0.95, 1.25], "city": [1.35, 1.75], "town": [2.1, 2.55], "village": [3.0, 3.6]}
+var _settle_a := 1.0
+
+
+func _settle_kind(sb: Dictionary, p: Dictionary) -> String:
+	if sb.kind == "city":
+		var o: int = p.owner
+		if o >= 0 and int(world["nations"][o]["capital"]) == int(p.id):
+			return "capital"
+		return "city"
+	return sb.kind
+
+
+func _settle_alpha(sb: Dictionary, p: Dictionary, z: float) -> float:
+	var f: Array = SET_FADE[_settle_kind(sb, p)]
+	return smoothstep(float(f[0]), float(f[1]), z)
+
+
+const SETTLE_STYLE := {"west": "west", "highland": "west", "republic": "west", "priest": "west",
+	"tsar": "wood", "north": "wood", "jungle": "wood", "steppe": "wood", "sultan": "south", "ashur": "south"}
+
+
+## Рисованное поселение (art/settle): столица-замок, крепость, город, порт, посёлок, деревня
+func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int) -> bool:
+	var n: Dictionary = world["nations"][owner]
+	var style: String = SETTLE_STYLE.get(String(n.get("culture", _default_culture(n))), "west")
+	var kind := _settle_kind(sb, p)
+	var mirror := (int(sb.id) * 7919) % 2 == 1
+	if kind == "city":
+		if int(p.fort) >= 2:
+			kind = "fortress"
+		elif sb.get("coast", false):
+			if not sb.has("sea_dir"):
+				sb.sea_dir = _sea_dir(sb)
+			var sv: Vector2 = sb.sea_dir
+			if sv != Vector2.ZERO and absf(sv.x) >= absf(sv.y) * 0.4:
+				kind = "port"
+				mirror = sv.x < 0
+	var tex := _art("settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
+	if not tex:
+		return false
+	var sc := 0.19
+	var sz := Vector2(tex.get_width(), tex.get_height()) * sc
+	var ruin: float = sb.get("ruin", 0.0)
+	var mod := Color(1, 1, 1).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)
+	mod.a = _settle_a
+	var r := Rect2(Vector2(-sz.x / 2, -sz.y * 0.82), sz)
+	ci.draw_texture_rect(tex, r, false, mod)
+	if _settle_a > 0.6:
+		var fy: float = {"capital": 0.7, "fortress": 0.58, "city": 0.42, "port": 0.42, "town": 0.3, "village": 0.0}[kind]
+		_settlement_flag(ci, sb, p, owner, Vector2(sz.x * 0.04, -sz.y * float(fy)), sz.y * 0.12)
+	if sb.occ >= 0:
+		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
+		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+	return true
 
 
 static var _militia := []
@@ -1974,7 +2164,28 @@ func _own_token(t: Dictionary) -> bool:
 
 ## Горы рисуются значками, как на старой карте: светлый и тёмный скат, снег на вершине
 func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
-	# Горы теперь часть текстуры карты (шейдер): отдельные значки вершин не рисуем
+	# Объёмные хребты: рисованные вершины (art/peaks) поверх рельефа, задние раньше передних
+	if world.has("peaks") and _art("peaks/peak_0"):
+		var pk0: PackedVector3Array = world["peaks"]
+		var po0: PackedInt32Array = world["prov_of"]
+		var W0: int = world["W"]
+		var list: Array = []
+		for v in pk0:
+			var pos := Vector2(v.x, v.y) * CELL
+			if view.grow(30).has_point(pos):
+				list.append(v)
+		list.sort_custom(func(a, b): return a.y < b.y)
+		for v in list:
+			var pos := Vector2(v.x, v.y) * CELL
+			var idx := (int(v.x) * 7 + int(v.y) * 13) % 6
+			var tex := _art("peaks/peak_%d" % idx)
+			var wdt = (15.0 + v.z * 11.0)
+			var sz := Vector2(wdt, wdt * 0.75)
+			var pid := po0[int(v.y) * W0 + int(v.x)]
+			var dim := 1.0 if pid < 0 or _vis(pid) else (0.62 if _explored(pid) else 0.5)
+			var r := Rect2(pos - Vector2(sz.x * 0.5, sz.y * 0.9), sz)
+			ci.draw_texture_rect(tex, r, false, Color(dim, dim, dim * 1.02, 1.0))
+		return
 	if not draw_peak_icons:
 		return
 	if not world.has("peaks"):
