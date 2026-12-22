@@ -849,6 +849,9 @@ func _new_world(seed_value: int, key: String, save: Dictionary = {}) -> void:
 		game.day = int(save.date[2])
 		game.hour = int(save.date[3])
 		game.sim.update_vis()
+	# торговые пути считаются при загрузке мира, а не посреди игры: иначе первый месяц подвисает
+	if game.sim.routes.is_empty():
+		game.sim.refresh_routes()
 	game.hour_passed.connect(_on_hour)
 	game.month_passed.connect(_on_month)
 	game.sim.changed_owner.connect(func(pid): map.update_province(pid, true))
