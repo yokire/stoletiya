@@ -587,7 +587,33 @@ var _mouse_ms := 0
 var _tip_key := ""
 
 
+var fullscreen := true
+
+
+## Полный экран или обычное окно на весь экран
+func _apply_window() -> void:
+	if OS.has_environment("STOLETIYA_TEST"):
+		return
+	var w := get_window()
+	if fullscreen:
+		w.mode = Window.MODE_FULLSCREEN
+	elif w.mode == Window.MODE_FULLSCREEN or w.mode == Window.MODE_EXCLUSIVE_FULLSCREEN:
+		w.mode = Window.MODE_MAXIMIZED
+
+
+func _toggle_fullscreen() -> void:
+	fullscreen = not fullscreen
+	_apply_window()
+	_settings_save()
+
+
 func _input(event: InputEvent) -> void:
+	# F11 или Alt+Enter — полный экран
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
+			_toggle_fullscreen()
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseMotion:
 		_mouse_ms = Time.get_ticks_msec()
 		if _tip and _tip.visible:
@@ -1406,9 +1432,7 @@ func _menu_decor(o: Control) -> void:
 	rb.offset_right = -24
 	o.add_child(rb)
 	rb.add_child(_round_btn("gear", "Настройки", func(): _show_settings(), false, 46))
-	rb.add_child(_round_btn("full", "Полный экран", func():
-		var w := get_window()
-		w.mode = Window.MODE_WINDOWED if w.mode == Window.MODE_FULLSCREEN or w.mode == Window.MODE_EXCLUSIVE_FULLSCREEN else Window.MODE_FULLSCREEN, false, 46))
+	rb.add_child(_round_btn("full", "Полный экран (F11)", _toggle_fullscreen, false, 46))
 
 
 ## Золотой узор: линия, ромб, линия
@@ -6109,6 +6133,8 @@ func _settings_load() -> void:
 		keys = KEY_DEFAULTS.duplicate()
 		return
 	ui_scale = float(cf.get_value("ui", "scale", 1.0))
+	fullscreen = bool(cf.get_value("ui", "fullscreen", true))
+	_apply_window()
 	nav_collapsed = bool(cf.get_value("ui", "nav_collapsed", false))
 	var ap: Dictionary = cf.get_value("ui", "autopause", {})
 	for k in ap:
@@ -6129,6 +6155,7 @@ func _settings_save() -> void:
 	var cf := ConfigFile.new()
 	cf.load("user://settings.cfg")
 	cf.set_value("ui", "scale", ui_scale)
+	cf.set_value("ui", "fullscreen", fullscreen)
 	cf.set_value("ui", "nav_collapsed", nav_collapsed)
 	cf.set_value("ui", "autopause", autopause)
 	cf.set_value("ui", "notif_filter", notif_filter)
@@ -6867,8 +6894,9 @@ func _panel_notifs() -> void:
 # ---------- Настройки ----------
 
 func _show_settings() -> void:
-	game.paused = true
-	_update_hud()
+	if game:
+		game.paused = true
+		_update_hud()
 	_open_dialog("Настройки")
 	var sc := ScrollContainer.new()
 	sc.custom_minimum_size = Vector2(520, 460)
@@ -6878,6 +6906,11 @@ func _show_settings() -> void:
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", 6)
 	sc.add_child(v)
+	var fsb := CheckButton.new()
+	fsb.text = "Полный экран (F11 или Alt+Enter)"
+	fsb.button_pressed = fullscreen
+	fsb.toggled.connect(func(_on): _toggle_fullscreen())
+	v.add_child(fsb)
 	v.add_child(UiTheme.group("Размер интерфейса: %d%%" % int(ui_scale * 100)))
 	var g := HBoxContainer.new()
 	v.add_child(g)
