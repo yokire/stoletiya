@@ -704,7 +704,8 @@ func _process(delta: float) -> void:
 	if music and _music_t <= 0.0:
 		_music_t = 1.0
 		var war: bool = mode == "play" and game and not game.sim.enemies_of(game.player).is_empty()
-		music.play_mood("war" if war else "peace")
+		# главное меню и выбор страны — своя тема; в игре — мирная или военная музыка
+		music.play_mood(("war" if war else "peace") if mode == "play" else "menu")
 		if sfx and mode == "play" and game and game.player >= 0:
 			sfx.watch(game.sim, game.player)
 	if _toast_t > 0:
@@ -1120,7 +1121,7 @@ func _show_menu() -> void:
 	menu_box.add_child(quit)
 	menu_box.add_child(_music_row())
 	if music:
-		music.play_mood("peace")
+		music.play_mood("menu")
 
 
 ## Громкость музыки и «без звука»

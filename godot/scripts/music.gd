@@ -5,8 +5,8 @@ extends Node
 ## в войне — присланные «Битва» и «Натиск», «Знамёна» и тот же марш. Свои пьесы сочинены кодом (music_src/make_music.py).
 ## Смена пьес плавная; громкость и «без звука» сохраняются в user://settings.cfg.
 
-const TRACKS := {"epic1": "res://music/epic1.mp3", "epic2": "res://music/epic2.mp3", "epic3": "res://music/epic3.mp3", "onslaught": "res://music/onslaught.mp3", "battle": "res://music/battle.mp3", "conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
-const NAMES := {"epic1": "Эпос I", "epic2": "Эпос II", "epic3": "Эпос III: Великая битва", "onslaught": "Натиск (присланная запись)", "battle": "Битва (присланная запись)", "conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
+const TRACKS := {"menu": "res://music/menu.mp3", "epic1": "res://music/epic1.mp3", "epic2": "res://music/epic2.mp3", "epic3": "res://music/epic3.mp3", "onslaught": "res://music/onslaught.mp3", "battle": "res://music/battle.mp3", "conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
+const NAMES := {"menu": "Тема главного меню", "epic1": "Эпос I", "epic2": "Эпос II", "epic3": "Эпос III: Великая битва", "onslaught": "Натиск (присланная запись)", "battle": "Битва (присланная запись)", "conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
 ## Очередь пьес: мирная и военная; кончилась пьеса — играет следующая
 const PEACE_LIST := ["conqueror", "peace", "conqueror", "journey"]
 const WAR_LIST := ["epic3", "battle", "epic1", "onslaught", "war", "epic2", "conqueror"]
@@ -43,7 +43,7 @@ func _ready() -> void:
 	for k in TRACKS:
 		if ResourceLoader.exists(TRACKS[k]):
 			_streams[k] = load(TRACKS[k])
-	play_mood("peace")
+	play_mood("menu")
 
 
 ## Что играть сейчас: "peace" — мирные пьесы по очереди, "war" — военная
@@ -68,6 +68,9 @@ func battle_cue() -> void:
 
 
 func _next_track() -> String:
+	# в главном меню звучит только своя тема, по кругу
+	if mood == "menu":
+		return "menu" if _streams.has("menu") else "peace"
 	var lst: Array = WAR_LIST if mood == "war" else PEACE_LIST
 	for _i in lst.size():
 		var t: String
@@ -94,7 +97,7 @@ func _switch(track: String) -> void:
 	if s is AudioStreamOggVorbis:
 		(s as AudioStreamOggVorbis).loop = false
 	elif s is AudioStreamMP3:
-		(s as AudioStreamMP3).loop = false
+		(s as AudioStreamMP3).loop = track == "menu"
 	p_new.stream = s
 	p_new.volume_db = -80.0
 	p_new.play()
@@ -106,7 +109,7 @@ func _switch(track: String) -> void:
 
 
 func _on_finished(p: AudioStreamPlayer) -> void:
-	if p != _new:
+	if p != _new or mood == "menu":
 		return
 	# Пьеса кончилась: следующая по очереди
 	var next := _next_track()
