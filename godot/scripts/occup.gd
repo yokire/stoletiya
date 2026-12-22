@@ -189,7 +189,7 @@ func _annex_free_city(city: int, by: int) -> void:
 	for rid in regs:
 		sim.capture(rid, by, true)
 	sim._war_point(by, city, 10)
-	sim.add_log("%s взяла %s: вольный город присоединён без мирного договора — защитников у него не нашлось." % [w["nations"][by].name, name], "war", [by, city])
+	sim.add_log("Войска страны %s взяли %s: вольный город присоединён без мирного договора — защитников у него не нашлось." % [w["nations"][by].name, name], "war", [by, city])
 	if by == game.player:
 		sim.event.emit("toast", {"text": "%s присоединён: у вольного города не было защитников." % name})
 
@@ -229,9 +229,9 @@ func occupy(pid: int, by: int, army = null, how := "штурмом") -> void:
 	if int(on.capital) == pid:
 		pts = 15
 		on.stability = maxf(0.0, float(on.stability) - 10.0)
-		sim.add_log("%s заняла столицу страны %s — %s. Держава не пала: двор держится в других городах." % [w["nations"][by].name, on.name, p.name], "war", [by, o])
+		sim.add_log("Войска страны %s заняли столицу страны %s — %s. Держава не пала: двор держится в других городах." % [w["nations"][by].name, on.name, p.name], "war", [by, o])
 	else:
-		sim.add_log("%s заняла город %s (%s, %s): область оккупирована, но принадлежит прежнему хозяину до мира." % [w["nations"][by].name, sb.name, p.name, on.name], "war", [by, o])
+		sim.add_log("Войска страны %s заняли город %s (%s, %s): область оккупирована, но принадлежит прежнему хозяину до мира." % [w["nations"][by].name, sb.name, p.name, on.name], "war", [by, o])
 	sim._war_point(by, o, pts)
 	sim._strain(o, by, p)
 	sim._bdirty = true
@@ -253,7 +253,7 @@ func try_liberate(a: Dictionary, p: Dictionary) -> bool:
 	if gar > 0 and att <= def:
 		a.at = a.get("prev", a.at)
 		sim._defeat(a, a.at, false)
-		sim.add_log("Отряд страны %s отбил попытку освободить %s." % [w["nations"][occ].name, sb.name], "war", [occ, a.owner])
+		sim.add_log("Отряд страны %s отбил попытку освободить город %s." % [w["nations"][occ].name, sb.name], "war", [occ, a.owner])
 		return false
 	if gar > 0:
 		a.units = maxi(1, int(a.units) - int(round(float(a.units) * def / maxf(att, 1.0) * 0.4)))

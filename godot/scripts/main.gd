@@ -430,6 +430,9 @@ func _self_test() -> void:
 				await get_tree().process_frame
 			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 		return
+	if what == "all":
+		await _test_all()
+		return
 	if what == "map":
 		_select_armies([])
 		_close_side()
@@ -660,6 +663,122 @@ func _update_tip() -> void:
 		pos.y = vs.y - 60 - _tip.size.y
 	_tip.position = pos
 	_tip.visible = true
+
+
+## Проверка: открыть все разделы, вкладки, режимы карты, окна; сохранить и загрузить (STOLETIYA_PANEL=all)
+func _test_all() -> void:
+	var me := game.player
+	var sim := game.sim
+	game.paused = true
+	var step := func(name: String) -> void:
+		printerr("ПРОВЕРКА ", name)
+	for i in 24 * 30 * 14:
+		game._advance_hour()
+	world["pending"].clear()
+	var foe := -1
+	for n in world["nations"]:
+		if n.alive and n.id != me and sim.are_neighbors(me, n.id):
+			foe = n.id
+			break
+	world["truces"].clear()
+	world["naps"].clear()
+	world["allies"].clear()
+	if foe >= 0 and not sim.at_war(me, foe):
+		sim.declare_war(me, foe)
+	world["nations"][me].gold = 5000.0
+	sim.mobil.mobilize_all(me, 20)
+	for i in 24 * 20:
+		game._advance_hour()
+	world["pending"].clear()
+	dialog.visible = false
+	for k in ["realm", "army", "mobil", "diplomacy", "economy", "overview", "provinces", "fleet", "population", "intel", "notifs", "market", "finance", "estates", "guilds", "stats", "news", "build", "journal"]:
+		step.call(k)
+		_open_panel(k)
+		await get_tree().process_frame
+	for t in ["dyn", "succ", "vass", "council", "laws", "unrest"]:
+		step.call("court " + t)
+		court_tab = t
+		_open_panel("court")
+		await get_tree().process_frame
+	for t in ["rel", "church", "cul", "edu", "ev"]:
+		step.call("faith " + t)
+		faith_tab = t
+		_open_panel("faith")
+		await get_tree().process_frame
+	for t in ["sum", "goods", "charts"]:
+		step.call("econ " + t)
+		econ_tab = t
+		_open_panel("economy")
+		await get_tree().process_frame
+	for nid in [foe, (foe + 1) % world["nations"].size(), me]:
+		if nid < 0 or not world["nations"][nid].alive:
+			continue
+		for t in ["rel", "trade", "union", "court", "faith", "spy", "war"]:
+			step.call("nation %d %s" % [nid, t])
+			nation_tab[nid] = t
+			_open_panel("nation", nid)
+			await get_tree().process_frame
+		step.call("history %d" % nid)
+		_open_panel("history", nid)
+		await get_tree().process_frame
+	var r: Dictionary = sim.court.ruler_of(me)
+	if not r.is_empty():
+		step.call("char")
+		_open_panel("char", int(r.id))
+		await get_tree().process_frame
+	var vs: Array = sim.court.vassals_of(me)
+	if vs.size() > 0:
+		step.call("vassal")
+		_open_panel("vassal", int(vs[0].id))
+		await get_tree().process_frame
+	for p in world["provinces"].slice(0, world["provinces"].size(), 9):
+		step.call("province %d" % p.id)
+		_open_panel("province", p.id)
+		await get_tree().process_frame
+	var arms: Array = sim.armies_of(me)
+	if arms.size() > 0:
+		step.call("army_one")
+		_select_armies([arms[0].id])
+		await get_tree().process_frame
+		if arms.size() > 1:
+			step.call("army_group")
+			_select_armies(arms.map(func(a): return a.id))
+			await get_tree().process_frame
+		_select_armies([])
+	for m in MapView.MODES:
+		step.call("mode " + String(m[0]))
+		_set_map_mode(String(m[0]))
+		await get_tree().process_frame
+	_set_map_mode("")
+	if foe >= 0 and sim.at_war(me, foe):
+		step.call("peace dialog")
+		_peace_dialog(foe)
+		await get_tree().process_frame
+		dialog.visible = false
+	step.call("settings")
+	_show_settings()
+	await get_tree().process_frame
+	dialog.visible = false
+	step.call("game menu")
+	_show_game_menu()
+	await get_tree().process_frame
+	dialog.visible = false
+	step.call("pending")
+	_show_pending()
+	await get_tree().process_frame
+	dialog.visible = false
+	step.call("save")
+	_save_game()
+	step.call("load")
+	_load_game()
+	await get_tree().process_frame
+	for i in 24 * 40:
+		game._advance_hour()
+	step.call("после загрузки — месяц игры")
+	_open_panel("overview")
+	await get_tree().process_frame
+	printerr("ПРОВЕРКА ВСЁ")
+	get_tree().quit()
 
 
 var _voice: AudioStreamPlayer

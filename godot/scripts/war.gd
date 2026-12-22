@@ -1034,7 +1034,7 @@ func assault(pid: int) -> Dictionary:
 			sim.occup.take_city(pid, owner, bs[0] if bs.size() > 0 else null, "штурмом")
 		else:
 			sim.capture(pid, owner)
-			sim.add_log("%s взяла штурмом %s." % [w["nations"][owner].name, where], "war", [owner, o])
+			sim.add_log("Войска страны %s взяли штурмом %s." % [w["nations"][owner].name, where], "war", [owner, o])
 			sim.event.emit("captured", {"pid": pid, "by": owner, "from": o})
 	else:
 		p.army = maxi(0, int(p.army) - int(round(float(p.army) * (att / maxf(def, 1.0)) * 0.4)))

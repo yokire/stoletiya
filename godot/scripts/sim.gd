@@ -4296,7 +4296,7 @@ func take_loan(id: int, offer: Dictionary, amount: float) -> bool:
 		n.loans = []
 	n.loans.append(ln)
 	n.gold = float(n.gold) + amount
-	add_log("%s заняла %d монет у %s под %d%% годовых." % [n.name, int(amount), offer.name, int(round(float(offer.rate) * 100))], "info", [id])
+	add_log("Казна страны %s заняла %d монет у %s под %d%% годовых." % [n.name, int(amount), offer.name, int(round(float(offer.rate) * 100))], "info", [id])
 	return true
 
 
@@ -5626,7 +5626,7 @@ func _plunder(loser: int, winner: int, p: Dictionary) -> void:
 		ws[k] = float(ws.get(k, 0)) + q
 		goods += q * price(k)
 	if g + goods > 20:
-		add_log("%s взяла город %s и вывезла добычу: %d монет и товаров на %d." % [W.name, p.name, int(g), int(goods)], "war", [winner, loser])
+		add_log("Войска страны %s взяли город %s и вывезли добычу: %d монет и товаров на %d." % [W.name, p.name, int(g), int(goods)], "war", [winner, loser])
 
 
 func _reparations(a: int, b: int) -> void:
