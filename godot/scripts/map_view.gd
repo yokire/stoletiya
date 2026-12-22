@@ -1202,6 +1202,10 @@ func _draw_dyn(ci: CanvasItem) -> void:
 		var n: Dictionary = world["nations"][a.owner]
 		var picked: bool = sel_armies.has(a.id)
 		var fsc := clampf(z / 2.2, 1.0, 1.7)
+		# войско в бою рисует сама битва; выбрать его можно по-прежнему
+		if int(a.get("battle", -1)) >= 0:
+			_atok.append({"kind": "army", "id": a.id, "pos": pos, "r": 18.0})
+			continue
 		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
 		var moving: bool = not a.path.is_empty() and not game.paused
 		_draw_squad(ci, a, n, picked, moving, t)
@@ -1213,6 +1217,9 @@ func _draw_dyn(ci: CanvasItem) -> void:
 		ci.draw_rect(rect, (n.color as Color).darkened(0.25), false, 1.6)
 		ci.draw_string(_font, Vector2(-tw / 2, 20.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.12, 0.09, 0.06))
 		_atok.append({"kind": "army", "id": a.id, "pos": pos, "r": 18.0})
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	if layers.armies:
+		_draw_battles(ci, view, z, k, t)
 	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	if not _drag_tok.is_empty():
 		var start: Vector2 = _drag_tok.pos
@@ -1444,6 +1451,231 @@ func select_sub(sid: int) -> void:
 	if material:
 		(material as ShaderMaterial).set_shader_parameter("sel_sub", sid)
 	_redraw()
+
+
+# ---------- Битвы, морские сражения, осады и захват на карте ----------
+
+const KIND_OF := {"militia": "spear", "spear": "spear", "sword": "sword", "archer": "bow", "xbow": "xbow", "lcav": "horse", "hcav": "horse", "eng": "sword"}
+
+
+## Рода войск стороны: до трёх самых многочисленных, как они выглядят на карте
+func _side_kinds(arms: Array) -> Array:
+	var tot := {}
+	for a in arms:
+		var r: Dictionary = game.sim.war.comp(a)
+		for k in r:
+			var kk: String = KIND_OF.get(k, "spear")
+			tot[kk] = float(tot.get(kk, 0.0)) + float(r[k])
+	var ks: Array = tot.keys()
+	ks.sort_custom(func(x, y): return tot[x] > tot[y])
+	if ks.is_empty():
+		ks = ["spear"]
+	return ks.slice(0, 3)
+
+
+## Полоса шансов: слева доля первой стороны, справа — второй
+func _odds_bar(ci: CanvasItem, c: Vector2, wdt: float, frac: float, ca: Color, cb: Color, left: String, right: String, title: String) -> void:
+	var h := 8.0
+	var r := Rect2(c - Vector2(wdt / 2, h / 2), Vector2(wdt, h))
+	ci.draw_rect(r.grow(1.5), Color(0.08, 0.06, 0.04, 0.85))
+	ci.draw_rect(Rect2(r.position, Vector2(wdt * frac, h)), ca)
+	ci.draw_rect(Rect2(r.position + Vector2(wdt * frac, 0), Vector2(wdt * (1.0 - frac), h)), cb)
+	ci.draw_line(r.position + Vector2(wdt * frac, -2), r.position + Vector2(wdt * frac, h + 2), Color(1, 0.95, 0.75), 1.4)
+	ci.draw_rect(r, Color(1, 0.9, 0.6, 0.7), false, 1.0)
+	var fs := 11
+	if left != "":
+		ci.draw_string_outline(_font, r.position + Vector2(0, -3), left, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, Color(0, 0, 0, 0.8))
+		ci.draw_string(_font, r.position + Vector2(0, -3), left, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 0.97, 0.88))
+	if right != "":
+		var tw := _font.get_string_size(right, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		ci.draw_string_outline(_font, r.position + Vector2(wdt - tw, -3), right, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, Color(0, 0, 0, 0.8))
+		ci.draw_string(_font, r.position + Vector2(wdt - tw, -3), right, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 0.97, 0.88))
+	if title != "":
+		var tw2 := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		ci.draw_string_outline(_font, r.position + Vector2(wdt / 2 - tw2 / 2, h + 12), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, Color(0, 0, 0, 0.8))
+		ci.draw_string(_font, r.position + Vector2(wdt / 2 - tw2 / 2, h + 12), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 0.88, 0.5))
+
+
+func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) -> void:
+	var wr = game.sim.war
+	var fsc := clampf(z / 2.2, 1.0, 1.7) * 1.35
+	var bsc := clampf(z / 2.5, 1.0, 1.5)
+	# сражения на суше
+	for b in wr.battles():
+		var pos := _sub_pos(int(b.sub))
+		if not view.grow(60 * k).has_point(pos):
+			continue
+		if not _vis(world["subs"][int(b.sub)].region) and int(b.ao) != game.player and int(b.do) != game.player:
+			continue
+		var from := _sub_pos(int(b.get("from", b.sub)))
+		var dir := (pos - from).normalized() if from.distance_to(pos) > 0.1 else Vector2.RIGHT
+		if absf(dir.x) < 0.3:
+			dir = Vector2(signf(dir.x) if dir.x != 0 else 1.0, 0)
+		dir = Vector2(signf(dir.x), 0)
+		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
+		var att: Array = wr._side_armies(b, "att")
+		var dfn: Array = wr._side_armies(b, "def")
+		# пыль и дым над полем боя
+		for i in 5:
+			var ph := fmod(t * 0.6 + i * 0.21, 1.0)
+			var dp := Vector2(sin(i * 2.3 + t) * 6.0, -4.0 - ph * 14.0)
+			ci.draw_circle(dp, 3.0 + ph * 5.0, Color(0.55, 0.5, 0.42, 0.35 * (1.0 - ph)))
+		_draw_side(ci, att, int(b.ao), -dir.x * 1.0, t, 0)
+		_draw_side(ci, dfn, int(b.do), dir.x * 1.0, t, 3)
+		# искры схватки
+		for i in 4:
+			var sp := Vector2(sin(t * 9.0 + i * 1.7) * 3.0, -7.0 + cos(t * 7.0 + i) * 3.0)
+			if fmod(t * 4.0 + i * 0.37, 1.0) < 0.5:
+				ci.draw_circle(sp, 0.9, Color(1, 0.9, 0.4, 0.9))
+		ci.draw_set_transform(pos, 0, Vector2(k, k) * bsc)
+		var ca: Color = world["nations"][int(b.ao)]["color"]
+		var cd: Color = world["nations"][int(b.do)]["color"]
+		var ch := float(b.chance) / 100.0
+		var left_c := ca if dir.x >= 0 else cd
+		var right_c := cd if dir.x >= 0 else ca
+		var left_f := ch if dir.x >= 0 else 1.0 - ch
+		var ua: int = wr.side_units(b, "att")
+		var ud: int = wr.side_units(b, "def")
+		var lt := "%d%% · %dк" % [int(round(left_f * 100)), ua if dir.x >= 0 else ud]
+		var rt := "%dк · %d%%" % [ud if dir.x >= 0 else ua, int(round((1.0 - left_f) * 100))]
+		_odds_bar(ci, Vector2(0, -40), 120.0, left_f, left_c, right_c, lt, rt, "Битва · %d ч" % int(b.hours))
+		Flags.draw(ci, world, int(b.ao) if dir.x >= 0 else int(b.do), Rect2(Vector2(-76, -44), Vector2(12, 8)))
+		Flags.draw(ci, world, int(b.do) if dir.x >= 0 else int(b.ao), Rect2(Vector2(64, -44), Vector2(12, 8)))
+	# морские сражения
+	for s in wr.sea_battles():
+		var pos2 := Vector2(float(s.x) + 0.5, float(s.y) + 0.5) * CELL
+		if not view.grow(60 * k).has_point(pos2):
+			continue
+		ci.draw_set_transform(pos2, 0, Vector2(k, k) * fsc)
+		_draw_fleet(ci, int(s.a), float(s.ka), -1.0, t)
+		_draw_fleet(ci, int(s.b), float(s.kb), 1.0, t)
+		# огненные стрелы и всплески
+		for i in 3:
+			var ph2 := fmod(t * 1.2 + i * 0.33, 1.0)
+			var from2 := Vector2(-14, -8)
+			var to2 := Vector2(14, -6)
+			if i % 2 == 1:
+				var tmp := from2
+				from2 = to2
+				to2 = tmp
+			var p2 := from2.lerp(to2, ph2) + Vector2(0, -sin(ph2 * PI) * 9.0)
+			ci.draw_circle(p2, 1.0, Color(1, 0.6, 0.2, 0.95))
+			if ph2 > 0.85:
+				ci.draw_arc(to2 + Vector2(0, 5), 2.0 + (ph2 - 0.85) * 20.0, 0, TAU, 12, Color(0.9, 0.95, 1, 0.7), 0.8)
+		ci.draw_set_transform(pos2, 0, Vector2(k, k) * bsc)
+		var ca2: Color = world["nations"][int(s.a)]["color"]
+		var cb2: Color = world["nations"][int(s.b)]["color"]
+		var ch2 := float(s.chance) / 100.0
+		_odds_bar(ci, Vector2(0, -40), 120.0, ch2, ca2, cb2, "%d%% · %d кор." % [int(round(ch2 * 100)), int(ceil(float(s.ka)))], "%d кор. · %d%%" % [int(ceil(float(s.kb))), int(round((1.0 - ch2) * 100))], "Морской бой · %d ч" % int(s.hours))
+	# осады: полоса — насколько город близок к падению; камни и стрелы летят в город
+	for k2 in wr.D.get("sieges", {}):
+		var sg: Dictionary = wr.D.sieges[k2]
+		var p: Dictionary = world["provinces"][int(sg.pid)]
+		var cpos := _sub_pos(p.city)
+		if not view.grow(60 * k).has_point(cpos) or not _vis(p.id) and int(sg.owner) != game.player and p.owner != game.player:
+			continue
+		ci.draw_set_transform(cpos, 0, Vector2(k, k) * fsc)
+		var heavy := false
+		for e in sg.get("equip", {}):
+			if float(sg.equip[e]) >= 1.0:
+				heavy = true
+		for i in 3:
+			var ph3 := fmod(t * (0.6 if heavy else 1.4) + i * 0.33, 1.0)
+			var src := Vector2(-26 + i * 6, 6)
+			var dst := Vector2(-2 + i * 3, -6)
+			var pp := src.lerp(dst, ph3) + Vector2(0, -sin(ph3 * PI) * (16.0 if heavy else 8.0))
+			if heavy:
+				ci.draw_circle(pp, 1.6, Color(0.35, 0.32, 0.3))
+				if ph3 > 0.9:
+					ci.draw_circle(dst, 3.0, Color(0.6, 0.55, 0.5, 0.6))
+			else:
+				var dv := (dst - src).normalized()
+				ci.draw_line(pp, pp + dv * 3.0, Color(0.2, 0.15, 0.1), 0.8)
+		ci.draw_set_transform(cpos, 0, Vector2(k, k) * bsc)
+		var prog: float = wr.siege_progress(int(sg.pid))
+		var oc: Color = world["nations"][int(sg.owner)]["color"]
+		var dc: Color = world["nations"][p.owner]["color"] if p.owner >= 0 else Color("#8b7d5a")
+		_odds_bar(ci, Vector2(0, -46), 110.0, prog, oc, dc.darkened(0.3), "осада: город падёт на %d%%" % int(prog * 100), "", "хлеба на %d дн. · %d дн. осады" % [int(sg.food), int(sg.days)])
+	# захват области: какая доля поселений уже в чужих руках
+	if z >= 1.2:
+		var oc2 = game.sim.occup
+		for p in world["provinces"]:
+			if p.owner < 0 or int(world["subs"][p.city].occ) >= 0:
+				continue
+			var lost: float = oc2.control_lost(p)
+			if lost <= 0.0:
+				continue
+			var cp2 := _sub_pos(p.city)
+			if not view.grow(40 * k).has_point(cp2) or not _vis(p.id):
+				continue
+			var by := -1
+			for sid in p.subs:
+				if int(world["subs"][sid].occ) >= 0:
+					by = int(world["subs"][sid].occ)
+			ci.draw_set_transform(cp2, 0, Vector2(k, k))
+			_odds_bar(ci, Vector2(0, 30), 80.0, lost, world["nations"][by]["color"] if by >= 0 else Color.RED, (world["nations"][p.owner]["color"] as Color).darkened(0.2), "захвачено %d%%" % int(lost * 100), "", "")
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+
+## Одна сторона боя: до трёх бойцов её родов войск; side — с какой стороны от центра (−1 слева)
+func _draw_side(ci: CanvasItem, arms: Array, owner: int, side: float, t: float, seed: int) -> void:
+	if arms.is_empty():
+		return
+	var units := 0
+	for a in arms:
+		units += int(a.units)
+	var kinds := _side_kinds(arms)
+	var n := clampi(1 + units / 8, 1, 3)
+	var face_left := side > 0
+	for i in n:
+		var kind: String = kinds[i % kinds.size()]
+		var lunge := sin(t * 6.0 + float(i + seed) * 1.3) * 1.6
+		var o := Vector2(side * (9.0 + i * 7.0) - side * lunge, (i % 2) * 4.0 - 2.0)
+		var fr := int(t * 8.0 + i + seed) % 4
+		var tex: Texture2D = PixelTroops.frame(world, owner, kind, fr)
+		var pxs := 22.0 / float(tex.get_height()) if kind != "horse" else 30.0 / float(tex.get_width())
+		var sz := Vector2(tex.get_width(), tex.get_height()) * pxs
+		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.6, 12), Color(0.05, 0.04, 0.02, 0.4))
+		var r := Rect2(o - Vector2(sz.x / 2, sz.y - 1.0), sz)
+		if face_left:
+			r = Rect2(r.position + Vector2(sz.x, 0), Vector2(-sz.x, sz.y))
+		ci.draw_texture_rect(tex, r, false)
+		# лучники и арбалетчики стреляют через поле
+		if kind == "bow" or kind == "xbow":
+			var ph := fmod(t * 1.6 + i * 0.4, 1.0)
+			var a0 := o + Vector2(0, -sz.y * 0.6)
+			var a1 := Vector2(-side * 10.0, -6.0)
+			var ap := a0.lerp(a1, ph) + Vector2(0, -sin(ph * PI) * 10.0)
+			var dv := (a1 - a0).normalized()
+			ci.draw_line(ap, ap + dv * 3.2, Color(0.2, 0.14, 0.08), 0.8)
+	# знамя стороны
+	var bp := Vector2(side * 26.0, 0)
+	ci.draw_line(bp, bp + Vector2(0, -24), Color("#4a3320"), 1.0)
+	Flags.draw(ci, world, owner, Rect2(bp + Vector2(0.5 + sin(t * 3.0 + seed) * 0.6, -23.5), Vector2(10, 6.6)))
+
+
+## Корабли флота в бою: качаются на волнах
+func _draw_fleet(ci: CanvasItem, owner: int, k: float, side: float, t: float) -> void:
+	var sfx := PixelTroops.suffix(PixelTroops.style_of(world["nations"][owner]))
+	var flip := side < 0
+	var nm := "ships%s_2" % sfx
+	if not _art(nm):
+		nm = "ships_2"
+	var tex := _art(nm + ("_m" if side > 0 else ""))
+	var n := clampi(1 + int(k / 6.0), 1, 3)
+	for i in n:
+		var o := Vector2(side * (12.0 + i * 9.0), (i % 2) * 5.0 - 2.0 + sin(t * 2.0 + i + side) * 1.2)
+		if tex:
+			var hh := 18.0
+			var sz := Vector2(tex.get_width(), tex.get_height()) * (hh / float(tex.get_height()))
+			var r := Rect2(o - Vector2(sz.x / 2, sz.y * 0.8), sz)
+			ci.draw_texture_rect(tex, r, false)
+			var _f = flip
+		else:
+			ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-7, 0), o + Vector2(7, 0), o + Vector2(5, 3), o + Vector2(-5, 3)]), Color(0.4, 0.26, 0.14))
+		ci.draw_arc(o + Vector2(0, 3), 6.0, 0.2, PI - 0.2, 10, Color(0.95, 0.97, 1.0, 0.5), 0.8)
+	var bp := Vector2(side * 36.0, -2)
+	Flags.draw(ci, world, owner, Rect2(bp + Vector2(0, -16), Vector2(10, 6.6)))
 
 
 func _sub_pos(sid: int) -> Vector2:

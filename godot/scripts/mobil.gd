@@ -259,7 +259,7 @@ func day() -> void:
 			# в месте сбора уже стоит своё войско — пополняем его
 			var join: Dictionary = {}
 			for b in w["armies"]:
-				if int(b.owner) == int(n.id) and int(b.at) == at and b.path.is_empty() and int(b.get("siege", -1)) < 0 and not b.get("merc", false):
+				if int(b.owner) == int(n.id) and int(b.at) == at and b.path.is_empty() and int(b.get("siege", -1)) < 0 and int(b.get("battle", -1)) < 0 and not b.get("merc", false):
 					join = b
 					break
 			if not join.is_empty():
@@ -393,7 +393,7 @@ func _ai(n: Dictionary) -> void:
 		for a in sim.armies_of(nid).duplicate():
 			if extra <= 0:
 				break
-			if a.path.is_empty() and int(a.get("siege", -1)) < 0 and int(a.get("levy", -1)) < 0 and int(a.units) <= extra + 2:
+			if a.path.is_empty() and int(a.get("siege", -1)) < 0 and int(a.get("levy", -1)) < 0 and int(a.get("battle", -1)) < 0 and int(a.units) <= extra + 2:
 				var sb: Dictionary = w["subs"][a.at]
 				if w["provinces"][sb.region].owner == nid:
 					extra -= int(a.units)

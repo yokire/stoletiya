@@ -1187,6 +1187,9 @@ func path_hours(path: Array, from: int) -> float:
 
 
 func order_move(a: Dictionary, dest: int) -> Dictionary:
+	# из боя уходят с потерями
+	if int(a.get("battle", -1)) >= 0 and dest != a.at:
+		war.withdraw(a)
 	var start: int = a.at
 	if int(a.get("siege", -1)) >= 0 and dest != a.at:
 		a.siege = -1
@@ -1238,6 +1241,8 @@ func order_move(a: Dictionary, dest: int) -> Dictionary:
 
 func hour() -> void:
 	_move_armies()
+	war.battles_hour()
+	war.sea_hour()
 	if game.hour == 0:
 		war.day()
 		mobil.day()
@@ -1261,7 +1266,7 @@ var _ai_turn := 0
 
 func _move_armies() -> void:
 	for a in w["armies"].duplicate():
-		if a.path.is_empty() or not w["armies"].has(a):
+		if a.path.is_empty() or not w["armies"].has(a) or int(a.get("battle", -1)) >= 0:
 			continue
 		a.prog += 1.0
 		if a.prog >= a.edge:
@@ -1277,9 +1282,9 @@ func _move_armies() -> void:
 				else:
 					a.edge = edge_hours(a.at, a.path[0])
 			# Дошли: свои войска в одном месте сливаются в одну армию
-			if w["armies"].has(a) and a.path.is_empty():
+			if w["armies"].has(a) and a.path.is_empty() and int(a.get("battle", -1)) < 0:
 				for b in w["armies"].duplicate():
-					if b != a and b.owner == a.owner and b.at == a.at and b.path.is_empty():
+					if b != a and b.owner == a.owner and b.at == a.at and b.path.is_empty() and int(b.get("battle", -1)) < 0:
 						war.merge_into(a, b)
 						a.units += b.units
 						w["armies"].erase(b)
@@ -1289,13 +1294,19 @@ func _move_armies() -> void:
 func _arrive(a: Dictionary, sid: int) -> void:
 	var sb: Dictionary = w["subs"][sid]
 	var p: Dictionary = w["provinces"][sb.region]
-	# Враг в поле: бой
-	for f in w["armies"].duplicate():
-		if f == a or f.at != sid or not w["armies"].has(f):
-			continue
-		if at_war(a.owner, f.owner):
-			if not _field_battle(a, f, p):
-				return
+	# Идёт бой: войско встаёт на свою сторону
+	var ob: Dictionary = war.battle_at(sid)
+	if not ob.is_empty():
+		if war.join_battle(a, ob):
+			return
+	# Враг в поле: начинается бой — он длится часами (scripts/war.gd)
+	var foes: Array = []
+	for f in w["armies"]:
+		if f != a and int(f.at) == sid and at_war(a.owner, f.owner) and int(f.get("battle", -1)) < 0:
+			foes.append(f)
+	if not foes.is_empty():
+		war.start_battle(a, foes, p)
+		return
 	var o: int = occup.sub_owner(sb)
 	if o == a.owner or allied(a.owner, o):
 		if sb.occ >= 0 and sb.occ != a.owner and at_war(a.owner, sb.occ):
@@ -1393,8 +1404,10 @@ func _assault(a: Dictionary, p: Dictionary) -> void:
 
 ## Поражение: войско теряет половину и больше (на озере — до 80%) и отходит
 ## к ближайшему своему поселению. Если отходить некуда или никого не осталось — оно разбито
-func _defeat(a: Dictionary, from_sid: int, lake: bool) -> void:
+func _defeat(a: Dictionary, from_sid: int, lake: bool, loss_k := -1.0) -> void:
 	var loss := 0.8 if lake else randf_range(0.5, 0.7)
+	if loss_k >= 0.0:
+		loss = loss_k
 	var left := int(floor(a.units * (1.0 - loss)))
 	if left < 1:
 		w["armies"].erase(a)
@@ -1895,6 +1908,7 @@ func month() -> void:
 	faith.month()
 	mobil.month()
 	occup.month()
+	war.naval_month()
 	_war_economy_month()
 	_stats_month()
 	_occupation_cleanup()
@@ -2509,6 +2523,15 @@ func _ai_military(id: int) -> void:
 	for a in armies_of(id).duplicate():
 		if not w["armies"].has(a) or int(a.get("siege", -1)) >= 0:
 			continue
+		# в бою: уходим только если дело совсем плохо
+		var bt: Dictionary = war.battle_of(a)
+		if not bt.is_empty():
+			var my_ch: float = float(bt.chance) if int(bt.ao) == id or allied(id, int(bt.ao)) and int(bt.do) != id else 100.0 - float(bt.chance)
+			if my_ch < 15.0 and int(bt.hours) >= 3:
+				var home1 := _nearest_own_city(id, a.at)
+				if home1 >= 0:
+					order_move(a, home1)
+			continue
 		var here: Dictionary = w["subs"][a.at]
 		if occup.sub_owner(here) == id:
 			continue
@@ -2538,7 +2561,7 @@ func _ai_military(id: int) -> void:
 			var best_a: Dictionary = {}
 			var best_d := INF
 			for a in armies_of(id):
-				if not a.path.is_empty() or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]):
+				if not a.path.is_empty() or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]) or int(a.get("battle", -1)) >= 0:
 					continue
 				if float(a.units) * my_b < float(th[2]) * 0.8:
 					continue
@@ -2550,11 +2573,11 @@ func _ai_military(id: int) -> void:
 				order_move(best_a, tp.city)
 	# Войска в поле: к цели по силам, иначе домой в ближайший свой город
 	for a in armies_of(id).duplicate():
-		if not a.path.is_empty() or not w["armies"].has(a) or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]):
+		if not a.path.is_empty() or not w["armies"].has(a) or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]) or int(a.get("battle", -1)) >= 0:
 			continue
 		# Две армии в одном месте сливаются
 		for b in armies_of(id):
-			if b != a and b.at == a.at and b.path.is_empty() and w["armies"].has(b):
+			if b != a and b.at == a.at and b.path.is_empty() and w["armies"].has(b) and int(b.get("battle", -1)) < 0:
 				war.merge_into(a, b)
 				a.units += b.units
 				w["armies"].erase(b)

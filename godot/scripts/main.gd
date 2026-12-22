@@ -234,6 +234,44 @@ func _self_test() -> void:
 		map._redraw()
 		dialog.visible = false
 		world["pending"].clear()
+		if OS.has_environment("STOLETIYA_BATTLE"):
+			var wr2 = sim2.war
+			var bp2: Dictionary = fps[2]
+			var fa := {"id": world["next_army"], "owner": foe2, "units": 14, "at": bp2.city, "path": [], "prog": 0.0, "edge": 0.0}
+			world["next_army"] += 1
+			world["armies"].append(fa)
+			var ma := {"id": world["next_army"], "owner": game.player, "units": 18, "at": bp2.city, "path": [], "prog": 0.0, "edge": 0.0, "prev": myp[0].city}
+			world["next_army"] += 1
+			world["armies"].append(ma)
+			wr2.comp(fa)
+			wr2.comp(ma)
+			ma.regs = {"spear": 6.0, "archer": 6.0, "lcav": 6.0}
+			wr2.start_battle(ma, [fa], bp2)
+			for hh in 3:
+				wr2.battles_hour()
+			var sp2: Dictionary = fps[3] if fps.size() > 3 else fps[1]
+			sp2.fort = 2
+			sp2.army = 3
+			var sa2 := {"id": world["next_army"], "owner": game.player, "units": 10, "at": sp2.city, "path": [], "prog": 0.0, "edge": 0.0}
+			world["next_army"] += 1
+			world["armies"].append(sa2)
+			wr2.comp(sa2)
+			wr2.try_siege(sa2, sp2, 1.0, 10.0)
+			var ss: Dictionary = wr2.siege_of(sp2.id)
+			ss.food = float(ss.food0) * 0.45
+			ss.equip = {"catapult": 1.0}
+			var spot: Vector2i = wr2._sea_spot(game.player, foe2)
+			if spot.x >= 0:
+				wr2.D.sea.append({"id": 900, "x": spot.x, "y": spot.y, "a": game.player, "b": foe2, "hours": 5, "maxh": 20, "ka": 8.0, "kb": 6.0, "ka0": 8.0, "kb0": 6.0, "chance": 64.0, "la": 1.0, "lb": 2.0, "near": "тест"})
+			var cpos2: Vector2 = Vector2(world["subs"][bp2.city].x, world["subs"][bp2.city].y) * WorldGen.CELL
+			if OS.get_environment("STOLETIYA_BATTLE") == "sea" and spot.x >= 0:
+				cpos2 = Vector2(spot.x, spot.y) * WorldGen.CELL
+			elif OS.get_environment("STOLETIYA_BATTLE") == "siege":
+				cpos2 = Vector2(world["subs"][sp2.city].x, world["subs"][sp2.city].y) * WorldGen.CELL
+			camera.position = cpos2
+			_select_armies([])
+			map._redraw()
+			return
 		if OS.has_environment("STOLETIYA_TIP"):
 			camera.position = Vector2(world["subs"][fps[0].city].x, world["subs"][fps[0].city].y) * WorldGen.CELL
 			map.hover_pos = get_viewport().get_visible_rect().size / 2
@@ -2116,6 +2154,29 @@ func _panel_army_one(aid: int) -> void:
 	if own:
 		ac.add_child(UiTheme.row("Снабжение", "хлеба и оружия на %.1f мес." % game.sim.war_supply_months(a.owner) if not game.sim.enemies_of(a.owner).is_empty() else "в мире войско сыто"))
 		ac.add_child(UiTheme.row("Усталость страны", "%d из 100" % int(world["nations"][a.owner].get("weary", 0))))
+	var bt: Dictionary = game.sim.war.battle_of(a)
+	if not bt.is_empty():
+		var mine_att: bool = int(a.id) in bt.att
+		var ch := float(bt.chance) if mine_att else 100.0 - float(bt.chance)
+		var bc := _card("Идёт битва у %s" % world["subs"][int(bt.sub)].name)
+		var bar := ProgressBar.new()
+		bar.value = ch
+		bar.show_percentage = false
+		bar.custom_minimum_size = Vector2(0, 10)
+		bc.add_child(bar)
+		bc.add_child(UiTheme.row("Шансы на победу", "%d%%" % int(round(ch))))
+		bc.add_child(UiTheme.row("Наших / врагов", "%d / %d тыс." % [game.sim.war.side_units(bt, "att" if mine_att else "def"), game.sim.war.side_units(bt, "def" if mine_att else "att")]))
+		bc.add_child(UiTheme.row("Дух наших / врагов", "%d / %d" % [int(bt.ma if mine_att else bt.md), int(bt.md if mine_att else bt.ma)]))
+		bc.add_child(UiTheme.row("Идёт", "%d ч из %d" % [int(bt.hours), int(bt.maxh)]))
+		bc.add_child(_note("Бой длится часами: кто первым дрогнет или лишится войска — проиграл. Подведите другие армии — они вступят в бой."))
+		if own:
+			bc.add_child(_danger(_btn("Отступить из боя (−10% войска, дух падает)", func():
+				var home := game.sim._nearest_own_city(a.owner, a.at)
+				if home >= 0:
+					game.sim.order_move(a, home)
+				else:
+					game.sim.war.withdraw(a)
+				_after_action())))
 	_army_war_cards(a, own)
 	if not own:
 		return

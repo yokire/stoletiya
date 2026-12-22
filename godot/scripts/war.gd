@@ -75,12 +75,31 @@ func _init(s) -> void:
 
 
 func init_all() -> void:
-	D = {"sieges": {}, "reports": [], "rivals": {}}
+	D = {"sieges": {}, "reports": [], "rivals": {}, "battles": [], "sea": []}
 	w["war"] = D
 	for n in w["nations"]:
 		mil(n)
 	for a in w["armies"]:
 		comp(a)
+	_init_fleets()
+
+
+## У приморских стран с начала есть небольшой флот: по полтора корабля на приморский город
+func _init_fleets() -> void:
+	if D.get("fleets", false):
+		return
+	D.fleets = true
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var k := 0
+		for p in sim.provinces_of(n.id):
+			if w["subs"][p.city].get("coast", false):
+				k += 1
+		if k > 0:
+			if not n.has("stock"):
+				n.stock = {}
+			n.stock.ships = float(n.stock.get("ships", 0.0)) + k * 1.5
 
 
 func mil(n: Dictionary) -> Dictionary:
@@ -498,8 +517,8 @@ func after_battle(a: Dictionary, f: Dictionary, won: bool, info: Dictionary, whe
 			notes.append("полководец %s пал" % gl_name)
 	var rep := {"y": game.year, "m": game.month, "where": where, "terrain": terrain, "weather": WEATHER[info.weather],
 		"att": int(a.owner), "def": int(f.owner), "won": int(win.owner),
-		"ua": int(info.ua), "uf": int(info.uf), "la": int(info.ua) - (int(a.units) if w["armies"].has(a) else 0),
-		"lf": int(info.uf) - (int(f.units) if w["armies"].has(f) else 0),
+		"ua": int(info.ua), "uf": int(info.uf), "la": int(info.get("la", int(info.ua) - (int(a.units) if w["armies"].has(a) else 0))),
+		"lf": int(info.get("lf", int(info.uf) - (int(f.units) if w["armies"].has(f) else 0))), "hours": int(info.get("hours", 0)),
 		"ca": info.comp_a, "cf": info.comp_f, "ga": gw_name if won else gl_name, "gf": gl_name if won else gw_name,
 		"sa": STANCES[String(a.stance)].name, "sf": STANCES[String(f.stance)].name, "notes": notes, "kind": "field"}
 	_report(rep)
@@ -521,6 +540,389 @@ func _report(rep: Dictionary) -> void:
 		D.reports.remove_at(0)
 	if int(rep.att) == game.player or int(rep.def) == game.player:
 		sim.event.emit("battle_report", {"i": D.reports.size() - 1})
+
+
+# ---------- Сражения во времени ----------
+## Бой идёт часами: каждый час стороны теряют людей и дух, к бою подходят подкрепления.
+## Кто первым дрогнет (дух ниже 20) или потеряет войско — проиграл. Полоса над боем — шансы сторон.
+
+func battle_at(sid: int) -> Dictionary:
+	for b in D.get("battles", []):
+		if int(b.sub) == sid:
+			return b
+	return {}
+
+
+func battle_of(a: Dictionary) -> Dictionary:
+	var bid := int(a.get("battle", -1))
+	if bid < 0:
+		return {}
+	for b in D.get("battles", []):
+		if int(b.id) == bid:
+			return b
+	a.battle = -1
+	return {}
+
+
+func _side_armies(b: Dictionary, side: String) -> Array:
+	var out: Array = []
+	for aid in b[side]:
+		var a: Dictionary = sim.army_by_id(int(aid))
+		if not a.is_empty():
+			out.append(a)
+	return out
+
+
+func side_units(b: Dictionary, side: String) -> int:
+	var s := 0
+	for a in _side_armies(b, side):
+		s += int(a.units)
+	return s
+
+
+func start_battle(a: Dictionary, foes: Array, p: Dictionary) -> void:
+	if not D.has("battles"):
+		D.battles = []
+	var sid: int = a.at
+	var bp: Array = battle_powers(a, foes[0], String(p.terrain))
+	var b := {"id": int(D.get("next_b", 1)), "sub": sid, "pid": int(p.id), "att": [int(a.id)], "def": [],
+		"ao": int(a.owner), "do": int(foes[0].owner), "hours": 0, "pa": float(bp[0]), "pf": float(bp[1]), "info": bp[2],
+		"acc_a": 0.0, "acc_d": 0.0, "ma": float(a.get("morale", 80.0)), "md": float(foes[0].get("morale", 80.0)),
+		"lake": a.get("via_lake", false), "chance": 50.0, "sa": int(a.units), "sd": 0, "from": int(a.get("prev", sid))}
+	D.next_b = int(b.id) + 1
+	for f in foes:
+		b.def.append(int(f.id))
+		b.sd = int(b.sd) + int(f.units)
+	b.maxh = clampi(10 + int((int(b.sa) + int(b.sd)) * 0.5), 10, 60)
+	for x in _side_armies(b, "att") + _side_armies(b, "def"):
+		x.battle = int(b.id)
+		x.path = []
+		x.prog = 0.0
+	_update_chance(b)
+	D.battles.append(b)
+	sim.event.emit("battle_start", {"sub": sid, "mine": int(b.ao) == game.player or int(b.do) == game.player})
+	if int(b.ao) == game.player or int(b.do) == game.player:
+		sim.event.emit("toast", {"text": "Началась битва у %s." % w["subs"][sid].name})
+
+
+## Войско подошло к идущему бою: встаёт на свою сторону
+func join_battle(a: Dictionary, b: Dictionary) -> bool:
+	var side := ""
+	if int(a.owner) == int(b.ao) or sim.allied(int(a.owner), int(b.ao)) and sim.at_war(int(a.owner), int(b.do)):
+		side = "att"
+	elif int(a.owner) == int(b.do) or sim.allied(int(a.owner), int(b.do)) and sim.at_war(int(a.owner), int(b.ao)):
+		side = "def"
+	elif sim.at_war(int(a.owner), int(b.do)):
+		side = "att"
+	elif sim.at_war(int(a.owner), int(b.ao)):
+		side = "def"
+	if side == "":
+		return false
+	b[side].append(int(a.id))
+	a.battle = int(b.id)
+	a.path = []
+	a.prog = 0.0
+	if int(a.owner) == game.player:
+		sim.event.emit("toast", {"text": "Подкрепление вступило в битву у %s." % w["subs"][int(b.sub)].name})
+	return true
+
+
+func _power(b: Dictionary, side: String) -> float:
+	var arm := _side_armies(b, side)
+	if arm.is_empty():
+		return 0.0
+	var p: Dictionary = w["provinces"][int(b.pid)]
+	var s := 0.0
+	for a in arm:
+		s += float(a.units) * sim.army_bonus(int(a.owner))
+	var mor := float(b.ma if side == "att" else b.md)
+	s *= 0.45 + 0.55 * clampf(mor, 0.0, 100.0) / 100.0
+	if side == "att":
+		s *= float(b.pa) * (0.6 if b.get("lake", false) else 1.0)
+	else:
+		s *= float(b.pf) * (1.0 + float(sim.TERRAIN_DEF[p.terrain]) * 0.5)
+	return s
+
+
+func _update_chance(b: Dictionary) -> void:
+	var pa := pow(maxf(0.01, _power(b, "att")), 1.6)
+	var pd := pow(maxf(0.01, _power(b, "def")), 1.6)
+	b.chance = 100.0 * pa / (pa + pd)
+
+
+func _take_losses(b: Dictionary, side: String, acc_key: String) -> int:
+	var lost := 0
+	while float(b[acc_key]) >= 1.0:
+		var arm := _side_armies(b, side)
+		if arm.is_empty():
+			b[acc_key] = 0.0
+			break
+		arm.sort_custom(func(x, y): return int(x.units) > int(y.units))
+		var a: Dictionary = arm[0]
+		a.units = int(a.units) - 1
+		comp(a)
+		lost += 1
+		b[acc_key] = float(b[acc_key]) - 1.0
+		if int(a.units) <= 0:
+			w["armies"].erase(a)
+	return lost
+
+
+func battles_hour() -> void:
+	if not D.has("battles") or D.battles.is_empty():
+		return
+	for b in D.battles.duplicate():
+		var pa := _power(b, "att")
+		var pd := _power(b, "def")
+		if pa <= 0.0 or pd <= 0.0:
+			_end_battle(b, pa > 0.0)
+			continue
+		b.hours = int(b.hours) + 1
+		var ua := float(side_units(b, "att"))
+		var ud := float(side_units(b, "def"))
+		var hit_d := pa * 0.04 * randf_range(0.8, 1.2)
+		var hit_a := pd * 0.04 * randf_range(0.8, 1.2)
+		b.acc_a = float(b.acc_a) + hit_a
+		b.acc_d = float(b.acc_d) + hit_d
+		var la := _take_losses(b, "att", "acc_a")
+		var ld := _take_losses(b, "def", "acc_d")
+		b.la = int(b.get("la", 0)) + la
+		b.ld = int(b.get("ld", 0)) + ld
+		# дух падает от потерь и от того, что враг давит
+		b.ma = float(b.ma) - hit_a / maxf(1.0, ua) * 55.0 - (1.6 if pd > pa else 0.4)
+		b.md = float(b.md) - hit_d / maxf(1.0, ud) * 55.0 - (1.6 if pa > pd else 0.4)
+		_update_chance(b)
+		if side_units(b, "att") <= 0 or side_units(b, "def") <= 0 or float(b.ma) < 20.0 or float(b.md) < 20.0 or int(b.hours) >= int(b.maxh):
+			var att_won: bool
+			if side_units(b, "def") <= 0 or float(b.md) < 20.0:
+				att_won = true
+			elif side_units(b, "att") <= 0 or float(b.ma) < 20.0:
+				att_won = false
+			else:
+				att_won = _power(b, "att") > _power(b, "def")
+			_end_battle(b, att_won)
+
+
+## Войско уходит из боя: теряет людей и дух
+func withdraw(a: Dictionary) -> void:
+	var b := battle_of(a)
+	a.battle = -1
+	if b.is_empty():
+		return
+	b.att.erase(int(a.id))
+	b.def.erase(int(a.id))
+	a.units = maxi(1, int(round(float(a.units) * 0.9)))
+	a.morale = maxf(5.0, float(a.get("morale", 50.0)) - 20.0)
+	comp(a)
+	if b.att.is_empty() or b.def.is_empty():
+		_end_battle(b, b.def.is_empty())
+
+
+func _end_battle(b: Dictionary, att_won: bool) -> void:
+	D.battles.erase(b)
+	var sid := int(b.sub)
+	var p: Dictionary = w["provinces"][int(b.pid)]
+	var att := _side_armies(b, "att")
+	var dfn := _side_armies(b, "def")
+	for x in att + dfn:
+		x.battle = -1
+	var winners: Array = att if att_won else dfn
+	var losers: Array = dfn if att_won else att
+	var wo := int(b.ao) if att_won else int(b.do)
+	var lo := int(b.do) if att_won else int(b.ao)
+	# дух сторон переходит в войска
+	for x in att:
+		x.morale = clampf(float(b.ma), 5.0, 100.0)
+	for x in dfn:
+		x.morale = clampf(float(b.md), 5.0, 100.0)
+	var where: String = w["subs"][sid].name
+	var info: Dictionary = b.info.duplicate()
+	info.ua = int(b.sa)
+	info.uf = int(b.sd)
+	info.la = int(b.get("la", 0))
+	info.lf = int(b.get("ld", 0))
+	info.hours = int(b.hours)
+	var lead_a: Dictionary = att[0] if att.size() > 0 else {"owner": b.ao, "units": 0, "stance": "balanced", "morale": 0, "exp": 0, "gen": -1, "id": -1}
+	var lead_d: Dictionary = dfn[0] if dfn.size() > 0 else {"owner": b.do, "units": 0, "stance": "balanced", "morale": 0, "exp": 0, "gen": -1, "id": -1}
+	after_battle(lead_a, lead_d, att_won, info, where, String(p.terrain))
+	sim._gear_loss(int(b.ao), int(info.la))
+	sim._gear_loss(int(b.do), int(info.lf))
+	sim.add_log("Битва у %s длилась %d ч. Победитель: %s. Проигравший: %s." % [where, int(b.hours), w["nations"][wo].name, w["nations"][lo].name], "war", [wo, lo])
+	sim._war_point(wo, lo, 2 + mini(4, int(info.la + info.lf) / 10))
+	sim._strain(lo, wo, p)
+	sim.occup.hurt(p, {"farms": 0.06, "roads": 0.04})
+	# проигравшие бегут; атакующие — туда, откуда пришли
+	for x in losers:
+		if not w["armies"].has(x):
+			continue
+		if not att_won:
+			x.at = int(b.get("from", x.at))
+		sim._defeat(x, int(x.at), b.get("lake", false), randf_range(0.15, 0.3))
+	sim.event.emit("battle", {"sub": sid, "mine": wo == game.player or lo == game.player, "won_by": wo})
+	# победивший нападавший идёт дальше: занимает поселение или идёт на приступ
+	if att_won:
+		for x in winners:
+			if w["armies"].has(x) and int(x.at) == sid:
+				sim._arrive(x, sid)
+				break
+
+
+## Обзор для карты: [поз., шансы нападающего, часы, войска сторон]
+func battles() -> Array:
+	return D.get("battles", [])
+
+
+# ---------- Морские сражения ----------
+## Флоты враждующих стран встречаются у берегов. Корабли — запас «ships» в казне страны.
+
+func sea_battles() -> Array:
+	return D.get("sea", [])
+
+
+func naval_month() -> void:
+	if not D.has("sea"):
+		D.sea = []
+	for k in w["wars"].keys():
+		var pr: PackedStringArray = k.split("|")
+		var a := int(pr[0])
+		var b := int(pr[1])
+		if not w["nations"][a].alive or not w["nations"][b].alive:
+			continue
+		var sa: float = sim.navy(a)
+		var sb: float = sim.navy(b)
+		if sa < 3.0 or sb < 3.0 or randf() > 0.3:
+			continue
+		if D.sea.any(func(x): return (int(x.a) == a and int(x.b) == b) or (int(x.a) == b and int(x.b) == a)):
+			continue
+		var spot := _sea_spot(a, b)
+		if spot.x < 0:
+			continue
+		var near_name := _near_name
+		var att := a if randf() < 0.5 else b
+		var dfn := b if att == a else a
+		var s := {"id": int(D.get("next_b", 1)), "x": spot.x, "y": spot.y, "a": att, "b": dfn, "hours": 0, "maxh": 18 + randi_range(0, 12),
+			"ka": minf(sim.navy(att), 40.0), "kb": minf(sim.navy(dfn), 40.0), "chance": 50.0, "la": 0.0, "lb": 0.0}
+		s.ka0 = s.ka
+		s.kb0 = s.kb
+		s.near = near_name
+		D.next_b = int(s.id) + 1
+		D.sea.append(s)
+		_sea_chance(s)
+		if att == game.player or dfn == game.player:
+			sim.event.emit("toast", {"text": "Морское сражение: флот страны %s встретил флот страны %s." % [w["nations"][att].base, w["nations"][dfn].base]})
+
+
+func _ship_power(nid: int, k: float) -> float:
+	var bc: Dictionary = sim.bld_count(nid)
+	return k * (1.0 + 0.05 * int(bc.get("war_port", 0)) + 0.03 * int(bc.get("shipyard", 0))) * (0.9 + 0.2 * float(sim.has_res(nid, "wood")))
+
+
+func _sea_chance(s: Dictionary) -> void:
+	var pa := pow(maxf(0.01, _ship_power(int(s.a), float(s.ka))), 1.6)
+	var pb := pow(maxf(0.01, _ship_power(int(s.b), float(s.kb))), 1.6)
+	s.chance = 100.0 * pa / (pa + pb)
+
+
+func sea_hour() -> void:
+	if not D.has("sea") or D.sea.is_empty():
+		return
+	for s in D.sea.duplicate():
+		s.hours = int(s.hours) + 1
+		var pa := _ship_power(int(s.a), float(s.ka))
+		var pb := _ship_power(int(s.b), float(s.kb))
+		var hb := pa * 0.05 * randf_range(0.7, 1.3)
+		var ha := pb * 0.05 * randf_range(0.7, 1.3)
+		s.ka = maxf(0.0, float(s.ka) - ha)
+		s.kb = maxf(0.0, float(s.kb) - hb)
+		s.la = float(s.la) + ha
+		s.lb = float(s.lb) + hb
+		_sea_chance(s)
+		var done: bool = float(s.ka) < float(s.ka0) * 0.45 or float(s.kb) < float(s.kb0) * 0.45 or int(s.hours) >= int(s.maxh)
+		if not done:
+			continue
+		D.sea.erase(s)
+		var a_won := pa > pb
+		var wo := int(s.a) if a_won else int(s.b)
+		var lo := int(s.b) if a_won else int(s.a)
+		for side in [["a", "la"], ["b", "lb"]]:
+			var st: Dictionary = w["nations"][int(s[side[0]])].stock
+			st.ships = maxf(0.0, float(st.get("ships", 0.0)) - float(s[side[1]]))
+		sim._war_point(wo, lo, 4)
+		var near: String = String(s.get("near", ""))
+		sim.add_log("Морское сражение%s: победил флот страны %s, потоплено кораблей %d и %d." % [(" у " + near) if near != "" else "", w["nations"][wo].name, int(s.la), int(s.lb)], "war", [wo, lo])
+		_report({"y": game.year, "m": game.month, "where": "море" + ((" у " + near) if near != "" else ""), "terrain": "sea", "weather": "—",
+			"att": int(s.a), "def": int(s.b), "won": wo, "ua": int(s.ka0), "uf": int(s.kb0), "la": int(s.la), "lf": int(s.lb),
+			"ca": "кораблей %d" % int(s.ka0), "cf": "кораблей %d" % int(s.kb0), "ga": "", "gf": "", "sa": "абордаж", "sf": "абордаж",
+			"notes": ["морская победа: +4 очка войны"], "kind": "sea", "hours": int(s.hours)})
+
+
+var _near_name := ""
+var _ocean_set := {}
+
+
+## Клетки открытого моря (связанные с краем карты), чтобы флоты не бились на озёрах
+func _ocean() -> Dictionary:
+	if not _ocean_set.is_empty():
+		return _ocean_set
+	var W: int = w["W"]
+	var H: int = w["H"]
+	var po: PackedInt32Array = w["prov_of"]
+	var st: Array[int] = []
+	for x in W:
+		for y in [0, H - 1]:
+			var i: int = y * W + x
+			if po[i] < 0 and not _ocean_set.has(i):
+				_ocean_set[i] = true
+				st.append(i)
+	for y in H:
+		for x in [0, W - 1]:
+			var i: int = y * W + x
+			if po[i] < 0 and not _ocean_set.has(i):
+				_ocean_set[i] = true
+				st.append(i)
+	while not st.is_empty():
+		var i: int = st.pop_back()
+		var x: int = i % W
+		for j in [i - 1 if x > 0 else -1, i + 1 if x < W - 1 else -1, i - W, i + W]:
+			if j >= 0 and j < W * H and po[j] < 0 and not _ocean_set.has(j):
+				_ocean_set[j] = true
+				st.append(j)
+	return _ocean_set
+
+
+## Точка на воде у берега одной из стран: рядом с приморским городом
+func _sea_spot(a: int, b: int) -> Vector2i:
+	var W: int = w["W"]
+	var H: int = w["H"]
+	var po: PackedInt32Array = w["prov_of"]
+	var cands: Array = []
+	for nid in [b, a]:
+		for p in sim.provinces_of(nid):
+			var sb: Dictionary = w["subs"][p.city]
+			if sb.get("coast", false):
+				cands.append(sb)
+	if cands.is_empty():
+		return Vector2i(-1, -1)
+	var sb0: Dictionary = cands.pick_random()
+	_near_name = String(sb0.name)
+	for r in range(6, 15):
+		for t in 16:
+			var ang := TAU * t / 16.0
+			var x := int(sb0.x + cos(ang) * r)
+			var y := int(sb0.y + sin(ang) * r)
+			if x < 0 or y < 0 or x >= W or y >= H:
+				continue
+			if po[y * W + x] < 0 and _ocean().has(y * W + x):
+				var ok := true
+				for dy in [-3, 0, 3]:
+					for dx in [-4, 0, 4]:
+						var xx := clampi(x + dx, 0, W - 1)
+						var yy := clampi(y + dy, 0, H - 1)
+						if po[yy * W + xx] >= 0:
+							ok = false
+				if ok:
+					return Vector2i(x, y)
+	return Vector2i(-1, -1)
 
 
 # ---------- Осады ----------
@@ -548,6 +950,17 @@ func try_siege(a: Dictionary, p: Dictionary, att: float, def: float) -> bool:
 	a.siege = int(p.id)
 	a.path = []
 	return true
+
+
+## Насколько город близок к падению (0…1): голод в городе и готовность к штурму
+func siege_progress(pid: int) -> float:
+	var s := siege_of(pid)
+	if s.is_empty():
+		return 0.0
+	var p: Dictionary = w["provinces"][pid]
+	var hunger := 1.0 - float(s.food) / maxf(1.0, float(s.food0))
+	var ready := clampf(siege_att(pid) / maxf(0.1, siege_def(p) * 1.15), 0.0, 1.0)
+	return clampf(maxf(hunger, ready * 0.95), 0.0, 1.0)
 
 
 func walls_eff(p: Dictionary) -> float:
@@ -901,6 +1314,20 @@ func apply_save(sv: Dictionary) -> void:
 	for k in ["sieges", "rivals"]:
 		if not D.has(k):
 			D[k] = {}
+	for k in ["battles", "sea"]:
+		if not D.has(k):
+			D[k] = []
+	_init_fleets()
+	for b in D.battles:
+		b.id = int(b.id)
+		b.sub = int(b.sub)
+		b.pid = int(b.pid)
+		b.ao = int(b.ao)
+		b.do = int(b.do)
+		b.hours = int(b.hours)
+		b.maxh = int(b.maxh)
+		b.att = b.att.map(func(x): return int(x))
+		b.def = b.def.map(func(x): return int(x))
 	if not D.has("reports"):
 		D.reports = []
 	for k in D.sieges:
@@ -913,6 +1340,7 @@ func apply_save(sv: Dictionary) -> void:
 	for a in w["armies"]:
 		comp(a)
 		a.gen = int(a.get("gen", -1))
+		a.battle = int(a.get("battle", -1))
 		a.siege = int(a.get("siege", -1))
 	for n in w["nations"]:
 		mil(n)
