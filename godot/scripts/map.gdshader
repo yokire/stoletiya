@@ -12,6 +12,7 @@ uniform float zoom = 1.0;
 uniform int sel_region = -1;
 uniform int sel_sub = -1;
 uniform bool light_on = false;
+uniform bool borders_on = true;
 
 int region_at(ivec2 c) {
 	ivec2 cc = clamp(c, ivec2(0), ivec2(cells) - 1);
@@ -492,10 +493,10 @@ void fragment() {
 	}
 	// Границы провинций внутри области
 	float pa = clamp((zoom - 0.6) / 1.2, 0.25, 0.6);
-	if (sb != ss && rb == rs && rb >= 0) {
+	if (borders_on && sb != ss && rb == rs && rb >= 0) {
 		col = mix(col, vec3(0.2, 0.15, 0.1), line(ds, 0.9) * pa);
 	}
-	if (rb != rs) {
+	if (rb != rs && borders_on) {
 		bool coast = rb < 0 || rs < 0;
 		if (coast) {
 			col = mix(col, vec3(0.24, 0.17, 0.1), line(dr, 1.4) * 0.85);
@@ -504,7 +505,7 @@ void fragment() {
 			col = mix(col, vec3(0.16, 0.11, 0.07), line(dr, 1.25) * 0.75);
 		}
 	}
-	if (ob != os && ob != 0 && os != 0) {
+	if (borders_on && ob != os && ob != 0 && os != 0) {
 		// Издалека границы стран ярче и шире: светящаяся кайма цвета страны
 		float far = 1.0 - smoothstep(0.9, 2.2, zoom);
 		if (far > 0.0 && rb >= 0) {

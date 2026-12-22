@@ -69,6 +69,36 @@ var _pan_btn := false
 ## Рамка выбора левой кнопкой (во время игры); при выборе страны левая кнопка двигает карту
 var mode_select := false
 var show_routes := false
+## Слои карты, которые можно включать и выключать
+const LAYERS := {"nations": "Названия государств", "regions": "Названия областей", "cities": "Названия городов",
+	"borders": "Границы", "armies": "Армии", "routes": "Торговые пути", "sea": "Морские пути", "castles": "Замки и стены",
+	"ports": "Порты и корабли", "capitals": "Столицы"}
+var layers := {"nations": true, "regions": true, "cities": true, "borders": true, "armies": true, "routes": false,
+	"sea": true, "castles": true, "ports": true, "capitals": true}
+var wasd := false
+
+
+func set_layer(k: String, on: bool) -> void:
+	layers[k] = on
+	if k == "routes":
+		show_routes = on
+	if k == "borders" and material:
+		(material as ShaderMaterial).set_shader_parameter("borders_on", on)
+	_redraw()
+
+
+func load_layers() -> void:
+	var cf := ConfigFile.new()
+	if cf.load("user://settings.cfg") != OK:
+		return
+	var l: Dictionary = cf.get_value("ui", "layers", {})
+	for k in l:
+		if layers.has(k):
+			layers[k] = bool(l[k])
+	show_routes = bool(layers.routes)
+	wasd = bool(cf.get_value("ui", "wasd", false))
+	if material:
+		(material as ShaderMaterial).set_shader_parameter("borders_on", bool(layers.borders))
 var map_mode := ""
 var _mode_turn := -1
 var _mode_cache := {}
@@ -472,13 +502,13 @@ func _process(_delta: float) -> void:
 	var fo := get_viewport().gui_get_focus_owner()
 	if camera and not (fo is LineEdit or fo is TextEdit):
 		var dir := Vector2.ZERO
-		if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+		if (wasd and Input.is_physical_key_pressed(KEY_A)) or Input.is_physical_key_pressed(KEY_LEFT):
 			dir.x -= 1
-		if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+		if (wasd and Input.is_physical_key_pressed(KEY_D)) or Input.is_physical_key_pressed(KEY_RIGHT):
 			dir.x += 1
-		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+		if (wasd and Input.is_physical_key_pressed(KEY_W)) or Input.is_physical_key_pressed(KEY_UP):
 			dir.y -= 1
-		if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+		if (wasd and Input.is_physical_key_pressed(KEY_S)) or Input.is_physical_key_pressed(KEY_DOWN):
 			dir.y += 1
 		if dir != Vector2.ZERO:
 			camera.position += dir.normalized() * 700.0 * _delta / camera.zoom.x
@@ -917,13 +947,13 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			var _unused = cs0
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Названия областей и провинций
-	if z >= 1.5:
+	if z >= 1.5 and layers.regions:
 		for p in P:
 			var rp2 := Vector2(p.x + 0.5, p.y + 0.5) * CELL
 			if not view.has_point(rp2) or z >= 4.2 or not _explored(p.id):
 				continue
 			_label(ci, rp2 + Vector2(0, -22) * k, p.name.to_upper(), 11, k, Color(0.2, 0.14, 0.08, 0.85), true)
-	if z >= 3.0:
+	if z >= 3.0 and layers.cities:
 		for sb0 in S:
 			var sp0 := Vector2(sb0.x + 0.5, sb0.y + 0.5) * CELL
 			if not view.has_point(sp0) or not _explored(sb0.region):
@@ -946,13 +976,32 @@ func _draw_top_real(ci: CanvasItem) -> void:
 				ci.draw_set_transform(pos + Vector2(15, 6) * k * clampf(z / 1.9, 1.3, 3.2), 0, Vector2(k, k) * clampf(z / 2.2, 1.0, 1.7) * 1.3)
 				_draw_militia(ci, sb, P[sb.region])
 				ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 1.3, 3.2))
-			if z >= 2.4 and sb.get("coast", false) and _owner_of(sb.region) >= 0:
+			if z >= 2.4 and layers.ports and sb.get("coast", false) and _owner_of(sb.region) >= 0:
 				_draw_docked(ci, sb, k * clampf(z / 1.9, 1.3, 3.2))
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	# Столицы: золотая звезда, видна издалека
+	if layers.capitals and z < 2.4:
+		for nn in world["nations"]:
+			if not nn.alive or not _explored(nn.capital):
+				continue
+			var cpp: Dictionary = S[P[nn.capital].city]
+			var cpos := Vector2(cpp.x + 0.5, cpp.y + 0.5) * CELL
+			if not view.has_point(cpos):
+				continue
+			ci.draw_set_transform(cpos, 0, Vector2(k, k))
+			var star := PackedVector2Array()
+			for q in 10:
+				var ang := -PI / 2 + q * PI / 5
+				var rr := 3.4 if q % 2 == 1 else 8.0
+				star.append(Vector2(cos(ang) * rr, sin(ang) * rr))
+			ci.draw_colored_polygon(star, Color("#3b2a17"))
+			ci.draw_set_transform(cpos, 0, Vector2(k, k) * 0.78)
+			ci.draw_colored_polygon(star, Color("#ffd84a"))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в городах: значок у города, при приближении
-	if z >= 1.3:
+	if z >= 1.3 and layers.armies:
 		var fs := 12
 		for p in P:
 			if p.army <= 0:
@@ -976,7 +1025,7 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	_draw_geo(ci, view, z, k)
 	# Названия стран с флагами
-	for l in _labels:
+	for l in (_labels if layers.nations else []):
 		var n: Dictionary = world["nations"][l.id]
 		var size: float = l.size
 		var screen_size := size * z
@@ -1029,7 +1078,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 			_smoke(ci, t, sb.id, rn, sb.occ >= 0)
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в поле: игрушечные солдатики цвета страны, шагают в походе
-	for a in world.get("armies", []):
+	for a in (world.get("armies", []) if layers.armies else []):
 		var pos := army_pos(a)
 		if not view.grow(40 * k).has_point(pos):
 			continue
@@ -1684,7 +1733,8 @@ func _draw_blds(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 	# Стены видны у самого города, а пристани и порты — кораблями у берега
 	var docks: bool = _art("ships_0") != null and sb.get("coast", false)
 	var list: Array = sb.get("bld", []).filter(func(b): return b != "wall_wood" and b != "wall_stone" \
-		and not (docks and b in ["fishery", "trade_port", "war_port"]))
+		and not (docks and b in ["fishery", "trade_port", "war_port"]) and (layers.castles or not (b in ["castle", "fortress"])) \
+		and (layers.ports or not (b in ["fishery", "trade_port", "war_port", "shipyard"])))
 	var cons = sb.get("cons")
 	var n := list.size() + (1 if cons else 0)
 	if n == 0:
@@ -2393,6 +2443,8 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		var pts: PackedVector2Array = L[0]
 		if pts.size() < 2 or not view.grow(60 * k).intersects(L[2]):
 			continue
+		if r.mode == "sea" and not layers.sea:
+			continue
 		var col: Color = ROUTE_COL.get(r.mode, Color.WHITE)
 		var share := sqrt(fl / top)
 		var wdt := (1.2 + 2.6 * share) * k
@@ -2482,6 +2534,7 @@ const MODES := [
 	["trade", "Торговля стран", "trade"], ["loyalty", "Верность и мятежи", "revolt"], ["relations", "Отношения с вами", "relation"],
 	["strategy", "Замыслы стран", "strategy"], ["prices", "Рост цен", "prices"], ["resources", "Ресурсы", "ore"],
 	["feudal", "Феодальные владения", "est_nobles"], ["religion", "Религии мира", "monastery"], ["culture", "Народы мира", "people"],
+	["military", "Военная карта", "war"], ["infra", "Инфраструктура", "build"],
 ]
 const FEUD_CROWN := Color(0.98, 0.9, 0.55, 0.85)
 const FEUD_FACTION := Color(0.95, 0.5, 0.12, 0.85)
@@ -2605,6 +2658,33 @@ func mode_color(pid: int, o: int) -> Color:
 				return none
 			var pl := float(world["nations"][o].get("price_lvl", 1.0))
 			return ramp(1.0 - (pl - 1.0) / 1.0)
+		"military":
+			if o < 0:
+				return Color(0.3, 0.27, 0.22, 0.55)
+			var me := game.player
+			var wc: Color
+			if o == me:
+				wc = Color(0.25, 0.6, 0.3).lerp(Color(0.6, 0.9, 0.5), clampf(float(p.fort) / 3.0, 0.0, 1.0))
+			elif game.sim.at_war(o, me):
+				wc = Color(0.8, 0.12, 0.08)
+			elif game.sim.allied(o, me):
+				wc = Color(0.3, 0.5, 0.95)
+			elif not game.sim.enemies_of(o).is_empty():
+				wc = Color(0.9, 0.55, 0.15)
+			else:
+				wc = Color(0.55, 0.52, 0.48)
+			if p.get("revolt"):
+				wc = Color(0.6, 0.05, 0.4)
+			wc.a = 0.8
+			return wc
+		"infra":
+			if o < 0:
+				return none
+			var bcount := 0
+			for sid in p.subs:
+				bcount += world["subs"][sid].get("bld", []).size()
+			var inf_v := clampf(float(bcount) / maxf(1.0, float(p.subs.size()) * 2.0), 0.0, 1.0) * (1.0 - game.sim.region_ruin(p))
+			return ramp(inf_v)
 		"religion":
 			var fsr = game.sim.faith
 			var rk: String = fsr.top_of(fsr.region_rel(pid))
@@ -2672,6 +2752,10 @@ func mode_legend() -> Array:
 			return out
 		"prices":
 			return [[ramp(1.0), "цены как прежде"], [ramp(0.5), "в полтора раза"], [ramp(0.0), "вдвое и выше"]]
+		"military":
+			return [[Color(0.4, 0.75, 0.4), "ваши земли (светлее — крепче стены)"], [Color(0.8, 0.12, 0.08), "враги"], [Color(0.3, 0.5, 0.95), "союзники"], [Color(0.9, 0.55, 0.15), "воюют с другими"], [Color(0.6, 0.05, 0.4), "восстание"], [Color(0.55, 0.52, 0.48), "в мире"]]
+		"infra":
+			return [[ramp(0.0), "пусто или разорено"], [ramp(0.5), "постройки есть"], [ramp(1.0), "всё застроено и цело"]]
 		"religion":
 			var out_r: Array = []
 			var seen := {}
