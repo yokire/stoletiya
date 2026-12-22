@@ -419,7 +419,16 @@ func _self_test() -> void:
 			for _i in 4:
 				await get_tree().process_frame
 			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
+	elif what == "char":
+		_select_armies([])
+		_open_panel("char", int(game.sim.court.ct(world["nations"][game.player]).ruler))
+	elif what == "vassal":
+		_select_armies([])
+		var vv: Array = game.sim.court.vassals_of(game.player)
+		_open_panel("vassal", int(vv[0].id) if vv.size() > 0 else -1)
 	elif what != "":
+		if OS.has_environment("STOLETIYA_CTAB"):
+			court_tab = OS.get_environment("STOLETIYA_CTAB")
 		_open_panel(what)
 		if OS.has_environment("STOLETIYA_SCROLL"):
 			for _i in 4:
@@ -640,10 +649,10 @@ func _build_ui() -> void:
 	nav.alignment = BoxContainer.ALIGNMENT_END
 	nav.add_theme_constant_override("separation", 4)
 	tv.add_child(nav)
-	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["guilds", "Гильдии"], ["stats", "Числа"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
+	for it in [["build", "Стройки"], ["journal", "Журнал"], ["economy", "Экономика"], ["market", "Рынок"], ["finance", "Казна"], ["estates", "Сословия"], ["court", "Двор"], ["guilds", "Гильдии"], ["stats", "Числа"], ["army", "Армия"], ["news", "Новости"], ["diplomacy", "Дипломатия"], ["realm", "Страна"], ["menu", "Меню"]]:
 		var b := Button.new()
 		b.text = it[1]
-		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles", "guilds": "guild"}.get(it[0], it[0]))
+		b.icon = PixelIcons.tex({"army": "army_tab", "market": "trade", "estates": "est_nobles", "guilds": "guild", "court": "marriage"}.get(it[0], it[0]))
 		b.expand_icon = false
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
@@ -813,6 +822,16 @@ const CARD_ICONS := {
 	"Доход и расход": "income", "Вывоз и ввоз": "trade", "Народ и порядок": "people", "Сила хозяйства": "stats",
 	"Мировые цены": "prices", "Что делаем": "build", "С кем торгуем": "trade",
 	"Война и хозяйство": "war", "Наёмники": "army", "Контрибуции": "tribute",
+	"Наёмные работники": "people", "Просьбы вассалов": "est_nobles", "Династия": "marriage", "Семья": "marriage",
+	"Родня": "marriage", "Закон о престоле": "realm", "Наследник": "realm", "Регентство": "people", "Очередь": "realm",
+	"Сменить закон": "order", "Претенденты": "revolt", "Ваши права": "war", "Королевский домен": "region",
+	"Феодальная лестница": "est_nobles", "Владения": "region", "Подати": "coins", "Вассальный договор": "pact",
+	"Привилегии": "order", "Приказы": "army", "Передать земли": "region", "Крайние меры": "revolt",
+	"Казначей": "coins", "Главнокомандующий": "army", "Дипломатический": "relation", "Главный судья": "order",
+	"Управляющий": "region", "Религиозный": "monastery", "Власть короны": "realm", "Законы": "order",
+	"Налоги с сословий": "coins", "Государственные": "build", "Клика": "revolt", "Гражданская война": "war",
+	"Война за престол": "war", "Смута у соседей": "neighbor", "Нрав": "people", "Личные отношения": "relation",
+	"Права на престолы": "realm", "Сосватать": "marriage", "Жизнь": "journal",
 }
 
 
@@ -1151,6 +1170,12 @@ func _render_panel(keep_scroll := false) -> void:
 			_panel_finance()
 		"estates":
 			_panel_estates()
+		"court":
+			_panel_court()
+		"char":
+			_panel_char(panel_arg)
+		"vassal":
+			_panel_vassal(panel_arg)
 		"guilds":
 			_panel_guilds()
 		"stats":
@@ -1379,11 +1404,20 @@ func _ruler_block(id: int) -> void:
 	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
 	v.add_child(nm)
 	v.add_child(_note("%d %s, правит с %d года" % [age, Sim.plural(age, "год", "года", "лет"), int(r.since)]))
+	var crt = game.sim.court
+	var rc: Dictionary = crt.ruler_of(id)
+	if not rc.is_empty():
+		var hr: Dictionary = crt.ch(crt.ct(n).get("heir", -1))
+		v.add_child(_note("Дом %s · наследник: %s" % [crt.surname(rc), crt.full_name(hr) if not hr.is_empty() else "по выбору"], UiTheme.TEXT))
 	var bn := game.sim.bloc_name(id)
 	if bn != "":
 		v.add_child(_note("Союз «%s»" % bn, Color("#9cc3ff")))
 	var hb := _btn("Читать историю страны", func(): _show_history(id))
 	c.add_child(hb)
+	var rc2: Dictionary = game.sim.court.ruler_of(id)
+	if mode == "play" and not rc2.is_empty():
+		var rcid: int = int(rc2.id)
+		c.add_child(_btn("Правитель и его семья", func(): _open_panel("char", rcid, true)))
 
 
 ## История страны: прежние правители, их дела, летопись
@@ -2660,8 +2694,13 @@ func _panel_estates() -> void:
 		var e: Dictionary = n.estates[k]
 		var loy := float(e.loy)
 		var c2 := _card(E.name)
-		c2.add_child(UiTheme.row("Доля в народе", "%.1f%%" % (float(e.share) * 100.0)))
+		var eco_e := game.economy(me)
+		c2.add_child(UiTheme.row("Людей", "%s тыс. (%.1f%%)" % [_fmt(float(e.share) * float(eco_e.pop) * 100.0 / 1000.0), float(e.share) * 100.0]))
 		c2.add_child(UiTheme.row("Сила", "%d%%" % int(round(float(e.power)))))
+		var etl := int(game.sim.court.ct(n).get("est_tax", {}).get(k, 0))
+		c2.add_child(UiTheme.row("Налог", ["льгота", "обычный", "высокий"][etl + 1] + " · даёт казне ≈%s в год" % _fmt(float(eco_e.taxes) * float(Court.EST_TAXW.get(k, 0.0)) * 6.0 * (1.0 + 0.5 * etl))))
+		c2.add_child(UiTheme.row("Достаток", "%s" % ("богаты" if float(e.power) / maxf(0.001, float(e.share) * 100.0) > 2.5 else ("в достатке" if float(e.power) / maxf(0.001, float(e.share) * 100.0) > 0.8 else "бедны"))))
+		c2.add_child(_note("Хотят: %s." % Sim.EST_WANTS.get(k, "")))
 		var word := "в ярости" if loy < -50 else ("недовольны" if loy < -15 else ("спокойны" if loy < 25 else ("довольны" if loy < 60 else "преданы")))
 		var col := Color("#ff8a7a") if loy < -15 else (UiTheme.TEXT if loy < 25 else Color("#7fd38a"))
 		c2.add_child(UiTheme.label("Верность: %+d (%s)" % [int(round(loy)), word], 15, col))
@@ -3251,7 +3290,7 @@ func _panel_nation(id: int) -> void:
 	tabs.add_theme_constant_override("h_separation", 2)
 	tabs.add_theme_constant_override("v_separation", 2)
 	side_body.add_child(tabs)
-	for t in [["rel", "Отношения", "relation"], ["trade", "Торговля", "trade"], ["union", "Союз", "alliance"], ["spy", "Шпионы", "spy"], ["war", "Война", "war"]]:
+	for t in [["rel", "Отношения", "relation"], ["trade", "Торговля", "trade"], ["union", "Союз", "alliance"], ["court", "Двор", "marriage"], ["spy", "Шпионы", "spy"], ["war", "Война", "war"]]:
 		var b := Button.new()
 		b.text = t[1]
 		PixelIcons.on(b, t[2])
@@ -3315,6 +3354,8 @@ func _panel_nation(id: int) -> void:
 					box.add_child(PixelIcons.on(_btn("Пакт о ненападении", func(): _propose("nap", id)), "pact"))
 		"spy":
 			_spy_box(box, id)
+		"court":
+			_nation_court_box(box, id)
 		"war":
 			box.add_child(UiTheme.row("Их войско", ("%d тыс." % sim.strength(id)) if sim.knows_nation(id) else "неизвестно"))
 			box.add_child(UiTheme.row("Ваше войско", "%d тыс." % sim.strength(me)))
@@ -3393,7 +3434,16 @@ func _show_pending() -> void:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 10)
 	h.add_child(FlagRect.new().setup(world, int(r.from), Vector2(30, 20)))
-	texts["marriage"] = "предлагает свадьбу: наследник женится на принцессе вашего дома. Отношения станут намного лучше."
+	texts["marriage"] = "предлагает свадьбу. Отношения станут намного лучше, дома породнятся."
+	if r.type == "marriage" and r.has("a"):
+		var cr = game.sim.court
+		var ca: Dictionary = cr.ch(r.a)
+		var cb: Dictionary = cr.ch(r.b)
+		texts["marriage"] = "предлагает свадьбу: %s (%s, %s) и %s из вашего дома (%s). Отношения станут лучше, дети получат права на их престол." % [cr.full_name(ca), cr.kin_word(ca, cr.ruler_of(int(r.from))), _age_txt(ca), cr.full_name(cb), _age_txt(cb)]
+	if r.type == "faction":
+		var cr2 = game.sim.court
+		var f: Dictionary = cr2.faction_by_id(int(r.fid))
+		texts["faction"] = ": " + (cr2.faction_text(f) if not f.is_empty() else "клика распалась.")
 	if r.type == "econ_demand":
 		texts["econ_demand"] = "пользуется тем, что вы много торгуете с ней, и требует %d монет и снятия пошлин с её купцов. Если откажете, она объявит эмбарго или торговую войну." % int(r.get("amount", 0))
 	if r.type == "invest":
@@ -3409,8 +3459,8 @@ func _show_pending() -> void:
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 8)
 	dialog_box.add_child(hb)
-	hb.add_child(_fit(_btn("Отказать", func(): _answer(false))))
-	hb.add_child(_fit(_btn("Заплатить" if r.type in ["tribute", "econ_demand"] else "Согласиться", func(): _answer(true), true)))
+	hb.add_child(_fit(_btn("Отказать" if r.type != "faction" else "Отказать — война", func(): _answer(false))))
+	hb.add_child(_fit(_btn("Заплатить" if r.type in ["tribute", "econ_demand"] else ("Уступить" if r.type == "faction" else "Согласиться"), func(): _answer(true), true)))
 	dialog_box.add_child(_note("Пока вы не ответите, время стоит."))
 
 
@@ -3605,3 +3655,851 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_game()
+
+
+# ---------- Двор: династия, наследование, вассалы, совет, законы, смуты ----------
+
+var court_tab := "dyn"
+var grant_pick := -1        # какую область жалуем
+var seat_pick := ""         # какое место в совете меняем
+
+
+func _age_txt(c: Dictionary) -> String:
+	var a := game.sim.court.age(c)
+	return "%d %s" % [a, Sim.plural(a, "год", "года", "лет")]
+
+
+func _loy_word(v: float) -> String:
+	return "в ярости" if v < -50 else ("недоволен" if v < -15 else ("спокоен" if v < 25 else ("доволен" if v < 60 else "предан")))
+
+
+func _loy_col(v: float) -> Color:
+	return Color("#ff8a7a") if v < -15 else (UiTheme.TEXT if v < 25 else Color("#7fd38a"))
+
+
+func _bar(c: VBoxContainer, v: float, lo := -100.0, hi := 100.0) -> void:
+	var pb := ProgressBar.new()
+	pb.min_value = lo
+	pb.max_value = hi
+	pb.value = v
+	pb.show_percentage = false
+	pb.custom_minimum_size = Vector2(0, 10)
+	c.add_child(pb)
+
+
+## Строка человека: портрет, имя, подпись и кнопка «Подробнее»
+func _char_row(box: VBoxContainer, c: Dictionary, sub: String, extra: Button = null) -> void:
+	if c.is_empty():
+		return
+	var cr = game.sim.court
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	var nid: int = clampi(int(c.get("nat", 0)), 0, world["nations"].size() - 1)
+	h.add_child(PortraitRect.new().setup(c, world["nations"][nid], cr.age(c), Vector2(36, 43)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 0)
+	var nm := UiTheme.label(cr.full_name(c) + ("" if c.alive else " †"), 14, UiTheme.TEXT if c.alive else UiTheme.MUTED)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(nm)
+	if sub != "":
+		v.add_child(_note(sub))
+	h.add_child(v)
+	if extra:
+		h.add_child(extra)
+	var cid: int = int(c.id)
+	var b := Button.new()
+	b.text = "›"
+	b.custom_minimum_size = Vector2(32, 32)
+	b.tooltip_text = "Подробнее"
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(func(): _open_panel("char", cid, true))
+	h.add_child(b)
+	box.add_child(h)
+
+
+func _traits_txt(c: Dictionary) -> String:
+	var out: Array = []
+	for t in c.get("traits", []):
+		out.append(Court.TRAITS[t].name.to_lower())
+	return ", ".join(out) if out.size() > 0 else "без особых черт"
+
+
+func _court_tabs(tabs: Array, cur: String, cb: Callable) -> void:
+	var fl := HFlowContainer.new()
+	fl.add_theme_constant_override("h_separation", 2)
+	fl.add_theme_constant_override("v_separation", 2)
+	side_body.add_child(fl)
+	for t in tabs:
+		var b := Button.new()
+		b.text = t[1]
+		if t.size() > 2:
+			PixelIcons.on(b, t[2])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if t[0] == cur:
+			UiTheme.primary(b)
+		var key: String = t[0]
+		b.pressed.connect(func(): cb.call(key))
+		fl.add_child(b)
+
+
+func _panel_court() -> void:
+	var me := game.player
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var t: Dictionary = cr.ct(n)
+	side_title.text = "Двор"
+	var r: Dictionary = cr.ruler_of(me)
+	var lg := float(t.get("legit", 70))
+	var cw: int = cr.civil_war_of(me)
+	side_body.add_child(UiTheme.tiles([
+		["Законность", "%d" % int(lg), Color("#ff8a7a") if lg < 40 else UiTheme.TEXT, "order"],
+		["Корона", Court.AUTH_NAMES[int(t.auth)], UiTheme.TEXT, "realm"],
+		["Вассалы", str(cr.vassals_of(me).size()), UiTheme.TEXT, "est_nobles"],
+		["Подати", "%d%%" % int(round(cr.tax_mult(me) * 100)), UiTheme.TEXT, "coins"],
+		["Регент", "есть" if int(t.regent) >= 0 else "нет", Color("#f0c050") if int(t.regent) >= 0 else UiTheme.TEXT, "people"],
+		["Смута", "война" if cw >= 0 else ("клика" if cr.C.factions.any(func(f): return int(f.nat) == me) else "нет"), Color("#ff8a7a") if cw >= 0 else UiTheme.TEXT, "revolt"],
+	], 3))
+	# просьбы вассалов
+	if cr.C.asks.size() > 0:
+		var ac := _card("Просьбы вассалов")
+		for i in cr.C.asks.size():
+			var a: Dictionary = cr.C.asks[i]
+			ac.add_child(_note(cr.ask_text(a), UiTheme.TEXT))
+			var g := _grid2()
+			ac.add_child(g)
+			var ii: int = i
+			g.add_child(_fit(_btn("Отказать", func():
+				cr.answer_ask(ii, false)
+				_after_action())))
+			g.add_child(_fit(_btn("Согласиться", func():
+				cr.answer_ask(ii, true)
+				_after_action(), true)))
+		ac.add_child(_note("Отказ обидит вассала, согласие сделает его вернее."))
+	_court_tabs([["dyn", "Династия", "marriage"], ["succ", "Наследование", "realm"], ["vass", "Вассалы", "est_nobles"],
+		["council", "Совет", "people"], ["laws", "Законы", "order"], ["unrest", "Смуты", "revolt"]], court_tab, func(k):
+			court_tab = k
+			_refresh_panel())
+	match court_tab:
+		"dyn":
+			_court_dyn(me, r)
+		"succ":
+			_court_succ(me)
+		"vass":
+			_court_vassals(me)
+		"council":
+			_court_council(me)
+		"laws":
+			_court_laws(me)
+		"unrest":
+			_court_unrest(me)
+
+
+func _court_dyn(me: int, r: Dictionary) -> void:
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var dy: Dictionary = cr.dyn(r.get("dyn", -1))
+	var c := _card("Правитель")
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	c.add_child(h)
+	h.add_child(PortraitRect.new().setup(r, n, cr.age(r), Vector2(72, 86)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 1)
+	h.add_child(v)
+	var nm := UiTheme.label("%s %s" % [Sim.ruler_title(n), cr.full_name(r)], 16)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(nm)
+	v.add_child(_note("%s, правит с %d года. %s." % [_age_txt(r), int(n.ruler.since), _traits_txt(r).capitalize()]))
+	v.add_child(_note("Управление %d · Дипломатия %d · Война %d · Здоровье %d" % [cr.skill(r, "adm"), cr.skill(r, "dip"), cr.skill(r, "mil"), int(r.health)], UiTheme.TEXT))
+	var rid: int = int(r.id)
+	c.add_child(_btn("Жизнь и родня правителя", func(): _open_panel("char", rid, true)))
+	c.add_child(_note("Управление прибавляет податей, дипломатия — обходительности со знатью, война — силы войску. Черты нрава меняют верность вассалов."))
+	if not dy.is_empty():
+		var dc := _card("Династия: " + dy.name)
+		var members: Array = cr.C.chars.values().filter(func(x): return x.alive and int(x.dyn) == int(dy.id))
+		dc.add_child(UiTheme.row("Живых в роду", str(members.size())))
+		dc.add_child(UiTheme.row("Престиж", str(int(dy.get("prestige", 0)))))
+		dc.add_child(UiTheme.row("Основан", "%d год" % int(dy.founded) if int(dy.founded) < game.year - 1 else "в начале правления"))
+		var ties: Array = []
+		for k in cr.C.ties:
+			var pr: PackedStringArray = k.split("|")
+			if int(pr[0]) == me or int(pr[1]) == me:
+				var o: int = int(pr[1]) if int(pr[0]) == me else int(pr[0])
+				if world["nations"][o].alive:
+					ties.append(world["nations"][o].base)
+		dc.add_child(UiTheme.row("Породнились с", ", ".join(ties) if ties.size() > 0 else "ни с кем"))
+	var fc := _card("Семья правителя")
+	var fam: Array = cr.family(me)
+	for x in fam:
+		if int(x.id) == rid:
+			continue
+		var word: String = cr.kin_word(x, r)
+		var sub := "%s, %s" % [word if word != "" else "родня", _age_txt(x)]
+		if int(x.spouse) >= 0:
+			sub += ", в браке с %s" % cr.full_name(cr.ch(x.spouse))
+		elif cr.age(x) >= 16:
+			sub += ", не в браке"
+		if int(x.nat) != me:
+			sub += ", живёт в стране %s" % world["nations"][int(x.nat)].base
+		_char_row(fc, x, sub)
+	if fam.size() <= 1:
+		fc.add_child(_note("У правителя нет близкой родни. Без наследника род может угаснуть."))
+	var singles: Array = fam.filter(func(x): return int(x.spouse) < 0 and cr.age(x) >= 16 and int(x.nat) == me)
+	if singles.size() > 0 and String(cr.ct(n).succ) != "priestly":
+		fc.add_child(_note("Не в браке: %s. Брак с чужим домом сближает страны, даёт детям права на чужой престол и иногда объединяет державы. Откройте человека, чтобы сосватать." % ", ".join(singles.map(func(x): return x.name)), Color("#ffd84a")))
+	# родня за границей
+	var abroad: Array = cr.C.chars.values().filter(func(x): return x.alive and int(x.nat) != me and int(x.origin) == me and int(x.dyn) == int(r.dyn))
+	if abroad.size() > 0:
+		var ab := _card("Родня за границей")
+		for x in abroad.slice(0, 6):
+			_char_row(ab, x, "живёт в стране %s, %s" % [world["nations"][int(x.nat)].base, _age_txt(x)])
+
+
+func _court_succ(me: int) -> void:
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var t: Dictionary = cr.ct(n)
+	var law: String = t.succ
+	var c := _card("Закон о престоле: " + Court.SUCC[law].name)
+	c.add_child(_note(Court.SUCC[law].note, UiTheme.TEXT))
+	var hid: int = cr.heir_of(n)
+	var heir: Dictionary = cr.ch(hid) if hid >= 0 else {}
+	if law in ["priestly", "consul"]:
+		c.add_child(_note("Наследника нет: нового правителя выберут, когда придёт время." + (" Следующие выборы в %d году." % int(t.get("elect_at", game.year + 6)) if law == "consul" else "")))
+	elif heir.is_empty():
+		c.add_child(_note("Наследника нет! Если правитель умрёт, трон займёт дальняя родня или сильнейший вассал — начнётся смута.", Color("#ff8a7a")))
+	else:
+		c.add_child(UiTheme.group("Наследник"))
+		_char_row(c, heir, "%s, %s%s" % [cr.kin_word(heir, cr.ruler_of(me)), _age_txt(heir), " — будет регентство" if cr.age(heir) < 16 else ""])
+	if int(t.regent) >= 0:
+		var rc := _card("Регентство")
+		rc.add_child(_note("Правитель ещё мал. Пока он растёт, страной правит регент. Знать вольничает, подати меньше, а честолюбивый регент может забрать трон себе."))
+		_char_row(rc, cr.ch(t.regent), "регент, " + _traits_txt(cr.ch(t.regent)))
+	var line: Array = cr.succession_line(n)
+	if line.size() > 0 and not (law in ["priestly", "consul"]):
+		var lc := _card("Очередь на престол")
+		var i := 1
+		for x in line:
+			var sub := "%d-й · %s, %s" % [i, cr.kin_word(x, cr.ruler_of(me)), _age_txt(x)]
+			if law == "elective":
+				for e in cr.elect_candidates(n, cr.ruler_of(me)):
+					if int(e[0].id) == int(x.id):
+						sub += ", голосов %s" % str(e[1])
+			_char_row(lc, x, sub)
+			i += 1
+	# сменить закон
+	var opts: Array = Court.SUCC_BY_GOV.get(n.gov, [])
+	if opts.size() > 1:
+		var sc := _card("Сменить закон о престоле")
+		sc.add_child(_note("Стоит %s монет. Знать не любит перемен, особенно если у неё отнимают право выбора." % _fmt(cr.succ_cost(me))))
+		for k in opts:
+			if k == law:
+				continue
+			var kk: String = k
+			var ok: Dictionary = cr.can_change_succ(me, k)
+			var b := _btn("%s — %s" % [Court.SUCC[k].name, Court.SUCC[k].note], func():
+				var res = cr.change_succ(me, kk)
+				toast("Закон изменён." if res.ok else res.why)
+				_after_action(), false, not ok.ok)
+			b.tooltip_text = ok.get("why", "")
+			sc.add_child(b)
+		var why0: String = cr.can_change_succ(me, opts[0] if opts[0] != law else opts[1]).get("why", "")
+		if why0 != "":
+			sc.add_child(_note(why0, Color("#f0c050")))
+	# претенденты
+	var cls: Array = cr.claimants(me)
+	if cls.size() > 0:
+		var pc := _card("Претенденты на ваш трон")
+		pc.add_child(_note("Если права правителя шатки, претенденты собирают знать. Иноземные претенденты — повод для войны."))
+		for cl in cls:
+			_char_row(pc, cl[0], "%s · сила права %d" % [cl[2], int(cl[1])])
+	# наши права на чужие престолы
+	var ours: Array = []
+	for m in world["nations"]:
+		if not m.alive or int(m.id) == me:
+			continue
+		for cl in cr.claimants(int(m.id)):
+			if int(cl[0].nat) == me:
+				ours.append([m, cl])
+	if ours.size() > 0:
+		var oc := _card("Ваши права на чужие престолы")
+		for o in ours.slice(0, 6):
+			var m: Dictionary = o[0]
+			var cl: Array = o[1]
+			var mid: int = int(m.id)
+			var cid: int = int(cl[0].id)
+			var cd: Dictionary = game.sim.can_declare(me, mid)
+			var b2 := _danger(_btn("Война за престол", func():
+				var res = cr.press_claim(me, mid, cid)
+				toast("Война за престол началась." if res.ok else res.why)
+				_after_action(), false, not cd.ok))
+			_char_row(oc, cl[0], "на престол страны %s: %s" % [m.base, cl[2]], b2)
+		oc.add_child(_note("Если выиграете войну за престол, ваш претендент сядет на трон. Если претендент — вы сами, а их держава не больше вашей, страны объединятся."))
+
+
+func _court_vassals(me: int) -> void:
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var dem: Array = cr.demesne(me)
+	var lim: int = cr.demesne_limit(me)
+	var dc := _card("Королевский домен")
+	dc.add_child(UiTheme.row("Областей в домене", "%d из %d" % [dem.size(), lim]))
+	dc.add_child(_note("Домен платит короне всё. Вассальные земли — только часть, зато вассалы дают войско. Если домен больше предела, знать ропщет, что корона жадна." if dem.size() <= lim else "Домен больше предела: знать считает корону жадной. Пожалуйте лишние области.", UiTheme.MUTED if dem.size() <= lim else Color("#f0c050")))
+	for p in dem:
+		if p.id == n.capital:
+			dc.add_child(UiTheme.row(p.name, "столица"))
+			continue
+		var pid: int = p.id
+		if grant_pick == pid:
+			dc.add_child(UiTheme.label("Кому пожаловать %s?" % p.name, 14, Color("#ffd84a")))
+			var cands: Array = cr.family(me).filter(func(x): return cr.age(x) >= 16 and int(x.id) != int(cr.ct(n).ruler) and int(x.nat) == me and not cr.vassals_of(me).any(func(v): return int(v.cid) == int(x.id)))
+			for x in cands:
+				var xid: int = int(x.id)
+				dc.add_child(_btn("%s (%s)" % [cr.full_name(x), cr.kin_word(x, cr.ruler_of(me))], func():
+					var res = cr.grant_region(me, pid, xid)
+					grant_pick = -1
+					toast("Лен пожалован." if res.ok else res.why)
+					_after_action()))
+			dc.add_child(_btn("Новому вассалу из знати", func():
+				var res = cr.grant_region(me, pid, -1)
+				grant_pick = -1
+				toast("Лен пожалован." if res.ok else res.why)
+				_after_action(), true))
+			dc.add_child(_btn("Отмена", func():
+				grant_pick = -1
+				_refresh_panel()))
+		else:
+			var h := HBoxContainer.new()
+			var l := UiTheme.label(p.name, 14)
+			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			h.add_child(l)
+			var b := Button.new()
+			b.text = "Пожаловать"
+			b.pressed.connect(func():
+				grant_pick = pid
+				_refresh_panel())
+			h.add_child(b)
+			dc.add_child(h)
+	# лестница
+	var tops: Array = cr.vassals_of(me).filter(func(v): return int(v.liege) < 0)
+	tops.sort_custom(func(a, b): return int(a.rank) < int(b.rank) or (int(a.rank) == int(b.rank) and float(a.troops) > float(b.troops)))
+	var hc := _card("Феодальная лестница")
+	hc.add_child(_note("Король → %s → %s → %s. Нажмите на вассала, чтобы менять подати, договор, привилегии, звать войско или отнять титул." % [Court.RANK_NAMES[0], Court.RANK_NAMES[1], Court.RANK_NAMES[2]]))
+	var tot_tr := 0.0
+	for v in cr.vassals_of(me):
+		tot_tr += float(v.troops)
+	hc.add_child(UiTheme.row("Дружины знати", "%d тыс. воинов" % int(tot_tr)))
+	if tops.is_empty():
+		hc.add_child(_note("Вассалов нет: вся земля в домене."))
+	for v in tops:
+		_vassal_row(hc, v, 0)
+		for sv in cr.sub_vassals(int(v.id)):
+			_vassal_row(hc, sv, 1)
+			for bv in cr.sub_vassals(int(sv.id)):
+				_vassal_row(hc, bv, 2)
+
+
+func _vassal_row(box: VBoxContainer, v: Dictionary, depth: int) -> void:
+	var cr = game.sim.court
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	var pad := Control.new()
+	pad.custom_minimum_size = Vector2(depth * 16, 0)
+	h.add_child(pad)
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 0)
+	var loy := float(v.loy)
+	var nm := UiTheme.label(cr.vassal_name(v), 14)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	vb.add_child(nm)
+	var army_txt := " · войско в поле" if int(v.army) >= 0 else ""
+	vb.add_child(UiTheme.label("%s · верность %+d (%s) · подати %d%% · %d тыс.%s" % [cr.full_name(cr.ch(v.cid)), int(loy), _loy_word(loy), int(round(float(v.tax) * 100)), int(v.troops), army_txt], 12, _loy_col(loy)))
+	h.add_child(vb)
+	var vid: int = int(v.id)
+	var b := Button.new()
+	b.text = "›"
+	b.custom_minimum_size = Vector2(32, 32)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(func(): _open_panel("vassal", vid, true))
+	h.add_child(b)
+	box.add_child(h)
+
+
+func _panel_vassal(vid: int) -> void:
+	var me := game.player
+	var cr = game.sim.court
+	var v: Dictionary = cr.vassal(vid)
+	if v.is_empty():
+		_side_back()
+		return
+	var own: bool = int(v.nat) == me
+	var c: Dictionary = cr.ch(v.cid)
+	side_title.text = cr.vassal_name(v)
+	var n: Dictionary = world["nations"][int(v.nat)]
+	_char_row(side_body, c, "%s, %s. %s." % [cr.rank_title(v), _age_txt(c), _traits_txt(c).capitalize()])
+	var loy := float(v.loy)
+	var tg: Array = cr.vassal_target(v)
+	side_body.add_child(UiTheme.tiles([
+		["Верность", "%+d" % int(loy), _loy_col(loy), "order"],
+		["Дружина", "%d тыс." % int(v.troops), UiTheme.TEXT, "army"],
+		["Казна", _fmt(float(v.gold)), UiTheme.TEXT, "coins"],
+	], 3))
+	var ic := _card("Владения и нрав")
+	var regs: Array = v.regs.map(func(r): return world["provinces"][int(r)].name)
+	if int(v.rank) == 2 and int(v.sub) >= 0:
+		regs = [world["subs"][int(v.sub)].name]
+	ic.add_child(UiTheme.row("Земли", ", ".join(regs)))
+	var lg: Dictionary = cr.vassal(v.liege)
+	ic.add_child(UiTheme.row("Сюзерен", cr.vassal_name(lg) if not lg.is_empty() else Sim.ruler_title(n).to_lower()))
+	ic.add_child(UiTheme.row("Чего хочет", "%s — %s" % [Court.INTERESTS[v.interest].name, Court.INTERESTS[v.interest].note]))
+	ic.add_child(UiTheme.row("Договор", "%s: %s" % [Court.CONTRACTS[v.contract].name, Court.CONTRACTS[v.contract].note]))
+	ic.add_child(UiTheme.row("Подати сюзерену", "%d%%" % int(round(cr._crown_take(v) * 100))))
+	ic.add_child(UiTheme.row("Служба войском", "%d%% дружины" % int(round((0.4 + float(v.levy)) * 100)) if not v.privs.has("exempt") else "освобождён"))
+	var pv: Array = v.privs.map(func(k): return Court.VPRIVS[k].name)
+	ic.add_child(UiTheme.row("Привилегии", ", ".join(pv) if pv.size() > 0 else "нет"))
+	var why: Array = []
+	for pt in tg[1]:
+		why.append("%s %+d" % [pt[0], int(pt[1])])
+	ic.add_child(_note("Верность тянется к %+d: %s." % [int(tg[0]), ", ".join(why)]))
+	if not own:
+		return
+	var tc := _card("Подати")
+	var g := GridContainer.new()
+	g.columns = 4
+	g.add_theme_constant_override("h_separation", 4)
+	tc.add_child(g)
+	for tx in [0.1, 0.2, 0.3, 0.45]:
+		var tv: float = tx
+		var b := _btn("%d%%" % int(tv * 100), func():
+			cr.set_tax(vid, tv)
+			_refresh_panel(), absf(float(v.tax) - tv) < 0.01)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		g.add_child(b)
+	tc.add_child(_note("Выше договора — больше денег короне, но вассал злится (жадный до богатства — вдвое)."))
+	var kc := _card("Вассальный договор")
+	for k in Court.CONTRACTS:
+		var kk: String = k
+		kc.add_child(_btn("%s: %s" % [Court.CONTRACTS[k].name, Court.CONTRACTS[k].note], func():
+			var res = cr.set_contract(me, vid, kk)
+			toast("Договор заключён." if res.ok else res.why)
+			_after_action(), k == v.contract, k == v.contract))
+	var prc := _card("Привилегии")
+	for k in Court.VPRIVS:
+		var kk2: String = k
+		var has: bool = v.privs.has(k)
+		prc.add_child(_btn("%s %s — %s" % ["Отнять" if has else "Даровать", Court.VPRIVS[k].name.to_lower(), Court.VPRIVS[k].note], func():
+			cr.grant_priv(vid, kk2)
+			_after_action(), not has))
+	var ac := _card("Приказы")
+	if int(v.army) >= 0:
+		ac.add_child(_btn("Распустить его войско", func():
+			cr.release_levy(vid)
+			_after_action()))
+	else:
+		ac.add_child(PixelIcons.on(_btn("Созвать войско (%d тыс.)" % int(round(float(v.troops) * (0.4 + float(v.levy)))), func():
+			var res = cr.call_levy(me, vid)
+			if res.ok:
+				toast("Вассал привёл %d тыс. воинов. Казна их не кормит." % int(res.units))
+				_select_armies([res.army.id])
+			else:
+				toast(res.why)
+			_after_action(), true, v.privs.has("exempt")), "army"))
+	ac.add_child(PixelIcons.on(_btn("Подарок · %s мон." % _fmt(cr.gift_cost(v)), func():
+		toast("Вассал благодарит." if cr.gift_vassal(me, vid) else "Не хватает монет.")
+		_after_action(), false, float(world["nations"][me].gold) < cr.gift_cost(v)), "gift"))
+	if v.regs.size() > 0:
+		var pid: int = int(v.regs[0])
+		ac.add_child(_btn("Показать на карте", func(): _goto_province(pid)))
+	# передать область
+	if v.regs.size() > 0:
+		var trc := _card("Передать земли")
+		for r in v.regs:
+			var rp: int = int(r)
+			var others: Array = cr.vassals_of(me).filter(func(x): return int(x.id) != vid and int(x.rank) < 2)
+			trc.add_child(UiTheme.label(world["provinces"][rp].name, 14))
+			var fl := HFlowContainer.new()
+			fl.add_theme_constant_override("h_separation", 4)
+			fl.add_theme_constant_override("v_separation", 4)
+			trc.add_child(fl)
+			var b0 := Button.new()
+			b0.text = "В домен"
+			b0.pressed.connect(func():
+				cr.transfer_region(me, rp, -1)
+				_after_action())
+			fl.add_child(b0)
+			for o in others.slice(0, 5):
+				var oid: int = int(o.id)
+				var b1 := Button.new()
+				b1.text = cr.vassal_name(o)
+				b1.pressed.connect(func():
+					cr.transfer_region(me, rp, oid)
+					_after_action())
+				fl.add_child(b1)
+		trc.add_child(_note("Отнять землю — обида и слава тирана."))
+	var dg := _card("Крайние меры")
+	var guilty: bool = int(world["turn"]) - int(v.refused) < 36
+	dg.add_child(_note("Отнять титул без вины — тирания: вся знать запомнит. Если вассал недавно отказал в службе, это законно." + (" Сейчас вина есть: он отказал в службе." if guilty else ""), Color("#7fd38a") if guilty else UiTheme.MUTED))
+	dg.add_child(_danger(_btn("Отнять титул", func():
+		var res = cr.revoke(me, vid)
+		toast("Титул отнят." if res.ok else res.why)
+		_side_back())))
+	dg.add_child(_btn("Даровать независимость", func():
+		var res = cr.grant_independence(me, vid)
+		toast("Вассал стал правителем своей страны." if res.ok else res.why)
+		_side_back(), false, int(v.rank) == 2))
+
+
+func _court_council(me: int) -> void:
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var t: Dictionary = cr.ct(n)
+	side_body.add_child(_note("Совет помогает править. Чем выше навык советника, тем сильнее польза. Нелояльный советник работает вполсилы. Сменённый советник обижается."))
+	for s in Court.SEAT_ORDER:
+		var S: Dictionary = Court.SEATS[s]
+		var sc := _card(S.name)
+		var cur: Dictionary = cr.ch(t.council.get(s, -1))
+		var sk: String = S.skill
+		var skn: String = {"adm": "управление", "dip": "дипломатия", "mil": "война"}[sk]
+		sc.add_child(_note("Отвечает за %s. Навык: %s." % [S.note, skn]))
+		if cur.is_empty() or not cur.alive:
+			sc.add_child(_note("Место пустует.", Color("#f0c050")))
+		else:
+			var ly: float = cr._loyalty_of(cur, me)
+			_char_row(sc, cur, "%s %d · верность %+d (%s)" % [skn, cr.skill(cur, sk), int(ly), _loy_word(ly)])
+		var ss: String = s
+		if seat_pick == s:
+			for x in cr.council_candidates(me, s):
+				var xid: int = int(x.id)
+				sc.add_child(_btn("%s — %s %d" % [cr.full_name(x), skn, cr.skill(x, sk)], func():
+					cr.appoint(me, ss, xid)
+					seat_pick = ""
+					_after_action(), int(x.id) == int(cur.get("id", -1))))
+			sc.add_child(_btn("Отмена", func():
+				seat_pick = ""
+				_refresh_panel()))
+		else:
+			sc.add_child(_btn("Назначить другого", func():
+				seat_pick = ss
+				_refresh_panel()))
+
+
+func _court_laws(me: int) -> void:
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var t: Dictionary = cr.ct(n)
+	var ac := _card("Власть короны: " + Court.AUTH_NAMES[int(t.auth)])
+	ac.add_child(_note("Сильная корона берёт больше с вассальных земель и держит больше домена, но знать её не любит. Слабая — наоборот."))
+	var g := _grid2()
+	ac.add_child(g)
+	var ok: Dictionary = cr.can_raise_auth(me)
+	g.add_child(_fit(_btn("Усилить · %s мон." % _fmt(cr.auth_cost(me)), func():
+		var res = cr.change_auth(me, true)
+		toast("Корона усилена." if res.ok else res.why)
+		_after_action(), true, not ok.ok)))
+	g.add_child(_fit(_btn("Уступить знати", func():
+		var res = cr.change_auth(me, false)
+		toast("Знать довольна." if res.ok else res.why)
+		_after_action(), false, int(t.auth) <= 0)))
+	if not ok.ok:
+		ac.add_child(_note(ok.why, Color("#f0c050")))
+	var lc := _card("Законы")
+	for k in Court.LAWS:
+		var L: Dictionary = Court.LAWS[k]
+		var on: bool = t.laws.get(k, false)
+		var kk: String = k
+		lc.add_child(UiTheme.label("%s: %s" % [L.name, "действует" if on else "нет"], 14, Color("#ffd84a") if on else UiTheme.TEXT))
+		lc.add_child(_note(L.on if on else ("если принять: " + L.on)))
+		lc.add_child(_btn("Отменить" if on else "Принять", func():
+			cr.toggle_law(me, kk)
+			_after_action(), not on))
+	var tc := _card("Налоги с сословий")
+	tc.add_child(_note("Высокий налог даёт казне больше, но сословие злится. Льгота — наоборот. Крестьяне и купцы злятся сильнее всех."))
+	game.sim._est_init(n)
+	for k in Sim.EST_ORDER:
+		var kk2: String = k
+		var lv := int(t.est_tax.get(k, 0))
+		tc.add_child(UiTheme.label("%s · верность %+d" % [Sim.ESTATES[k].name, int(n.estates[k].loy)], 14))
+		var h := GridContainer.new()
+		h.columns = 3
+		h.add_theme_constant_override("h_separation", 4)
+		for o in [[-1, "Льгота"], [0, "Обычный"], [1, "Высокий"]]:
+			var ov: int = o[0]
+			var b := Button.new()
+			b.text = o[1]
+			if ov == lv:
+				UiTheme.primary(b)
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b.pressed.connect(func():
+				cr.set_est_tax(me, kk2, ov)
+				_after_action())
+			h.add_child(b)
+		tc.add_child(h)
+	var ic := _card("Государственные учреждения")
+	for k in Court.INST:
+		var I: Dictionary = Court.INST[k]
+		var has: bool = t.inst.has(k)
+		var kk3: String = k
+		var cost: float = float(I.cost) * float(n.get("price_lvl", 1.0))
+		if has:
+			ic.add_child(UiTheme.row(I.name, "работает · %s в год" % _fmt(float(I.upkeep))))
+			ic.add_child(_note(I.note))
+			ic.add_child(_btn("Распустить", func():
+				cr.close_inst(me, kk3)
+				_after_action()))
+		else:
+			ic.add_child(_btn("Учредить: %s · %s мон., %s в год — %s" % [I.name, _fmt(cost), _fmt(float(I.upkeep)), I.note], func():
+				var res = cr.build_inst(me, kk3)
+				toast("Учреждено." if res.ok else res.why)
+				_after_action(), false, float(n.gold) < cost))
+	side_body.add_child(_btn("Сословия: верность, доход, нужды", func(): _open_panel("estates", -1, true)))
+
+
+func _court_unrest(me: int) -> void:
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][me]
+	var any := false
+	for f in cr.C.factions:
+		if int(f.nat) != me:
+			continue
+		any = true
+		var fc := _card("Клика знати")
+		fc.add_child(_note(cr.faction_text(f), UiTheme.TEXT))
+		fc.add_child(UiTheme.row("Сила клики", "%d тыс." % int(cr.faction_power(f))))
+		fc.add_child(UiTheme.row("Ваше войско", "%d тыс." % game.sim.strength(me)))
+		fc.add_child(_note("Когда клика наберёт треть вашей силы, она выдвинет требования. Задобрите её членов — подарками, привилегиями, меньшими податями — и клика распадётся."))
+		for vid in f.members:
+			var v: Dictionary = cr.vassal(vid)
+			if not v.is_empty():
+				_vassal_row(fc, v, 0)
+	var cw: int = cr.civil_war_of(me)
+	if cw >= 0:
+		any = true
+		var rn: Dictionary = world["nations"][cw]
+		var cc := _card("Гражданская война")
+		cc.add_child(UiTheme.label(rn.name, 15, Color("#ff8a7a")))
+		for e in cr.C.civil:
+			if int(e.rebel) == cw:
+				cc.add_child(_note("Мятежники хотят %s. Вождь: %s." % [Court.GOALS[e.goal], cr.full_name(cr.ch(e.leader))], UiTheme.TEXT))
+		var s: int = game.sim.war_score(me, cw)
+		cc.add_child(UiTheme.row("Ход войны", "вы побеждаете" if s >= 4 else ("мятежники берут верх" if s <= -4 else "равная")))
+		cc.add_child(UiTheme.row("У мятежников", "%d тыс. воинов, %d обл." % [game.sim.strength(cw), game.sim.provinces_of(cw).size()]))
+		cc.add_child(_note("Разбейте мятежников или верните их земли — война кончится, их вожди потеряют титулы. Если мятежники возьмут столицу или победят, их цель исполнится."))
+		var rid: int = cw
+		cc.add_child(_btn("Показать на карте", func(): _goto_province(world["nations"][rid]["capital"])))
+	var rvs: Array = game.sim.provinces_of(me).filter(func(p): return p.get("revolt"))
+	if rvs.size() > 0:
+		any = true
+		var rc := _card("Мятежи")
+		for p in rvs:
+			var rv: Dictionary = p.revolt
+			var lead: String = rv.get("leader", "")
+			var what: String = ("иноверцы (%s)" % rv.faith) if rv.has("faith") else Sim.ESTATES[rv.estate].name.to_lower()
+			rc.add_child(_note("Область %s: %s, %d тыс.%s. Отложится через %d мес." % [p.name, what, int(rv.units), (", вожак " + lead) if lead != "" else "", maxi(0, Sim.REVOLT_MONTHS - int(rv.months))], Color("#ff8a7a")))
+		rc.add_child(_btn("Сословия и мятежи", func(): _open_panel("estates", -1, true)))
+	for k in cr.C.claim_wars:
+		var cwd: Dictionary = cr.C.claim_wars[k]
+		if int(cwd.by) == me or int(cwd.target) == me:
+			any = true
+			var kc := _card("Война за престол")
+			kc.add_child(_note("%s воюет со страной %s, чтобы посадить на трон %s." % [world["nations"][int(cwd.by)].name, world["nations"][int(cwd.target)].name, cr.full_name(cr.ch(cwd.claimant))], UiTheme.TEXT))
+	# смута у соседей — возможность
+	var weak: Array = []
+	for m in world["nations"]:
+		if m.alive and int(m.id) != me and game.sim.are_neighbors(me, int(m.id)) and cr.in_crisis(int(m.id)):
+			weak.append(m)
+	if weak.size() > 0:
+		var wc := _card("Смута у соседей")
+		for m in weak:
+			var why := "гражданская война" if cr.civil_war_of(int(m.id)) >= 0 else ("регентство" if int(cr.ct(m).regent) >= 0 else "шаткий трон")
+			var mid: int = int(m.id)
+			wc.add_child(_btn("%s: %s" % [m.name, why], func(): _open_panel("nation", mid, true)))
+		wc.add_child(_note("Ослабевший сосед — лёгкая добыча. Можно напасть или принять его присягу."))
+	if not any:
+		side_body.add_child(_note("В стране спокойно: клик, мятежей и гражданских войн нет. Следите за верностью вассалов и сословий: недовольные сбиваются в клики."))
+	var fac_all: Array = []
+	for f in cr.C.factions:
+		if int(f.nat) != me:
+			fac_all.append(world["nations"][int(f.nat)].base)
+	var cw_all: Array = cr.C.civil.map(func(e): return world["nations"][int(e.parent)].base)
+	if fac_all.size() + cw_all.size() > 0:
+		side_body.add_child(_note("В мире: гражданские войны — %s; клики знати — %s." % [", ".join(cw_all) if cw_all.size() > 0 else "нет", ", ".join(fac_all) if fac_all.size() > 0 else "нет"]))
+
+
+func _panel_char(cid: int) -> void:
+	var me := game.player
+	var cr = game.sim.court
+	var c: Dictionary = cr.ch(cid)
+	if c.is_empty():
+		_side_back()
+		return
+	side_title.text = cr.full_name(c)
+	var nid: int = clampi(int(c.nat), 0, world["nations"].size() - 1)
+	var n: Dictionary = world["nations"][nid]
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	h.add_child(PortraitRect.new().setup(c, n, cr.age(c), Vector2(84, 101)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(v)
+	var role := ""
+	if cr._rules(c):
+		role = "%s, %s" % [Sim.ruler_title(n), n.name]
+	else:
+		for vs in cr.vassals_of(nid):
+			if int(vs.cid) == cid:
+				role = cr.vassal_name(vs)
+		for s in cr.ct(n).council:
+			if int(cr.ct(n).council[s]) == cid:
+				role = (role + ", " if role != "" else "") + Court.SEATS[s].name.to_lower()
+	if role == "" and String(c.get("role", "")) == "deposed":
+		role = "свергнутый правитель"
+	if role == "":
+		role = "при дворе страны %s" % n.base
+	var nm := UiTheme.label(cr.full_name(c), 17)
+	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(nm)
+	v.add_child(_note(role, Color("#ffd84a")))
+	if c.alive:
+		v.add_child(_note("%s, %s. Здоровье %d%s." % ["женщина" if c.female else "мужчина", _age_txt(c), int(c.health), (", болеет: " + String(c.ill)) if c.has("ill") else ""]))
+	else:
+		v.add_child(_note("%d–%d: %s." % [int(c.born), int(c.died), c.cause]))
+	v.add_child(_note("Дом %s · %s" % [cr.surname(c), "вера: " + String(n.get("faith", ""))]))
+	side_body.add_child(h)
+	side_body.add_child(UiTheme.tiles([["Управление", str(cr.skill(c, "adm")), UiTheme.TEXT, "coins"], ["Дипломатия", str(cr.skill(c, "dip")), UiTheme.TEXT, "relation"], ["Война", str(cr.skill(c, "mil")), UiTheme.TEXT, "army"]], 3))
+	var tc := _card("Нрав")
+	for t in c.get("traits", []):
+		tc.add_child(UiTheme.row(Court.TRAITS[t].name, Court.TRAITS[t].note))
+	if c.get("traits", []).is_empty():
+		tc.add_child(_note("Ничем особым не выделяется."))
+	var fc := _card("Семья")
+	for k in ["father", "mother", "spouse"]:
+		var x: Dictionary = cr.ch(c.get(k, -1))
+		if not x.is_empty():
+			var w0: String = {"father": "отец", "mother": "мать", "spouse": "супруга" if x.female else "супруг"}[k]
+			_char_row(fc, x, "%s, %s" % [w0, _age_txt(x) if x.alive else "умер%s в %d" % ["ла" if x.female else "", int(x.died)]])
+	for x in cr.kids_of(c, false):
+		_char_row(fc, x, "%s, %s" % ["дочь" if x.female else "сын", _age_txt(x) if x.alive else "умер%s" % ["ла" if x.female else ""]])
+	for x in cr.siblings(c):
+		_char_row(fc, x, "%s, %s" % ["сестра" if x.female else "брат", _age_txt(x)])
+	# родство с правителями
+	var rel_l: Array = []
+	for m in world["nations"]:
+		if not m.alive:
+			continue
+		var r: Dictionary = cr.ruler_of(int(m.id))
+		if r.is_empty() or int(r.id) == cid:
+			continue
+		var wd: String = cr.kin_word(c, r)
+		if wd != "":
+			rel_l.append("%s правителя страны %s" % [wd, m.base])
+	if rel_l.size() > 0:
+		var kc := _card("Родство с правителями")
+		for s in rel_l.slice(0, 6):
+			kc.add_child(_note(s, UiTheme.TEXT))
+	if cr._rules(c):
+		var pr := _card("Личные отношения с правителями")
+		var lst: Array = []
+		for m in world["nations"]:
+			if m.alive and int(m.id) != nid and game.sim.knows_nation(int(m.id)):
+				lst.append([m, game.sim.rel(nid, int(m.id))])
+		lst.sort_custom(func(a, b): return a[1] > b[1])
+		for e in lst.slice(0, 3) + lst.slice(maxi(3, lst.size() - 2)):
+			var r2: Dictionary = cr.ruler_of(int(e[0].id))
+			pr.add_child(UiTheme.row("%s (%s)" % [cr.full_name(r2), e[0].base], "%+d" % int(e[1])))
+	var cl: Array = cr.claims_of(c)
+	if cl.size() > 0:
+		var cc := _card("Права на престолы")
+		for e in cl:
+			cc.add_child(UiTheme.row(e[0].name, e[1]))
+	# сватовство
+	if c.alive and int(c.nat) == me and int(c.spouse) < 0 and cr.age(c) >= 16 and String(cr.ct(n).succ) != "priestly":
+		var mc := _card("Сосватать")
+		mc.add_child(_note("Брак с чужим домом: отношения +15, торговля и союз охотнее, дети получат права на их трон."))
+		var opts: Array = cr.match_options(c)
+		for o in opts:
+			var x: Dictionary = o[0]
+			var m: Dictionary = o[1]
+			var acc: Dictionary = o[2]
+			var xid: int = int(x.id)
+			var b := _btn("Предложить", func():
+				var a2 = cr.marriage_accept(cr.ch(cid), cr.ch(xid))
+				if a2.ok:
+					cr.marry(cr.ch(cid), cr.ch(xid))
+					toast("Свадьба! Дома породнились.")
+				else:
+					toast(a2.why)
+				_after_action(), acc.ok)
+			b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			_char_row(mc, x, "%s, %s, %s · %s" % [m.base, cr.kin_word(x, cr.ruler_of(int(m.id))), _age_txt(x), "согласятся" if acc.ok else "вряд ли"], b)
+		if opts.is_empty():
+			mc.add_child(_note("Подходящих невест и женихов при знакомых дворах нет."))
+		mc.add_child(_btn("Брак с местной знатью", func():
+			cr.local_match(cr.ch(cid))
+			toast("Свадьба: знатный род у трона доволен.")
+			_after_action()))
+	var bc := _card("Жизнь")
+	var bio: Array = c.get("bio", [])
+	for i in range(bio.size() - 1, -1, -1):
+		bc.add_child(_note("%d — %s" % [int(bio[i][0]), bio[i][1]], UiTheme.TEXT))
+
+
+## Двор чужой страны: в панели страны
+func _nation_court_box(box: VBoxContainer, id: int) -> void:
+	var me := game.player
+	var cr = game.sim.court
+	var n: Dictionary = world["nations"][id]
+	var t: Dictionary = cr.ct(n)
+	var r: Dictionary = cr.ruler_of(id)
+	_char_row(box, r, "%s · %s" % [Court.SUCC[t.succ].name.to_lower(), _traits_txt(r)])
+	var heir: Dictionary = cr.ch(t.get("heir", -1))
+	box.add_child(UiTheme.row("Наследник", cr.full_name(heir) if not heir.is_empty() else ("по выбору" if t.succ in ["priestly", "consul"] else "нет")))
+	box.add_child(UiTheme.row("Законность", str(int(t.get("legit", 70)))))
+	box.add_child(UiTheme.row("Вассалов", str(cr.vassals_of(id).size())))
+	if cr.in_crisis(id):
+		box.add_child(_note("Смута: " + ("гражданская война" if cr.civil_war_of(id) >= 0 else ("регентство" if int(t.regent) >= 0 else "шаткий трон")), Color("#ff8a7a")))
+	if cr.C.ties.has(game.sim.key(me, id)):
+		box.add_child(_note("Ваши дома породнились.", Color("#7fd38a")))
+	# сватовство: их неженатые
+	var theirs: Array = cr.family(id).filter(func(x): return int(x.spouse) < 0 and cr.age(x) >= 16)
+	var mine: Array = cr.family(me).filter(func(x): return int(x.spouse) < 0 and cr.age(x) >= 16 and int(x.nat) == me)
+	var shown := 0
+	for x in theirs:
+		for y in mine:
+			if y.female == x.female or absi(cr.age(x) - cr.age(y)) > 15 or shown >= 3:
+				continue
+			var acc: Dictionary = cr.marriage_accept(y, x)
+			var xid: int = int(x.id)
+			var yid: int = int(y.id)
+			box.add_child(PixelIcons.on(_btn("Брак: %s и %s" % [y.name, x.name], func():
+				var a2 = cr.marriage_accept(cr.ch(yid), cr.ch(xid))
+				if a2.ok:
+					cr.marry(cr.ch(yid), cr.ch(xid))
+					toast("Свадьба! Дома породнились.")
+				else:
+					toast(a2.why)
+				_after_action(), acc.ok, not acc.ok), "marriage"))
+			if not acc.ok:
+				box.add_child(_note(acc.why))
+			shown += 1
+	if shown == 0:
+		box.add_child(_note("Неженатых ровесников для брака нет."))
+	var vk: Dictionary = cr.vassalage_ok(me, id)
+	box.add_child(_btn("Принять их присягу (стать вассалом)", func():
+		var res = cr.offer_vassalage(me, id)
+		toast("Они присягнули вам." if res.ok else res.why)
+		_after_action(), false, not vk.ok))
+	if not vk.ok and vk.why != "":
+		box.add_child(_note(vk.why))
+	for cl in cr.claimants(id):
+		if int(cl[0].nat) == me:
+			var cid: int = int(cl[0].id)
+			var cd: Dictionary = game.sim.can_declare(me, id)
+			box.add_child(_danger(_btn("Война за престол для %s" % cr.full_name(cl[0]), func():
+				var res = cr.press_claim(me, id, cid)
+				toast("Война за престол." if res.ok else res.why)
+				_after_action(), false, not cd.ok)))
+			break
+	box.add_child(_btn("История страны", func(): _show_history(id)))

@@ -2481,7 +2481,11 @@ const MODES := [
 	["", "Страны", "mode_political"], ["wealth", "Богатство областей", "coins"], ["pop", "Люди", "people"],
 	["trade", "Торговля стран", "trade"], ["loyalty", "Верность и мятежи", "revolt"], ["relations", "Отношения с вами", "relation"],
 	["strategy", "Замыслы стран", "strategy"], ["prices", "Рост цен", "prices"], ["resources", "Ресурсы", "ore"],
+	["feudal", "Феодальные владения", "est_nobles"],
 ]
+const FEUD_CROWN := Color(0.98, 0.9, 0.55, 0.85)
+const FEUD_FACTION := Color(0.95, 0.5, 0.12, 0.85)
+const FEUD_REBEL := Color(0.8, 0.08, 0.05, 0.88)
 const STRAT_COL := {"merchant": Color("#3f8fd8"), "conqueror": Color("#c8342b"), "industrial": Color("#d88a2a"),
 	"banker": Color("#e6c33a"), "isolation": Color("#7a5aa8")}
 const RES_COL := {"strategic": Color("#8c8c94"), "luxury": Color("#a05ad0"), "food": Color("#4aa84a")}
@@ -2601,6 +2605,27 @@ func mode_color(pid: int, o: int) -> Color:
 				return none
 			var pl := float(world["nations"][o].get("price_lvl", 1.0))
 			return ramp(1.0 - (pl - 1.0) / 1.0)
+		"feudal":
+			if o < 0:
+				return none
+			var fn: Dictionary = world["nations"][o]
+			if fn.has("rebel_of"):
+				return FEUD_REBEL
+			var cr = game.sim.court
+			var v: Dictionary = cr.region_vassal(pid)
+			var base: Color = fn["color"]
+			if v.is_empty():
+				var cc := base.lerp(FEUD_CROWN, 0.55)
+				cc.a = 0.85
+				return cc
+			for f in cr.C.factions:
+				if f.members.has(int(v.id)):
+					return FEUD_FACTION
+			var tv: Dictionary = cr.top_of(v)
+			var hh := fposmod(base.h + (float((int(tv.id) * 37) % 9) - 4.0) * 0.03, 1.0)
+			var vc := Color.from_hsv(hh, clampf(base.s * 0.9 + 0.1, 0.2, 0.9), clampf(base.v * (0.62 if int(v.rank) == 0 else 0.5), 0.2, 0.8))
+			vc.a = 0.8
+			return vc
 		"resources":
 			var r := String(p.get("res", ""))
 			if r == "":
@@ -2627,6 +2652,8 @@ func mode_legend() -> Array:
 			return out
 		"prices":
 			return [[ramp(1.0), "цены как прежде"], [ramp(0.5), "в полтора раза"], [ramp(0.0), "вдвое и выше"]]
+		"feudal":
+			return [[FEUD_CROWN, "домен короны"], [Color(0.35, 0.3, 0.45), "земли вассалов: у каждого герцога свой оттенок"], [FEUD_FACTION, "клика недовольных"], [FEUD_REBEL, "мятежники, гражданская война"]]
 		"resources":
 			return [[RES_COL.strategic, "военные (железо, кони, лес, камень)"], [RES_COL.luxury, "ценные"], [RES_COL.food, "еда"]]
 	return []

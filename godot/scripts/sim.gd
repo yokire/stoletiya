@@ -52,12 +52,14 @@ const PERSON_F := ["ина", "ея", "ана", "ира", "ета", "ава", "м
 
 var w: Dictionary
 var game
+var court: Court
 
 
 func _init(world: Dictionary, g) -> void:
 	w = world
 	game = g
 	_prep_graph()
+	court = Court.new(self)
 
 
 # ---------- Горы и озёра на дорогах ----------
@@ -263,6 +265,9 @@ func init_state() -> void:
 			for j in range(i + 1, mem.size()):
 				w["allies"][key(mem[i], mem[j])] = true
 				w["rel"][key(mem[i], mem[j])] = maxi(rel(mem[i], mem[j]), 60)
+	for n in w["nations"]:
+		_est_init(n)
+	court.init_all()
 
 
 ## Имена правителей по народам: [мужские, женские]
@@ -674,7 +679,7 @@ func army_bonus(id: int) -> float:
 	# жалованье: недоплаченные воины бьются хуже, щедро оплаченные — лучше
 	var pay := float(nation(id).get("army_k", 1.0))
 	var nb := 1.0 + 0.08 * estate_loy01(nation(id), "nobles") + (0.05 if nation(id).get("privileges", {}).has("nobles") else 0.0)
-	return (1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)) * (0.85 + 0.15 * pay) * nb
+	return (1.0 + minf(0.3, iron * 0.06) + gear_bonus(id)) * (0.85 + 0.15 * pay) * nb * court.army_mult(id)
 
 
 ## Мечи, кони, луки и копья из запаса: чем больше на каждую тысячу воинов, тем сильнее войско
@@ -716,9 +721,12 @@ func economy(id: int) -> Dictionary:
 			army += p.army
 			count += 1
 			farms += p.get("farm", 0)
+	var levy := 0
 	for a in w["armies"]:
 		if a.owner == id:
 			army += a.units
+			if int(a.get("levy", -1)) >= 0:
+				levy += a.units
 	var n := nation(id)
 	if n.is_empty():
 		return {}
@@ -757,8 +765,9 @@ func economy(id: int) -> Dictionary:
 	# купцы: довольные торгуют бойче, привилегия купцов — пошлины вдвое меньше
 	var mer := 1.0 + 0.15 * estate_loy01(n, "merchants")
 	var duty_k := 0.5 if priv.has("merchants") else 1.0
-	var goods_inc := (float(em.get("sales", 0)) * mer + float(tm.get("export", 0)) * mer + float(tm.get("duties", 0)) * duty_k + float(tm.get("tolls", 0)) - float(tm.get("import", 0)) + float(tm.get("div", 0)) + float(tm.get("inv_in", 0)) - float(tm.get("inv_out", 0))) * 12.0
-	var wages := float(em.get("wages", 0)) * 12.0 * (1.2 if n.get("privileges", {}).has("artisans") else 1.0)
+	var trd_k = court.trade_mult(id)
+	var goods_inc = trd_k * (float(em.get("sales", 0)) * mer + float(tm.get("export", 0)) * mer + float(tm.get("duties", 0)) * duty_k + float(tm.get("tolls", 0)) - float(tm.get("import", 0)) + float(tm.get("div", 0)) + float(tm.get("inv_in", 0)) - float(tm.get("inv_out", 0))) * 12.0
+	var wages := float(em.get("wages", 0)) * 12.0 * (1.2 if n.get("privileges", {}).has("artisans") else 1.0) * (1.1 if n.get("privileges", {}).has("workers") else 1.0)
 	# Казна: налоги поспевают за ценами только отчасти, а расходы растут вместе с ценами
 	var pl := float(n.get("price_lvl", 1.0))
 	var tax_k := float(n.get("tax_k", 1.0))
@@ -768,12 +777,14 @@ func economy(id: int) -> Dictionary:
 	var taxes := (dev * 14.0 + pop / 1000.0 * 1.2 + farms * 6.0 + trade + mine_inc + b_inc) * mult * tax_k * (0.4 + 0.6 * pl) * priv_k
 	if n.get("war_economy", false):
 		taxes *= 1.1
-	var income := taxes + goods_inc
+	var crown_k = court.tax_mult(id)
+	taxes *= crown_k
+	var income = taxes + goods_inc
 	var at_war_now := enemies_of(id).size() > 0
-	var army_upk := army * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl
+	var army_upk := maxi(0, army - levy) * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl
 	var mercs := mini(int(n.get("mercs", 0)), army)
 	army_upk += mercs * 2.2 * 1.5 * pl
-	var court := dev * 4.0 * court_k * pl
+	var court_c := dev * 4.0 * court_k * pl
 	var debt_pay := 0.0
 	for ln in n.get("loans", []):
 		debt_pay += float(ln.pay) * 12.0
@@ -781,9 +792,11 @@ func economy(id: int) -> Dictionary:
 	var subs_y := 0.0
 	for sd in n.get("subsidies", []):
 		subs_y += float(sd.amount) * 12.0
-	var upkeep := army_upk + b_upk * pl + wages * pl + court + debt_pay + schol
+	var inst_upk = court.upkeep(id)
+	var upkeep = army_upk + b_upk * pl + wages * pl + court_c + debt_pay + schol + inst_upk
 	var barr: int = bc.get("barracks", 0)
 	var mp_gain := (dev * 1.2 + barr * 3.0) * (1.3 if n.gov == "tribes" else 1.0) * (1.0 - float(n.get("weary", 0)) * 0.005)
+	mp_gain *= court.mp_mult(id)
 	mp_gain *= (1.0 + 0.2 * estate_loy01(n, "nobles")) * (1.2 if priv.has("nobles") else 1.0) * (1.0 + 0.1 * estate_loy01(n, "peasants"))
 	return {"dev": dev, "pop": pop, "army": army, "provinces": count, "trade": trade * mult, "mines": mine_inc * mult,
 		"buildings": b_inc * mult, "b_upkeep": b_upk, "goods": goods_inc, "wages": wages,
@@ -792,8 +805,9 @@ func economy(id: int) -> Dictionary:
 		"delivery": float(tm.get("delivery", 0)) * 12.0, "tolls": float(tm.get("tolls", 0)) * 12.0,
 		"div": float(tm.get("div", 0)) * 12.0, "inv_in": float(tm.get("inv_in", 0)) * 12.0, "inv_out": float(tm.get("inv_out", 0)) * 12.0,
 		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
-		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * 2.2 * 1.5 * pl, "court": court, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
+		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * 2.2 * 1.5 * pl, "court": court_c, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
 		"price_lvl": pl, "debt": debt_of(id), "subsidies": subs_y,
+		"crown_k": crown_k, "inst_upk": inst_upk, "levy": levy, "trade_k": trd_k,
 		"income": income, "upkeep": upkeep, "net": income - upkeep, "mp_gain": mp_gain, "mp_cap": dev * 8.0 + barr * 10.0}
 
 
@@ -1349,6 +1363,7 @@ func _nearest_own_sub(id: int, from_sid: int) -> int:
 
 func capture(pid: int, new_owner: int) -> void:
 	_bdirty = true
+	court._vdirty = true
 	var p: Dictionary = w["provinces"][pid]
 	var old: int = p.owner
 	_deed(new_owner, "conq", p.name)
@@ -1573,6 +1588,9 @@ func answer_pending(i: int, yes: bool) -> void:
 	w["pending"].remove_at(i)
 	if not nation(r.from).alive:
 		return
+	if r.type == "faction":
+		court.answer_faction(int(r.fid), yes)
+		return
 	if r.type == "econ_demand":
 		var from := int(r.from)
 		if yes:
@@ -1770,6 +1788,7 @@ func month() -> void:
 	_weary_month()
 	_mood_month()
 	_estates_month()
+	court.month()
 	_war_economy_month()
 	_stats_month()
 	_occupation_cleanup()
@@ -1826,20 +1845,6 @@ func _year() -> void:
 		if count > 10:
 			ds -= int(ceil((count - 10) / 6.0))
 		n.stability = clampf(float(n.stability) + ds, 0, 100)
-		# Правители стареют и сменяются
-		var age: int = game.year - int(n.ruler.born)
-		var chance := 0.006 if age < 45 else (age - 40) * 0.007
-		if randf() < chance:
-			var old: Dictionary = n.ruler
-			n.lore.past.append({"name": old.name, "female": old.get("female", false), "from": int(old.since), "to": game.year,
-				"text": deeds_text(old), "title": ruler_title(n, old)})
-			n.ruler = make_ruler(n, 16, 40)
-			var how: String = ["скончался в преклонных годах", "умер во сне"].pick_random() if age >= 60 else \
-				["упал с коня на охоте и разбился", "отравлен на пиру", "утонул при переправе через реку", "погиб от руки заговорщиков", "сгорел от лихорадки за три дня"].pick_random()
-			if old.get("female", false):
-				how = how.replace("скончался", "скончалась").replace("умер", "умерла").replace("упал", "упала").replace("разбился", "разбилась").replace("отравлен", "отравлена").replace("утонул", "утонула").replace("погиб", "погибла").replace("сгорел", "сгорела")
-			add_log("%s: %s %s %s в %d %s. Теперь правит %s %s." % [n.name, ruler_title(n, old).to_lower(), old.name, how, age, plural(age, "год", "года", "лет"), ruler_title(n).to_lower(), n.ruler.name], "ruler", [n.id])
-			n.stability = maxf(0, n.stability - 5)
 	# Отношения со временем
 	for a in w["nations"]:
 		for b in w["nations"]:
@@ -2068,10 +2073,11 @@ func _world_news() -> void:
 			var others: Array = alive.filter(func(m): return m.id != n.id and not at_war(m.id, n.id))
 			if others.is_empty():
 				return
-			var m: Dictionary = others.pick_random()
-			add_rel(n.id, m.id, 20)
-			text = "Свадьба: наследник %s %s женился на принцессе из %s. Страны сблизились." % [n.name, person(), m.name]
-			kind = "ruler"
+			var single: Array = court.family(n.id).filter(func(c): return c.alive and int(c.spouse) < 0 and court.age(c) >= 17 and court.age(c) <= 45)
+			if single.is_empty() or n.id == game.player or String(court.ct(n).get("succ", "")) == "priestly":
+				return
+			court._ai_find_match(single.pick_random(), false)
+			return
 		11:
 			var en := enemies_of(n.id)
 			if en.is_empty():
@@ -2222,7 +2228,9 @@ func _talk_to_player(a: Dictionary, me: Dictionary) -> void:
 			add_rel(a.id, me.id, 8)
 			text = "%s %s вам дары: %d %s." % [_lord(a), _v(a, "прислал", "прислала"), g, plural(g, "монету", "монеты", "монет")]
 		elif not w["pending"].any(func(x): return x.from == a.id):
-			w["pending"].append({"type": "marriage", "from": a.id})
+			var pair = court.player_match(a.id)
+			if not pair.is_empty():
+				w["pending"].append({"type": "marriage", "from": a.id, "a": int(pair[0].id), "b": int(pair[1].id)})
 			return
 	elif r <= 0 and roll >= 2:
 		if roll == 3 and are_neighbors(a.id, me.id) and strength(a.id) > strength(me.id) * 1.4 \
@@ -2259,10 +2267,13 @@ func _answer_special(r: Dictionary, yes: bool) -> void:
 					declare_war(a.id, me.id)
 					event.emit("toast", {"text": a.name + " объявляет вам войну за отказ платить дань!"})
 		"marriage":
-			if yes:
-				add_rel(a.id, me.id, 25)
-				me.stability = minf(100, me.stability + 5)
-				add_log("Свадьба: ваш дом породнился с правителями страны %s." % a.name, "ruler", [a.id, me.id])
+			var ca = court.ch(r.get("a", -1))
+			var cb = court.ch(r.get("b", -1))
+			if yes and not ca.is_empty() and not cb.is_empty() and ca.alive and cb.alive and int(ca.spouse) < 0 and int(cb.spouse) < 0:
+				court.marry(ca, cb)
+				me.stability = minf(100, me.stability + 3)
+			elif yes:
+				add_rel(a.id, me.id, 15)
 			else:
 				add_rel(a.id, me.id, -10)
 
@@ -2305,6 +2316,8 @@ func _recruit_place(id: int) -> int:
 
 func _ai_diplomacy(id: int) -> void:
 	var n := nation(id)
+	if n.has("rebel_of"):
+		return
 	# Мир, если тяжело
 	for e in enemies_of(id):
 		if float(n.weary) > 50 or war_score(id, e.id) < -8:
@@ -3344,6 +3357,7 @@ func to_save() -> Dictionary:
 		"unions": w.get("unions", []), "shocks": w.get("shocks", []),
 		"revolts": w["provinces"].filter(func(p): return p.get("revolt")).map(func(p): return [p.id, p.revolt]),
 		"investments": w.get("investments", []),
+		"court": court.to_save(),
 	}
 
 
@@ -3353,7 +3367,10 @@ func apply_save(s: Dictionary) -> void:
 		n.color = Color(n.color)
 		n.id = int(n.id)
 		n.capital = int(n.capital)
-		w["nations"][i] = n
+		if i < w["nations"].size():
+			w["nations"][i] = n
+		else:
+			w["nations"].append(n)
 	for i in s.provinces.size():
 		var p: Dictionary = w["provinces"][i]
 		var d: Array = s.provinces[i]
@@ -3468,6 +3485,9 @@ func apply_save(s: Dictionary) -> void:
 			_recalc_region(p)
 	else:
 		_migrate_buildings(false)
+	for n in w["nations"]:
+		_est_init(n)
+	court.apply_save(s.get("court", {}))
 	_bdirty = true
 
 
@@ -3994,6 +4014,11 @@ func loan_offers(id: int) -> Array:
 			continue
 		var r := 0.06 + risk - rel(id, m.id) * 0.0003
 		out.append({"lender": m.id, "name": m.name, "rate": snappedf(maxf(0.03, r), 0.005), "max": minf(room, float(m.gold) * 0.4)})
+	# свои богатые купцы дают в долг королю, если довольны
+	var nn := nation(id)
+	_est_init(nn)
+	if estate_loy01(nn, "merchants") > 0.15 and float(nn.estates.merchants.share) > 0.03:
+		out.append({"lender": -6, "name": "Купечество страны", "rate": snappedf(maxf(0.03, 0.045 + risk * 0.6), 0.005), "max": room * 0.6})
 	out.sort_custom(func(a, b): return float(a.rate) < float(b.rate))
 	return out
 
@@ -4220,18 +4245,30 @@ const ESTATES := {
 		"good": "войско сильнее, больше новобранцев", "priv": "Права дворянства", "priv_cost": "налоги −8%", "priv_gain": "новобранцы +20%, войско +5%"},
 	"scholars": {"name": "Учёные", "icon": "est_scholars", "weight": 5.0,
 		"good": "стройки дешевле", "priv": "Вольности университетов", "priv_cost": "40 монет в год", "priv_gain": "учёные довольны"},
+	"workers": {"name": "Наёмные работники", "icon": "people", "weight": 0.9,
+		"good": "мастерские и рудники работают без перебоев", "priv": "Право на артели", "priv_cost": "зарплаты +10%", "priv_gain": "работники довольны"},
 }
-const EST_ORDER := ["peasants", "artisans", "merchants", "clergy", "nobles", "scholars"]
+const EST_ORDER := ["peasants", "workers", "artisans", "merchants", "clergy", "nobles", "scholars"]
+## Чего хочет каждое сословие
+const EST_WANTS := {
+	"peasants": "земли, хлеба и низких податей; ненавидят крепостное право и войну",
+	"workers": "работы в мастерских и на рудниках, хлеба и честной платы",
+	"artisans": "мастерских, инструментов, прав для гильдий",
+	"merchants": "низких пошлин, мира, торговых союзов и городских вольностей",
+	"clergy": "почёта вере, монастырей и порядка",
+	"nobles": "слабой короны, войны и привилегий",
+	"scholars": "университетов, мира и полной казны",
+}
 const REVOLT_MONTHS := 8
 
 
 func _est_init(n: Dictionary) -> void:
-	if n.has("estates"):
-		return
-	var e := {}
+	if not n.has("estates"):
+		n.estates = {}
+	var e: Dictionary = n.estates
 	for k in EST_ORDER:
-		e[k] = {"share": 0.0, "loy": randf_range(-5, 20), "power": 0.0}
-	n.estates = e
+		if not e.has(k):
+			e[k] = {"share": 0.0, "loy": randf_range(-5, 20), "power": 0.0}
 
 
 func estate_loy01(n: Dictionary, k: String) -> float:
@@ -4258,7 +4295,11 @@ func _est_shares(n: Dictionary) -> Dictionary:
 	var pop := maxf(1.0, float(em.get("pop", 1.0)))
 	var inc := maxf(50.0, float(n.get("last_income", 300.0)) / 12.0)
 	var sh := {}
-	sh["artisans"] = clampf(0.03 + float(em.get("workers", 0)) / pop * 4.0, 0.03, 0.3)
+	sh["artisans"] = clampf(0.03 + float(em.get("workers", 0)) / pop * 2.2, 0.03, 0.22)
+	var mines_n := 0
+	for r in mines_of(n.id):
+		mines_n += int(mines_of(n.id)[r])
+	sh["workers"] = clampf(0.01 + float(em.get("workers", 0)) / pop * 2.2 + mines_n * 0.004, 0.01, 0.15)
 	sh["merchants"] = clampf(0.01 + (float(tm.get("export", 0)) + float(tm.get("import", 0))) / inc * 0.04 + int(bc.get("market", 0)) * 0.003 + int(bc.get("guild", 0)) * 0.01 + int(bc.get("trade_port", 0)) * 0.006, 0.01, 0.15)
 	sh["clergy"] = clampf(0.015 + int(bc.get("monastery", 0)) * 0.005 + (0.03 if n.gov == "theocracy" else 0.0), 0.01, 0.08)
 	sh["nobles"] = clampf(0.015 + (int(bc.get("castle", 0)) + int(bc.get("fortress", 0))) * 0.003 + (0.015 if n.gov == "monarchy" else 0.0), 0.01, 0.06)
@@ -4366,6 +4407,20 @@ func estate_target(id: int, k: String) -> Array:
 				parts.append(["Двор", roundf((ck - 1.0) * 30.0)])
 			if absf(tk - 1.0) > 0.01:
 				parts.append(["Налоги", roundf((1.0 - tk) * 30.0)])
+		"workers":
+			parts.append(["Обычная жизнь", 5])
+			var wk2 := int(em.get("workers", 0))
+			if wk2 > 0:
+				parts.append(["Есть работа", mini(18, wk2 / 70)])
+			else:
+				parts.append(["Работы нет", -12])
+			var fc2 := float(cov.get("food", 1.0))
+			if fc2 < 0.95:
+				parts.append(["Дорогой хлеб", roundf((fc2 - 1.0) * 70.0)])
+			if absf(tk - 1.0) > 0.01:
+				parts.append(["Налоги", roundf((1.0 - tk) * 30.0)])
+			if n.get("war_economy", false):
+				parts.append(["Работа на войну", 5])
 		"scholars":
 			var un := int(bc.get("university", 0))
 			if un > 0:
@@ -4381,6 +4436,7 @@ func estate_target(id: int, k: String) -> Array:
 		parts.append(["Растут цены", -roundf(minf(30.0, iy * 120.0))])
 	if n.get("privileges", {}).has(k):
 		parts.append(["Привилегия", 30])
+	parts.append_array(court.estate_parts(id, k))
 	var sweet := float(n.get("est_bonus", {}).get(k, 0.0))
 	if absf(sweet) >= 1.0:
 		parts.append(["Подарки и обиды", roundf(sweet)])
@@ -4417,9 +4473,10 @@ func _estates_month() -> void:
 		if estate_loy01(n, "scholars") > 0.4 and int(bld_count(n.id).get("university", 0)) > 0 and randf() < 0.02:
 			_discovery(n)
 		# стачка
-		if estate_loy01(n, "artisans") < -0.6 and int(n.get("strike", 0)) == 0 and randf() < 0.1:
+		var strk := "artisans" if estate_loy01(n, "artisans") < -0.6 else ("workers" if estate_loy01(n, "workers") < -0.6 else "")
+		if strk != "" and int(n.get("strike", 0)) == 0 and randf() < 0.1:
 			n.strike = 2
-			add_log("%s: ремесленники бросили работу. Два месяца мастерские почти стоят." % n.name, "bad", [n.id])
+			add_log("%s: %s бросили работу. Два месяца мастерские почти стоят." % [n.name, ESTATES[strk].name.to_lower()], "bad", [n.id])
 			if n.id == game.player:
 				event.emit("toast", {"text": "Стачка ремесленников: мастерские почти стоят."})
 		_revolts_month(n)
@@ -4495,7 +4552,7 @@ func _revolts_month(n: Dictionary) -> void:
 			cand.sort_custom(func(a, b): return a.dev > b.dev)
 			p = cand[0]
 		var units := maxi(2, int(round(p.dev * 1.5 + float(n.estates[k].power) / 8.0)))
-		p.revolt = {"estate": k, "units": units, "months": 0}
+		p.revolt = {"estate": k, "units": units, "months": 0, "leader": court._rebel_name(n)}
 		_bump_estate(n, k, 20.0)
 		add_log("%s: %s подняли мятеж в области %s! Мятежников %d тыс." % [n.name, ESTATES[k].name.to_lower(), p.name, units], "bad", [n.id])
 		if n.id == game.player:
@@ -4512,6 +4569,22 @@ func _bump_estate(n: Dictionary, k: String, v: float) -> void:
 
 
 func _break_away(n: Dictionary, p: Dictionary, rv: Dictionary) -> void:
+	# крупная область становится своей страной: купцы — республикой, духовенство — теократией
+	if int(p.dev) >= 3 and court._alive_count() < Court.NATION_CAP:
+		var k: String = rv.estate
+		var gov: String = {"merchants": "republic", "artisans": "republic", "scholars": "republic", "workers": "republic", "clergy": "theocracy", "nobles": "monarchy"}.get(k, "tribes")
+		var lead = court.new_char(n, false, game.year - randi_range(28, 50), court.new_dyn(n), String(rv.get("leader", court._rebel_name(n))).split(" ")[0])
+		p.revolt = null
+		var nn = court.spawn_nation(n.id, [p.id], lead, gov, "мятеж")
+		if not nn.is_empty():
+			p.army = int(rv.units)
+			n.stability = maxf(0, float(n.stability) - 10)
+			n.estates[k].loy = 0.0
+			add_rel(n.id, nn.id, -30)
+			add_log("Мятежники отложились: область %s больше не подчиняется стране %s. Вождь мятежа %s провозгласил страну %s." % [p.name, n.name, lead.name, nn.name], "bad", [n.id, nn.id])
+			if n.id == game.player:
+				event.emit("toast", {"text": "Область %s отложилась: теперь это страна %s." % [p.name, nn.name]})
+			return
 	_bdirty = true
 	p.owner = -1
 	p.army = int(rv.units)
