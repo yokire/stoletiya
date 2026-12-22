@@ -4360,6 +4360,9 @@ func _on_sim_event(kind: String, data: Dictionary) -> void:
 					sfx.play("victory")
 			elif data.from == me:
 				toast("Враг взял вашу провинцию %s!" % world["provinces"][data.pid].name)
+		"battle_start":
+			if data.get("mine", false) and music:
+				music.battle_cue()
 		"occupied":
 			if data.by == me:
 				toast("Занят город области %s. Она отойдёт к вам только по мирному договору." % world["provinces"][data.pid].name)

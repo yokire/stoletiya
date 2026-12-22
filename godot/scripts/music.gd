@@ -5,11 +5,13 @@ extends Node
 ## в войне — присланные «Битва» и «Натиск», «Знамёна» и тот же марш. Свои пьесы сочинены кодом (music_src/make_music.py).
 ## Смена пьес плавная; громкость и «без звука» сохраняются в user://settings.cfg.
 
-const TRACKS := {"onslaught": "res://music/onslaught.mp3", "battle": "res://music/battle.mp3", "conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
-const NAMES := {"onslaught": "Натиск (присланная запись)", "battle": "Битва (присланная запись)", "conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
+const TRACKS := {"epic1": "res://music/epic1.mp3", "epic2": "res://music/epic2.mp3", "epic3": "res://music/epic3.mp3", "onslaught": "res://music/onslaught.mp3", "battle": "res://music/battle.mp3", "conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
+const NAMES := {"epic1": "Эпос I", "epic2": "Эпос II", "epic3": "Эпос III: Великая битва", "onslaught": "Натиск (присланная запись)", "battle": "Битва (присланная запись)", "conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
 ## Очередь пьес: мирная и военная; кончилась пьеса — играет следующая
 const PEACE_LIST := ["conqueror", "peace", "conqueror", "journey"]
-const WAR_LIST := ["battle", "onslaught", "war", "battle", "onslaught", "conqueror"]
+const WAR_LIST := ["epic3", "battle", "epic1", "onslaught", "war", "epic2", "conqueror"]
+## Короткие эпические темы, которые звучат, когда начинается ваша битва
+const BATTLE_CUES := ["epic1", "epic2"]
 const SETTINGS := "user://settings.cfg"
 const FADE := 3.0
 
@@ -50,6 +52,19 @@ func play_mood(m: String) -> void:
 		return
 	mood = m
 	_switch(_next_track())
+
+
+var _bc := 0
+
+
+## Началась ваша битва: если сейчас не эпическая тема — включить короткую эпическую
+func battle_cue() -> void:
+	if current.begins_with("epic"):
+		return
+	var t: String = BATTLE_CUES[_bc % BATTLE_CUES.size()]
+	_bc += 1
+	if _streams.has(t):
+		_switch(t)
 
 
 func _next_track() -> String:
