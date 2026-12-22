@@ -2,14 +2,14 @@ class_name Music
 extends Node
 ## Фоновая музыка: главная тема — «March of the Conqueror» (присланная автором игры),
 ## в мире по очереди с ней играют «Мирное королевство» и «Дорога через степь»,
-## в войне — «Знамёна» и тот же марш. Свои пьесы сочинены кодом (music_src/make_music.py).
+## в войне — присланная «Битва», «Знамёна» и тот же марш. Свои пьесы сочинены кодом (music_src/make_music.py).
 ## Смена пьес плавная; громкость и «без звука» сохраняются в user://settings.cfg.
 
-const TRACKS := {"conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
-const NAMES := {"conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
+const TRACKS := {"battle": "res://music/battle.mp3", "conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
+const NAMES := {"battle": "Битва (присланная запись)", "conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
 ## Очередь пьес: мирная и военная; кончилась пьеса — играет следующая
 const PEACE_LIST := ["conqueror", "peace", "conqueror", "journey"]
-const WAR_LIST := ["war", "conqueror"]
+const WAR_LIST := ["battle", "war", "battle", "conqueror"]
 const SETTINGS := "user://settings.cfg"
 const FADE := 3.0
 
