@@ -1,0 +1,1454 @@
+{
+ "Текстуры 1 Иконки и интерфейс.png": {
+  "size": [
+   1600,
+   1860
+  ],
+  "rects": [
+   {
+    "file": "icons/alliance.png",
+    "x": 20,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/army.png",
+    "x": 134,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/army_tab.png",
+    "x": 233,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/bloc.png",
+    "x": 357,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/bread.png",
+    "x": 450,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/build.png",
+    "x": 552,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/caravan.png",
+    "x": 649,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/cloth.png",
+    "x": 765,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/clothes.png",
+    "x": 862,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/coin_purity.png",
+    "x": 973,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/coins.png",
+    "x": 1107,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/company.png",
+    "x": 1206,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/date.png",
+    "x": 1329,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/diamond.png",
+    "x": 1424,
+    "y": 54,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/diplomacy.png",
+    "x": 20,
+    "y": 128,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/economy.png",
+    "x": 150,
+    "y": 128,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/emblem_army.png",
+    "x": 273,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_army_group.png",
+    "x": 427,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_army_one.png",
+    "x": 622,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_build.png",
+    "x": 804,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_diplomacy.png",
+    "x": 956,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_economy.png",
+    "x": 1141,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_estates.png",
+    "x": 1319,
+    "y": 128,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_finance.png",
+    "x": 20,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_guilds.png",
+    "x": 187,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_history.png",
+    "x": 346,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_journal.png",
+    "x": 510,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_market.png",
+    "x": 674,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_menu.png",
+    "x": 839,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_nation.png",
+    "x": 996,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_news.png",
+    "x": 1157,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_province.png",
+    "x": 1311,
+    "y": 218,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_realm.png",
+    "x": 20,
+    "y": 308,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/emblem_stats.png",
+    "x": 177,
+    "y": 308,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "icons/est_artisans.png",
+    "x": 329,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/est_clergy.png",
+    "x": 469,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/est_merchants.png",
+    "x": 598,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/est_nobles.png",
+    "x": 754,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/est_peasants.png",
+    "x": 886,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/est_scholars.png",
+    "x": 1033,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/finance.png",
+    "x": 1175,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/fish.png",
+    "x": 1287,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/flour.png",
+    "x": 1376,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/furs.png",
+    "x": 1471,
+    "y": 308,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/gift.png",
+    "x": 20,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/gold.png",
+    "x": 107,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/grain.png",
+    "x": 201,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/grapes.png",
+    "x": 300,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/guild.png",
+    "x": 409,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/hides.png",
+    "x": 506,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/horses.png",
+    "x": 606,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/income.png",
+    "x": 714,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/invest.png",
+    "x": 826,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/iron.png",
+    "x": 930,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/journal.png",
+    "x": 1021,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/leather.png",
+    "x": 1130,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/loan.png",
+    "x": 1240,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/marriage.png",
+    "x": 1333,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/menu.png",
+    "x": 1455,
+    "y": 398,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/mode_political.png",
+    "x": 20,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/monastery.png",
+    "x": 175,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/mood.png",
+    "x": 307,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/neighbor.png",
+    "x": 409,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/news.png",
+    "x": 530,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/order.png",
+    "x": 629,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/ore.png",
+    "x": 729,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/pact.png",
+    "x": 816,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/peace.png",
+    "x": 910,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/people.png",
+    "x": 1014,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/planks.png",
+    "x": 1122,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/prices.png",
+    "x": 1229,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/realm.png",
+    "x": 1333,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/region.png",
+    "x": 1435,
+    "y": 472,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/relation.png",
+    "x": 20,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/revolt.png",
+    "x": 133,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/route_barge.png",
+    "x": 235,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/route_camel.png",
+    "x": 375,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/route_cart.png",
+    "x": 517,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/route_ship.png",
+    "x": 646,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/routes.png",
+    "x": 776,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/salt.png",
+    "x": 882,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/ships.png",
+    "x": 971,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/silk.png",
+    "x": 1070,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/silver.png",
+    "x": 1158,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/spices.png",
+    "x": 1258,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/spy.png",
+    "x": 1363,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/stats.png",
+    "x": 1452,
+    "y": 546,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/stone.png",
+    "x": 20,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/strait.png",
+    "x": 121,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/strategy.png",
+    "x": 220,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/swords.png",
+    "x": 338,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/tools.png",
+    "x": 448,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/trade.png",
+    "x": 545,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/tribute.png",
+    "x": 645,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/university.png",
+    "x": 753,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/war.png",
+    "x": 880,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/warehouse.png",
+    "x": 970,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/weapons.png",
+    "x": 1103,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/wine.png",
+    "x": 1224,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/wood.png",
+    "x": 1320,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/wool.png",
+    "x": 1420,
+    "y": 620,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "icons/world.png",
+    "x": 20,
+    "y": 694,
+    "w": 24,
+    "h": 24
+   },
+   {
+    "file": "ui/v2_bottombar.png",
+    "x": 20,
+    "y": 818,
+    "w": 96,
+    "h": 56
+   },
+   {
+    "file": "ui/v2_btn_disabled.png",
+    "x": 172,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_btn_hover.png",
+    "x": 337,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_btn_normal.png",
+    "x": 486,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_btn_notif.png",
+    "x": 643,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_btn_pressed.png",
+    "x": 785,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_btn_primary.png",
+    "x": 947,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_btn_primary_hover.png",
+    "x": 1108,
+    "y": 818,
+    "w": 96,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_card.png",
+    "x": 1310,
+    "y": 818,
+    "w": 64,
+    "h": 64
+   },
+   {
+    "file": "ui/v2_divider.png",
+    "x": 1425,
+    "y": 818,
+    "w": 64,
+    "h": 10
+   },
+   {
+    "file": "ui/v2_ic_bell.png",
+    "x": 20,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_crown.png",
+    "x": 146,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_exit.png",
+    "x": 286,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_ff.png",
+    "x": 413,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_full.png",
+    "x": 526,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_gear.png",
+    "x": 649,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_note.png",
+    "x": 781,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_pause.png",
+    "x": 912,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_play.png",
+    "x": 1053,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_ic_speaker.png",
+    "x": 1183,
+    "y": 932,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_nav_active.png",
+    "x": 1335,
+    "y": 932,
+    "w": 120,
+    "h": 34
+   },
+   {
+    "file": "ui/v2_panel.png",
+    "x": 20,
+    "y": 1030,
+    "w": 128,
+    "h": 128
+   },
+   {
+    "file": "ui/v2_pill.png",
+    "x": 168,
+    "y": 1030,
+    "w": 44,
+    "h": 30
+   },
+   {
+    "file": "ui/v2_pill_on.png",
+    "x": 274,
+    "y": 1030,
+    "w": 44,
+    "h": 30
+   },
+   {
+    "file": "ui/v2_round.png",
+    "x": 401,
+    "y": 1030,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_round_red.png",
+    "x": 524,
+    "y": 1030,
+    "w": 48,
+    "h": 48
+   },
+   {
+    "file": "ui/v2_shield.png",
+    "x": 673,
+    "y": 1030,
+    "w": 64,
+    "h": 72
+   },
+   {
+    "file": "ui/v2_tile.png",
+    "x": 797,
+    "y": 1030,
+    "w": 40,
+    "h": 40
+   },
+   {
+    "file": "ui/v2_topbar.png",
+    "x": 904,
+    "y": 1030,
+    "w": 96,
+    "h": 56
+   },
+   {
+    "file": "ui/v2_ribbon_crest.png",
+    "x": 20,
+    "y": 1258,
+    "w": 520,
+    "h": 150
+   },
+   {
+    "file": "ui/v2_banner.png",
+    "x": 560,
+    "y": 1258,
+    "w": 110,
+    "h": 230
+   },
+   {
+    "file": "ui/v2_compass.png",
+    "x": 706,
+    "y": 1258,
+    "w": 200,
+    "h": 200
+   },
+   {
+    "file": "ui/v2_castles.png",
+    "x": 926,
+    "y": 1258,
+    "w": 420,
+    "h": 200
+   },
+   {
+    "file": "ui/v2_clouds.png",
+    "x": 20,
+    "y": 1538,
+    "w": 512,
+    "h": 256
+   }
+  ]
+ },
+ "Текстуры 2 Карта местность.png": {
+  "size": [
+   2100,
+   2318
+  ],
+  "rects": [
+   {
+    "file": "art/terrain/conifer.png",
+    "x": 20,
+    "y": 54,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/fields.png",
+    "x": 552,
+    "y": 54,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/forest.png",
+    "x": 1084,
+    "y": 54,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/grass.png",
+    "x": 20,
+    "y": 616,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/jungle.png",
+    "x": 552,
+    "y": 616,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/marsh.png",
+    "x": 1084,
+    "y": 616,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/rock.png",
+    "x": 20,
+    "y": 1178,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/sand.png",
+    "x": 552,
+    "y": 1178,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/snow.png",
+    "x": 1084,
+    "y": 1178,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/steppe.png",
+    "x": 20,
+    "y": 1740,
+    "w": 512,
+    "h": 512
+   },
+   {
+    "file": "art/terrain/tundra.png",
+    "x": 552,
+    "y": 1740,
+    "w": 512,
+    "h": 512
+   }
+  ]
+ },
+ "Текстуры 3 Карта поселения горы корабли войска.png": {
+  "size": [
+   1600,
+   2241
+  ],
+  "rects": [
+   {
+    "file": "art/settle/capital_south.png",
+    "x": 20,
+    "y": 54,
+    "w": 300,
+    "h": 260
+   },
+   {
+    "file": "art/settle/capital_west.png",
+    "x": 340,
+    "y": 54,
+    "w": 300,
+    "h": 260
+   },
+   {
+    "file": "art/settle/capital_wood.png",
+    "x": 660,
+    "y": 54,
+    "w": 300,
+    "h": 260
+   },
+   {
+    "file": "art/settle/city_south.png",
+    "x": 980,
+    "y": 54,
+    "w": 260,
+    "h": 220
+   },
+   {
+    "file": "art/settle/city_west.png",
+    "x": 1260,
+    "y": 54,
+    "w": 260,
+    "h": 220
+   },
+   {
+    "file": "art/settle/city_wood.png",
+    "x": 20,
+    "y": 364,
+    "w": 260,
+    "h": 220
+   },
+   {
+    "file": "art/settle/fortress_south.png",
+    "x": 300,
+    "y": 364,
+    "w": 260,
+    "h": 220
+   },
+   {
+    "file": "art/settle/fortress_west.png",
+    "x": 580,
+    "y": 364,
+    "w": 260,
+    "h": 220
+   },
+   {
+    "file": "art/settle/fortress_wood.png",
+    "x": 860,
+    "y": 364,
+    "w": 260,
+    "h": 220
+   },
+   {
+    "file": "art/settle/port_south.png",
+    "x": 1140,
+    "y": 364,
+    "w": 300,
+    "h": 220
+   },
+   {
+    "file": "art/settle/port_west.png",
+    "x": 20,
+    "y": 634,
+    "w": 300,
+    "h": 220
+   },
+   {
+    "file": "art/settle/port_wood.png",
+    "x": 340,
+    "y": 634,
+    "w": 300,
+    "h": 220
+   },
+   {
+    "file": "art/settle/town_south.png",
+    "x": 660,
+    "y": 634,
+    "w": 180,
+    "h": 152
+   },
+   {
+    "file": "art/settle/town_west.png",
+    "x": 860,
+    "y": 634,
+    "w": 180,
+    "h": 152
+   },
+   {
+    "file": "art/settle/town_wood.png",
+    "x": 1060,
+    "y": 634,
+    "w": 180,
+    "h": 152
+   },
+   {
+    "file": "art/settle/village_south.png",
+    "x": 1260,
+    "y": 634,
+    "w": 144,
+    "h": 112
+   },
+   {
+    "file": "art/settle/village_west.png",
+    "x": 1424,
+    "y": 634,
+    "w": 144,
+    "h": 112
+   },
+   {
+    "file": "art/settle/village_wood.png",
+    "x": 20,
+    "y": 904,
+    "w": 144,
+    "h": 112
+   },
+   {
+    "file": "art/city_slav_0.png",
+    "x": 20,
+    "y": 1116,
+    "w": 77,
+    "h": 66
+   },
+   {
+    "file": "art/city_slav_1.png",
+    "x": 153,
+    "y": 1116,
+    "w": 57,
+    "h": 55
+   },
+   {
+    "file": "art/city_slav_2.png",
+    "x": 286,
+    "y": 1116,
+    "w": 49,
+    "h": 39
+   },
+   {
+    "file": "art/city_west_0.png",
+    "x": 419,
+    "y": 1116,
+    "w": 68,
+    "h": 62
+   },
+   {
+    "file": "art/city_west_1.png",
+    "x": 556,
+    "y": 1116,
+    "w": 60,
+    "h": 58
+   },
+   {
+    "file": "art/city_west_2.png",
+    "x": 693,
+    "y": 1116,
+    "w": 48,
+    "h": 30
+   },
+   {
+    "file": "art/peaks/peak_0.png",
+    "x": 20,
+    "y": 1282,
+    "w": 200,
+    "h": 150
+   },
+   {
+    "file": "art/peaks/peak_1.png",
+    "x": 240,
+    "y": 1282,
+    "w": 200,
+    "h": 150
+   },
+   {
+    "file": "art/peaks/peak_2.png",
+    "x": 460,
+    "y": 1282,
+    "w": 200,
+    "h": 150
+   },
+   {
+    "file": "art/peaks/peak_3.png",
+    "x": 680,
+    "y": 1282,
+    "w": 200,
+    "h": 150
+   },
+   {
+    "file": "art/peaks/peak_4.png",
+    "x": 900,
+    "y": 1282,
+    "w": 200,
+    "h": 150
+   },
+   {
+    "file": "art/peaks/peak_5.png",
+    "x": 1120,
+    "y": 1282,
+    "w": 200,
+    "h": 150
+   },
+   {
+    "file": "art/ships_0.png",
+    "x": 20,
+    "y": 1532,
+    "w": 27,
+    "h": 24
+   },
+   {
+    "file": "art/ships_1.png",
+    "x": 132,
+    "y": 1532,
+    "w": 37,
+    "h": 36
+   },
+   {
+    "file": "art/ships_2.png",
+    "x": 244,
+    "y": 1532,
+    "w": 49,
+    "h": 35
+   },
+   {
+    "file": "art/ships_3.png",
+    "x": 356,
+    "y": 1532,
+    "w": 62,
+    "h": 59
+   },
+   {
+    "file": "art/ships_arab_0.png",
+    "x": 468,
+    "y": 1532,
+    "w": 30,
+    "h": 26
+   },
+   {
+    "file": "art/ships_arab_1.png",
+    "x": 614,
+    "y": 1532,
+    "w": 46,
+    "h": 40
+   },
+   {
+    "file": "art/ships_arab_2.png",
+    "x": 760,
+    "y": 1532,
+    "w": 54,
+    "h": 40
+   },
+   {
+    "file": "art/ships_arab_3.png",
+    "x": 906,
+    "y": 1532,
+    "w": 64,
+    "h": 58
+   },
+   {
+    "file": "art/ships_nomad_0.png",
+    "x": 1052,
+    "y": 1532,
+    "w": 28,
+    "h": 22
+   },
+   {
+    "file": "art/ships_nomad_1.png",
+    "x": 1212,
+    "y": 1532,
+    "w": 44,
+    "h": 38
+   },
+   {
+    "file": "art/ships_nomad_2.png",
+    "x": 1372,
+    "y": 1532,
+    "w": 56,
+    "h": 38
+   },
+   {
+    "file": "art/ships_nomad_3.png",
+    "x": 20,
+    "y": 1641,
+    "w": 64,
+    "h": 52
+   },
+   {
+    "file": "art/convoy/barge.png",
+    "x": 20,
+    "y": 1793,
+    "w": 128,
+    "h": 96
+   },
+   {
+    "file": "art/convoy/camel.png",
+    "x": 168,
+    "y": 1793,
+    "w": 144,
+    "h": 104
+   },
+   {
+    "file": "art/convoy/cart.png",
+    "x": 332,
+    "y": 1793,
+    "w": 144,
+    "h": 96
+   },
+   {
+    "file": "art/convoy/cog.png",
+    "x": 496,
+    "y": 1793,
+    "w": 128,
+    "h": 128
+   },
+   {
+    "file": "troops/archer.png",
+    "x": 20,
+    "y": 2021,
+    "w": 164,
+    "h": 53
+   },
+   {
+    "file": "troops/archer_arab.png",
+    "x": 204,
+    "y": 2021,
+    "w": 164,
+    "h": 53
+   },
+   {
+    "file": "troops/archer_nomad.png",
+    "x": 388,
+    "y": 2021,
+    "w": 164,
+    "h": 53
+   },
+   {
+    "file": "troops/cavalry.png",
+    "x": 572,
+    "y": 2021,
+    "w": 216,
+    "h": 36
+   },
+   {
+    "file": "troops/cavalry_arab.png",
+    "x": 808,
+    "y": 2021,
+    "w": 216,
+    "h": 36
+   },
+   {
+    "file": "troops/cavalry_nomad.png",
+    "x": 1044,
+    "y": 2021,
+    "w": 216,
+    "h": 36
+   },
+   {
+    "file": "troops/infantry.png",
+    "x": 1280,
+    "y": 2021,
+    "w": 176,
+    "h": 51
+   },
+   {
+    "file": "troops/infantry_arab.png",
+    "x": 20,
+    "y": 2124,
+    "w": 176,
+    "h": 51
+   },
+   {
+    "file": "troops/infantry_nomad.png",
+    "x": 216,
+    "y": 2124,
+    "w": 176,
+    "h": 51
+   },
+   {
+    "file": "troops/militia.png",
+    "x": 412,
+    "y": 2124,
+    "w": 176,
+    "h": 51
+   },
+   {
+    "file": "troops/militia_banner.png",
+    "x": 608,
+    "y": 2124,
+    "w": 20,
+    "h": 40
+   }
+  ]
+ }
+}
