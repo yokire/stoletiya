@@ -658,6 +658,34 @@ func _update_tip() -> void:
 	_tip.visible = true
 
 
+var _voice: AudioStreamPlayer
+
+
+## Правитель приветствует: «Привет» (sfx/greet.mp3) — у каждого свой голос:
+## у мужчин ниже, у женщин выше, у стариков ниже и медленнее, у юных выше; плюс личная черта по номеру
+func _greet(c: Dictionary) -> void:
+	if c.is_empty() or (music and (music.muted or music.volume <= 0.001)):
+		return
+	if not _voice:
+		_voice = AudioStreamPlayer.new()
+		if ResourceLoader.exists("res://sfx/greet.mp3"):
+			_voice.stream = load("res://sfx/greet.mp3")
+		add_child(_voice)
+	if not _voice.stream:
+		return
+	var age: int = game.sim.court.age(c)
+	var p := 1.16 if c.get("female", false) else 0.88
+	if age >= 60:
+		p -= 0.07
+	elif age < 22:
+		p += 0.06
+	var h := int(c.get("id", 0)) * 2654435761 % 1000
+	p += (float(h) / 1000.0 - 0.5) * 0.16
+	_voice.pitch_scale = clampf(p, 0.7, 1.35)
+	_voice.volume_db = linear_to_db(clampf(music.volume if music else 0.6, 0.05, 1.0)) + 2.0
+	_voice.play()
+
+
 func _process(delta: float) -> void:
 	_update_tip()
 	if atmo and camera:
@@ -1275,8 +1303,16 @@ func _open_panel(kind: String, arg := -1, push := false) -> void:
 		_history.append([panel, panel_arg])
 	elif not push:
 		_history.clear()
+	var same := panel == kind and panel_arg == arg
 	panel = kind
 	panel_arg = arg
+	if not same:
+		if kind == "nation" and arg >= 0 and arg != game.player:
+			_greet(game.sim.court.ruler_of(arg))
+		elif kind == "char" and arg >= 0:
+			var gc: Dictionary = game.sim.court.ch(arg)
+			if String(gc.get("role", "")) == "ruler":
+				_greet(gc)
 	if map:
 		map.set_sel_nation(arg if kind == "nation" else -1)
 	_render_panel()
