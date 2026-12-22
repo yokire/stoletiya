@@ -58,6 +58,7 @@ func _ready() -> void:
 	camera.make_current()
 	music = Music.new()
 	add_child(music)
+	_voice_init()
 	_build_ui()
 	_new_world(randi(), WorldPreset.KEY)
 	_show_menu()
@@ -1826,6 +1827,8 @@ func _on_armies_boxed(ids: Array, add: bool) -> void:
 		else:
 			cur.append(i)
 	_select_armies(cur)
+	if cur.size() > 0:
+		_voice("sel")
 
 
 func _panel_army_group() -> void:
@@ -1863,6 +1866,7 @@ func _on_army_clicked(aid: int) -> void:
 			_select_armies([])
 		else:
 			_select_armies([aid])
+			_voice("sel")
 	else:
 		_open_panel("army_one", aid)
 
@@ -1873,6 +1877,8 @@ func _on_army_dragged(aid: int, sub: int) -> void:
 		return
 	var r := game.sim.order_move(a, sub)
 	toast(("Войско идёт: %s." % _hours(r.hours)) if r.ok else r.why)
+	if r.ok:
+		_voice(_order_kind(sub))
 	_select_armies([])
 	if panel in ["army_one", "army_group"]:
 		_close_side()
@@ -3505,6 +3511,8 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 			else:
 				why = r.why
 		toast(("Войско идёт: %s." % _hours(hours)) if ok_any else why)
+		if ok_any:
+			_voice(_order_kind(sub))
 		# После приказа войска сразу отпускаются: следующее нажатие свободно
 		_select_armies([])
 		map.hover = -1
@@ -3651,6 +3659,7 @@ func _show_game_menu() -> void:
 		_save_game()
 		get_tree().quit()))
 	menu_box.add_child(_music_row())
+	menu_box.add_child(_voice_row())
 	var det := CheckButton.new()
 	det.text = "Текстуры местности (лес, горы, волны)"
 	det.button_pressed = MapView.detail_setting()
@@ -5702,6 +5711,7 @@ func _show_settings() -> void:
 		_show_settings()))
 	v.add_child(UiTheme.group("Звук и карта"))
 	v.add_child(_music_row())
+	v.add_child(_voice_row())
 	var det := CheckButton.new()
 	det.text = "Текстуры местности (лес, горы, волны)"
 	det.button_pressed = MapView.detail_setting()
@@ -6175,3 +6185,107 @@ func _province_summary(pid: int) -> void:
 		c.add_child(UiTheme.row("Производство", ", ".join(prod.slice(0, 4)) if prod.size() > 0 else "мастерских нет"))
 		c.add_child(UiTheme.row("Построек", str(nb)))
 		c.add_child(UiTheme.row("Состояние", "разорена на %d%%" % int(game.sim.region_ruin(p) * 100) if game.sim.region_ruin(p) > 0.02 else "цела"))
+
+
+# ---------- Голоса войск ----------
+
+var voice_player: AudioStreamPlayer
+var voice_vol := 0.8
+var voice_on := true
+var _voice_t := 0.0
+var _voices := {}
+
+
+func _voice_init() -> void:
+	voice_player = AudioStreamPlayer.new()
+	add_child(voice_player)
+	var cf := ConfigFile.new()
+	if cf.load("user://settings.cfg") == OK:
+		voice_vol = float(cf.get_value("ui", "voice_vol", 0.8))
+		voice_on = bool(cf.get_value("ui", "voice_on", true))
+	# свои записи рядом с игрой важнее встроенных
+	var own := OS.get_executable_path().get_base_dir().path_join("voice")
+	for kind in ["sel", "move", "atk"]:
+		var list: Array = []
+		var d := DirAccess.open(own)
+		if d:
+			for f in d.get_files():
+				if f.begins_with(kind + "_"):
+					var st: AudioStream = null
+					if f.ends_with(".wav"):
+						st = AudioStreamWAV.load_from_file(own.path_join(f))
+					elif f.ends_with(".ogg"):
+						st = AudioStreamOggVorbis.load_from_file(own.path_join(f))
+					if st:
+						list.append(st)
+		if list.is_empty():
+			for i in 8:
+				var pth := "res://voice/%s_%d.wav" % [kind, i]
+				if ResourceLoader.exists(pth):
+					list.append(load(pth))
+		_voices[kind] = list
+
+
+## Какой голос на приказ: на врага или вольные земли с ополчением — боевой клич, иначе «выступаем»
+func _order_kind(sub: int) -> String:
+	var p: Dictionary = world["provinces"][world["subs"][sub].region]
+	var o: int = p.owner
+	if o >= 0 and o != game.player and game.sim.at_war(o, game.player):
+		return "atk"
+	if o < 0 and p.army > 0:
+		return "atk"
+	return "move"
+
+
+func _voice(kind: String) -> void:
+	if not voice_on or not voice_player or mode != "play":
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	if now - _voice_t < 0.6 and voice_player.playing:
+		return
+	var list: Array = _voices.get(kind, [])
+	if list.is_empty():
+		return
+	_voice_t = now
+	voice_player.stream = list.pick_random()
+	voice_player.volume_db = linear_to_db(maxf(0.001, voice_vol))
+	voice_player.pitch_scale = randf_range(0.96, 1.04)
+	voice_player.play()
+
+
+func _voice_row() -> Control:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	var l := UiTheme.label("Голоса войск", 15, UiTheme.TEXT)
+	l.custom_minimum_size = Vector2(70, 0)
+	h.add_child(l)
+	var sl := HSlider.new()
+	sl.min_value = 0.0
+	sl.max_value = 1.0
+	sl.step = 0.05
+	sl.value = voice_vol
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sl.focus_mode = Control.FOCUS_NONE
+	h.add_child(sl)
+	var mute := Button.new()
+	mute.toggle_mode = true
+	mute.button_pressed = not voice_on
+	mute.text = "Включить" if not voice_on else "Без голосов"
+	mute.custom_minimum_size = Vector2(110, 32)
+	h.add_child(mute)
+	var save := func():
+		var cf := ConfigFile.new()
+		cf.load("user://settings.cfg")
+		cf.set_value("ui", "voice_vol", voice_vol)
+		cf.set_value("ui", "voice_on", voice_on)
+		cf.save("user://settings.cfg")
+	sl.value_changed.connect(func(val):
+		voice_vol = val
+		save.call())
+	sl.drag_ended.connect(func(_c): _voice("sel"))
+	mute.toggled.connect(func(on):
+		voice_on = not on
+		mute.text = "Включить" if on else "Без голосов"
+		save.call())
+	return h
