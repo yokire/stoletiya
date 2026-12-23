@@ -649,7 +649,12 @@ func _update_tip() -> void:
 	if pid < 0 or not map._explored(pid):
 		return
 	var sid: int = map.sub_at_screen(map.hover_pos)
-	var key := "%d:%d:%d" % [pid, sid, int(world.get("turn", 0))]
+	# над войском: список отрядов, что стоят здесь
+	var tk: Dictionary = map.token_at(map.hover_pos)
+	var stack_ids: Array = []
+	if not tk.is_empty() and tk.kind == "army":
+		stack_ids = map.stack_of(int(tk.id))
+	var key := "%d:%d:%d:%s" % [pid, sid, int(world.get("turn", 0)), str(stack_ids)]
 	if _tip and _tip.visible and key == _tip_key:
 		return
 	_tip_key = key
@@ -675,6 +680,38 @@ func _update_tip() -> void:
 	var sim := game.sim
 	var oc = sim.occup
 	var lines: Array = []
+	if not stack_ids.is_empty():
+		var a0: Dictionary = sim.army_by_id(int(stack_ids[0]))
+		var mine0: bool = not a0.is_empty() and int(a0.owner) == game.player
+		lines.append("[b][color=#f5c518]Отряды здесь: %d[/color][/b]" % stack_ids.size())
+		var tot := 0
+		for aid in stack_ids:
+			var a: Dictionary = sim.army_by_id(int(aid))
+			if a.is_empty():
+				continue
+			tot += int(a.units)
+			var gn := ""
+			if int(a.get("gen", -1)) >= 0:
+				var gc: Dictionary = sim.court.ch(int(a.gen))
+				if not gc.is_empty():
+					gn = sim.court.full_name(gc)
+			var kinds := {"sword": "мечники", "spear": "копейщики", "bow": "лучники", "xbow": "арбалетчики", "horse": "конница"}
+			var kd: String = kinds.get(sim.war.main_kind(a), "")
+			lines.append("• Армия %d — %d тыс.%s%s" % [int(a.id), int(a.units), (", " + kd) if kd != "" else "", (" · " + gn) if gn != "" else ""])
+		lines.append("Всего: %d тыс." % tot)
+		if mine0 and stack_ids.size() > 1:
+			lines.append("[color=#b8ad8e]Нажмите на отряд, чтобы выбрать его. Двойной щелчок выбирает все. Выбранные можно объединить или отправить вместе.[/color]")
+		_tip_l.text = "\n".join(lines)
+		_tip.reset_size()
+		var vs0 := get_viewport().get_visible_rect().size
+		var pos0: Vector2 = map.hover_pos + Vector2(18, 18)
+		if pos0.x + 270 > vs0.x:
+			pos0.x = map.hover_pos.x - 280
+		if pos0.y + _tip.size.y > vs0.y - 60:
+			pos0.y = vs0.y - 60 - _tip.size.y
+		_tip.position = pos0
+		_tip.visible = true
+		return
 	lines.append("[b][color=#f5c518]%s[/color][/b]" % p.name)
 	if sid >= 0 and world["subs"][sid].region == pid:
 		var sb2: Dictionary = world["subs"][sid]

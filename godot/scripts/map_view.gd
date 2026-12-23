@@ -1203,8 +1203,27 @@ func _draw_dyn(ci: CanvasItem) -> void:
 			_smoke(ci, t, sb.id, rn, sb.occ >= 0)
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в поле: игрушечные солдатики цвета страны, шагают в походе
+	# несколько отрядов в одном месте стоят рядком, чтобы каждый было видно и можно было выбрать
+	var fsc0 := clampf(z / 2.2, 1.0, 1.7)
+	_stacks = {}
 	for a in (world.get("armies", []) if layers.armies else []):
-		var pos := army_pos(a)
+		if a.path.is_empty() and int(a.get("battle", -1)) < 0:
+			var key := "%d:%d" % [int(a.at), int(a.owner)]
+			if not _stacks.has(key):
+				_stacks[key] = []
+			_stacks[key].append(a.id)
+	var spread := {}
+	for key in _stacks:
+		var ids: Array = _stacks[key]
+		if ids.size() < 2:
+			continue
+		for i in ids.size():
+			var col := i % 4
+			var row := i / 4
+			var cnt := mini(4, ids.size() - row * 4)
+			spread[ids[i]] = Vector2((col - (cnt - 1) * 0.5) * 30.0, -row * 30.0) * k * fsc0
+	for a in (world.get("armies", []) if layers.armies else []):
+		var pos = army_pos(a) + spread.get(a.id, Vector2.ZERO)
 		if not view.grow(40 * k).has_point(pos):
 			continue
 		if a.owner != game.player and not _vis(world["subs"][a.at].region):
@@ -1323,11 +1342,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		zoom_at(event.factor, event.position)
 		return
 	if event is InputEventMouseButton:
+		# колесико над окном или панелью принадлежит окну: докрутили до края — карта не приближается
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			if get_viewport().gui_get_hovered_control() != null:
+				return
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			zoom_at(1.15, event.position)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 			zoom_at(1 / 1.15, event.position)
 		elif event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			# двойной щелчок по своему отряду — выбрать все отряды, что стоят с ним рядом
+			if event.pressed and event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
+				var dt := token_at(event.position)
+				if not dt.is_empty() and dt.kind == "army" and _own_token(dt):
+					armies_boxed.emit(stack_of(int(dt.id)), false)
+					_dragging = false
+					_redraw_dyn()
+					return
 			if event.pressed:
 				_dragging = true
 				_moved = false
@@ -1691,6 +1722,17 @@ func _draw_fleet(ci: CanvasItem, owner: int, k: float, side: float, t: float) ->
 func _sub_pos(sid: int) -> Vector2:
 	var sb: Dictionary = world["subs"][sid]
 	return Vector2(sb.x + 0.5, sb.y + 0.5) * CELL
+
+
+var _stacks := {}
+
+
+## Все отряды, стоящие в одном месте с этим (тот же хозяин и то же поселение)
+func stack_of(aid: int) -> Array:
+	for key in _stacks:
+		if _stacks[key].has(aid):
+			return _stacks[key]
+	return [aid]
 
 
 func army_pos(a: Dictionary) -> Vector2:
