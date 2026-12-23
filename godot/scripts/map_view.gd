@@ -3013,10 +3013,15 @@ func _toy_rider(ci: CanvasItem, o: Vector2, col: Color, c2: Color, cult: String,
 const CONVOY_SPEED := {"land": 4.0, "river": 5.0, "sea": 7.0}
 
 
+var menu_hours := 0.0
+## В главном меню на фоне видны все пути и караваны, без учёта игрока
+var menu_all := false
+
+
 func _game_hours() -> float:
 	if not game:
-		return 0.0
-	return (((float(game.year) * 12.0 + game.month) * Game.MONTH_DAYS + game.day) * 24.0 + game.hour + game.hour_fraction())
+		return menu_hours
+	return menu_hours + (((float(game.year) * 12.0 + game.month) * Game.MONTH_DAYS + game.day) * 24.0 + game.hour + game.hour_fraction())
 
 
 func _dotted(ci: CanvasItem, pts: PackedVector2Array, acc: PackedFloat32Array, col: Color, r: float, step: float, i0 := 0, i1 := -1) -> void:
@@ -3111,7 +3116,7 @@ func _route_lines(ci: CanvasItem, k: float, view: Rect2) -> void:
 		var r: Dictionary = sim.routes[rk]
 		var mine: bool = r.a == me or r.b == me
 		var fl := float(flow.get(rk, 0.0))
-		if not mine and fl < top * 0.2:
+		if not mine and fl < top * 0.2 and not menu_all:
 			continue
 		var L := _route_line(rk, r)
 		var pts: PackedVector2Array = L[0]
@@ -3164,7 +3169,7 @@ func _check_route_layer() -> void:
 	if not rl:
 		return
 	var zb := int(round(log(_zoom()) / log(1.15)))
-	var key := "%s|%d|%d|%d|%d|%s" % [show_routes, zb, game.sim.routes_ver, int(world.get("turn", 0)), game.player, layers.get("sea", true)]
+	var key := "%s|%d|%d|%d|%d|%s|%s" % [show_routes, zb, game.sim.routes_ver, int(world.get("turn", 0)), game.player, layers.get("sea", true), menu_all]
 	var view := _view_rect()
 	if key != _rl_key or (show_routes and not _rl_rect.encloses(view)):
 		_rl_key = key
@@ -3193,7 +3198,7 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		var r: Dictionary = sim.routes[rk]
 		var mine: bool = r.a == me or r.b == me
 		var fl := float(flow.get(rk, 0.0))
-		if not mine and fl < top * 0.2:
+		if not mine and fl < top * 0.2 and not menu_all:
 			continue
 		var L := _route_line(rk, r)
 		var pts: PackedVector2Array = L[0]
@@ -3201,8 +3206,8 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 			continue
 		if r.mode == "sea" and not layers.sea:
 			continue
-		if fl > 0.0 or mine:
-			later.append([r, L, fl])
+		if fl > 0.0 or mine or menu_all:
+			later.append([r, L, maxf(fl, top * 0.3) if menu_all else fl])
 	# грузы в пути поверх линий
 	for it in later:
 		var r: Dictionary = it[0]

@@ -899,6 +899,7 @@ func _greet(c: Dictionary) -> void:
 func _process(delta: float) -> void:
 	_update_tip()
 	_help_tick()
+	_menu_tick(delta)
 	if atmo and camera:
 		var am := atmo.material as ShaderMaterial
 		var vs := get_viewport().get_visible_rect().size
@@ -1531,6 +1532,12 @@ func _show_menu() -> void:
 	if tut:
 		tut.visible = false
 	menu.visible = true
+	if map and not map.menu_all:
+		_menu_prev_routes = map.show_routes
+		map.show_routes = true
+		map.menu_all = true
+	if camera:
+		camera.zoom = Vector2(1.6, 1.6)
 	_clear(menu_box)
 	menu_box.add_theme_constant_override("separation", 12)
 	# лента с гербом над названием
@@ -1645,49 +1652,70 @@ func _menu_btn(text: String, icon: String, cb: Callable, gold: bool) -> Button:
 
 
 ## Убранство главного экрана: облака, золотая рамка, знамя, роза ветров, замки, круглые кнопки
+var _menu_clouds: Array = []
+var _menu_drift := Vector2(-1, 0.25)
+
+
+## Главное меню: карта медленно плывёт, караваны идут, облака уходят влево, как от ветра
+var _menu_prev_routes := false
+
+
+func _menu_tick(delta: float) -> void:
+	if map and map.menu_all and mode == "play":
+		map.menu_all = false
+		map.show_routes = _menu_prev_routes
+		map.menu_hours = 0.0
+	if not menu or not menu.visible or mode == "play":
+		return
+	if map:
+		map._redraw_dyn()
+	var vs := get_viewport().get_visible_rect().size
+	for t in _menu_clouds:
+		if not is_instance_valid(t):
+			continue
+		t.position.x -= float(t.get_meta("speed")) * delta
+		if t.position.x + t.size.x < -40:
+			t.position.x = vs.x + 40
+	if map and camera and not world.is_empty():
+		map.menu_hours += delta * 5.0
+		camera.position += _menu_drift * 14.0 * delta
+		var W: float = float(world["W"]) * MapView.CELL
+		var H: float = float(world["H"]) * MapView.CELL
+		if camera.position.x < W * 0.2 or camera.position.x > W * 0.8:
+			_menu_drift.x = -_menu_drift.x
+		if camera.position.y < H * 0.25 or camera.position.y > H * 0.75:
+			_menu_drift.y = -_menu_drift.y
+
+
 func _menu_decor(o: Control) -> void:
+	# за окном — живая карта: размыта, края тёмные; по ней идут караваны, плывут облака
+	var dim: ColorRect = o.get_child(0)
+	var sm := ShaderMaterial.new()
+	sm.shader = load("res://scripts/menu_blur.gdshader")
+	dim.material = sm
+	dim.color = Color.WHITE
 	var deco := Control.new()
 	deco.set_anchors_preset(Control.PRESET_FULL_RECT)
 	deco.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	deco.clip_contents = true
 	o.add_child(deco)
 	o.move_child(deco, 1)
-	var put := func(tex_name: String, anchor: Vector2, off: Vector2, sz: Vector2, flip := false, alpha := 1.0) -> TextureRect:
+	_menu_clouds = []
+	var vs := get_viewport().get_visible_rect().size
+	for i in 5:
 		var t := TextureRect.new()
-		t.texture = UiTheme.tex("v2_" + tex_name)
+		t.texture = UiTheme.tex("v2_clouds")
 		t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if tex_name in ["banner", "compass"] else TextureRect.STRETCH_SCALE
-		t.flip_h = flip
+		t.stretch_mode = TextureRect.STRETCH_SCALE
 		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		t.anchor_left = anchor.x
-		t.anchor_right = anchor.x
-		t.anchor_top = anchor.y
-		t.anchor_bottom = anchor.y
-		t.offset_left = off.x
-		t.offset_top = off.y
-		t.offset_right = off.x + sz.x
-		t.offset_bottom = off.y + sz.y
-		t.modulate.a = alpha
+		var w := 700.0 + 260.0 * float(i % 3)
+		t.size = Vector2(w, w * 0.32)
+		t.position = Vector2(float(i) * vs.x / 4.0 - 200.0, 30.0 + float((i * 197) % 5) * vs.y / 6.0)
+		t.flip_h = i % 2 == 1
+		t.modulate.a = 0.22 + 0.06 * float(i % 3)
+		t.set_meta("speed", 14.0 + 9.0 * float((i * 7) % 4))
 		deco.add_child(t)
-		return t
-	# облака по краям
-	put.call("clouds", Vector2(0, 0), Vector2(-120, -60), Vector2(620, 300), false, 0.75)
-	put.call("clouds", Vector2(1, 0), Vector2(-520, -70), Vector2(620, 300), true, 0.7)
-	put.call("clouds", Vector2(0, 1), Vector2(-160, -250), Vector2(640, 300), true, 0.55)
-	put.call("clouds", Vector2(1, 1), Vector2(-480, -260), Vector2(640, 300), false, 0.55)
-	# замки в нижних углах, роза ветров слева внизу
-	put.call("castles", Vector2(0, 1), Vector2(0, -200), Vector2(420, 200))
-	put.call("castles", Vector2(1, 1), Vector2(-420, -200), Vector2(420, 200), true)
-	put.call("compass", Vector2(0, 1), Vector2(26, -330), Vector2(150, 150), false, 0.9)
-	# знамя слева вверху
-	put.call("banner", Vector2(0, 0), Vector2(40, 0), Vector2(96, 200))
-	# золотая рамка по краю экрана
-	var fr := Panel.new()
-	fr.set_anchors_preset(Control.PRESET_FULL_RECT)
-	fr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var fst := UiTheme.skin("v2_panel", [24, 24, 24, 24], [0, 0, 0, 0])
-	fst.draw_center = false
-	fr.add_theme_stylebox_override("panel", fst)
-	deco.add_child(fr)
+		_menu_clouds.append(t)
 	# круглые кнопки справа вверху: настройки и полный экран
 	var rb := HBoxContainer.new()
 	rb.add_theme_constant_override("separation", 12)
