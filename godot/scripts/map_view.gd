@@ -2274,10 +2274,10 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 static func _preload_art() -> void:
 	for st in ["west", "wood", "south"]:
 		for kd in ["capital", "fortress", "city", "port", "town", "village"]:
-			_art("flat/settle/%s_%s" % [kd, st])
-			_art("flat/settle/%s_%s_m" % [kd, st])
+			_art("map2d/settle/%s_%s" % [kd, st])
+			_art("map2d/settle/%s_%s_m" % [kd, st])
 	for i in 6:
-		_art("flat/peaks/peak_%d" % i)
+		_art("map2d/peaks/peak_%d" % i)
 	for c in ["cog", "barge", "cart", "camel"]:
 		_art("convoy/" + c)
 		_art("convoy/%s_m" % c)
@@ -2327,10 +2327,11 @@ func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int)
 			if sv != Vector2.ZERO and absf(sv.x) >= absf(sv.y) * 0.4:
 				kind = "port"
 				mirror = sv.x < 0
-	var tex := _art("flat/settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
+	var tex := _art("map2d/settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
 	if not tex:
 		return false
-	var sc := 0.155
+	# рисованные поселения в стиле карты-картины: крупнее, чтобы были видны дома и стены
+	var sc := 0.3 if kind in ["capital", "city", "fortress", "port"] else 0.27
 	var sz := Vector2(tex.get_width(), tex.get_height()) * sc
 	var ruin: float = sb.get("ruin", 0.0)
 	var mod := Color(1, 1, 1).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)
@@ -2496,7 +2497,7 @@ func _own_token(t: Dictionary) -> bool:
 ## Горы рисуются значками, как на старой карте: светлый и тёмный скат, снег на вершине
 func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
 	# Объёмные хребты: рисованные вершины (art/peaks) поверх рельефа, задние раньше передних
-	if world.has("peaks") and _art("flat/peaks/peak_0"):
+	if world.has("peaks") and _art("map2d/peaks/peak_0"):
 		var pk0: PackedVector3Array = world["peaks"]
 		var po0: PackedInt32Array = world["prov_of"]
 		var W0: int = world["W"]
@@ -2509,7 +2510,7 @@ func _draw_peaks(ci: CanvasItem, view: Rect2, z: float) -> void:
 		for v in list:
 			var pos := Vector2(v.x, v.y) * CELL
 			var idx := (int(v.x) * 7 + int(v.y) * 13) % 6
-			var tex := _art("flat/peaks/peak_%d" % idx)
+			var tex := _art("map2d/peaks/peak_%d" % idx)
 			var wdt = (15.0 + v.z * 11.0)
 			var sz := Vector2(wdt, wdt * 0.75)
 			var pid := po0[int(v.y) * W0 + int(v.x)]
