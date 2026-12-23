@@ -533,6 +533,8 @@ func _self_test() -> void:
 			sh.add_theme_constant_override("separation", 6)
 			for k in 4:
 				var p0 := "res://art/ships%s_%d.png" % [PixelTroops.suffix(st), k]
+				if ResourceLoader.exists("res://art/units/ships%s_%d.png" % [PixelTroops.suffix(st), k]):
+					p0 = "res://art/units/ships%s_%d.png" % [PixelTroops.suffix(st), k]
 				var tr := TextureRect.new()
 				tr.texture = load(p0)
 				tr.custom_minimum_size = Vector2(78, 64)

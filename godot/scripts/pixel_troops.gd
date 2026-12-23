@@ -36,8 +36,12 @@ static func _sheet(name: String) -> Array:
 	if _sheets.has(name):
 		return _sheets[name]
 	var res: Array = []
-	var a := "res://troops/%s.png" % name
-	var m := "res://troops/%s_mask.png" % name
+	# рисунки игрока (art/units) важнее прежних из Canva (troops)
+	var a := "res://art/units/%s.png" % name
+	var m := "res://art/units/%s_mask.png" % name
+	if not (ResourceLoader.exists(a) and ResourceLoader.exists(m)):
+		a = "res://troops/%s.png" % name
+		m = "res://troops/%s_mask.png" % name
 	if ResourceLoader.exists(a) and ResourceLoader.exists(m):
 		var ia: Image = (load(a) as Texture2D).get_image()
 		var im: Image = (load(m) as Texture2D).get_image()
@@ -93,7 +97,7 @@ static func _from_canva(name: String, col: Color, c2: Color) -> Array:
 	var fh := ia.get_height()
 	var out: Array = []
 	# В листе пехоты третий кадр развёрнут щитом в другую сторону — шаг собираем из похожих
-	var order: Array = [0, 1, 3, 1] if name == "infantry" else [0, 1, 2, 3]
+	var order: Array = [0, 1, 3, 1] if name == "infantry" and not ResourceLoader.exists("res://art/units/infantry.png") else [0, 1, 2, 3]
 	for k in 4:
 		var f: int = order[k]
 		var img := Image.create(fw, fh, false, Image.FORMAT_RGBA8)

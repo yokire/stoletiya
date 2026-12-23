@@ -5,3 +5,4 @@ export_presets.cfg
 portraits/*.png
 # куски карты-картины игрока: в открытый репозиторий не выкладываем
 art/map2d/
+art/units/

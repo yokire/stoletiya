@@ -2007,6 +2007,9 @@ static func _art(name: String) -> Texture2D:
 		_art_cache[name] = mt
 		return mt
 	var path := "res://art/%s.png" % name
+	# рисунки игрока: войска, флот и караваны лежат в art/units и заменяют прежние
+	if ResourceLoader.exists("res://art/units/%s.png" % name):
+		path = "res://art/units/%s.png" % name
 	var t: Texture2D = null
 	if ResourceLoader.exists(path):
 		var img: Image = (load(path) as Texture2D).get_image()
@@ -2083,7 +2086,8 @@ func _draw_docked(ci: CanvasItem, sb: Dictionary, lscale: float) -> void:
 			tex = _art("ships_%d" % ships[i])
 		if not tex:
 			continue
-		var sc := 0.42
+		# рисунки игрока вдвое крупнее прежних
+		var sc := 0.21 if ResourceLoader.exists("res://art/units/ships%s_%d.png" % [sfx, ships[i]]) or ResourceLoader.exists("res://art/units/ships_%d.png" % ships[i]) else 0.42
 		var sz := Vector2(tex.get_width(), tex.get_height()) * sc
 		var o: Vector2 = base + d * (i * 6.0) + Vector2(d.y, -d.x) * (i - (ships.size() - 1) / 2.0) * 10.0
 		# корабль только на воде: если попал на берег, отводим его дальше от суши
@@ -2425,7 +2429,9 @@ static var _militia := []
 static func _militia_tex() -> Array:
 	if not _militia.is_empty():
 		return _militia
-	var path := "res://troops/militia.png"
+	var path := "res://art/units/militia.png"
+	if not ResourceLoader.exists(path):
+		path = "res://troops/militia.png"
 	if not ResourceLoader.exists(path):
 		_militia = [null]
 		return _militia
@@ -2436,7 +2442,9 @@ static func _militia_tex() -> Array:
 		var part := img.get_region(Rect2i(i * fw, 0, fw, img.get_height()))
 		part.generate_mipmaps()
 		_militia.append(ImageTexture.create_from_image(part))
-	var bp := "res://troops/militia_banner.png"
+	var bp := "res://art/units/militia_banner.png"
+	if not ResourceLoader.exists(bp):
+		bp = "res://troops/militia_banner.png"
 	if ResourceLoader.exists(bp):
 		var bi: Image = (load(bp) as Texture2D).get_image()
 		bi.decompress()
