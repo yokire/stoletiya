@@ -1156,14 +1156,19 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		var screen_size := size * z
 		if screen_size < 8 or z >= 1.6:
 			continue
+		# пока видны материки, названия стран бледнее и появляются по мере приближения
+		var nal := smoothstep(1.05, 1.55, z / _fit_z())
+		if nal <= 0.01:
+			continue
 		var fsz := int(size * 1.35)
 		var text: String = n.base
 		var tw := _title.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
 		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.3)
-		ci.draw_string_outline(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55))
-		ci.draw_string(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.85))
+		ci.draw_string_outline(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55 * nal))
+		ci.draw_string(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.85 * nal))
 		var fh := size * 0.7
-		Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
+		if nal > 0.6:
+			Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
 
 
 ## Подвижный слой: войска в поле, пути, рамка выбора. Перерисовывается каждый кадр, пока идёт время
@@ -2637,9 +2642,13 @@ func _draw_geo(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
 		var text: String = g.t
 		match g.kind:
 			"continent", "isle":
-				if z >= 1.0 or _nation_named(text):
+				# издалека — крупные названия материков и островов; ближе они гаснут, появляются страны
+				var r := z / _fit_z()
+				var al := 1.0 - smoothstep(1.25, 1.7, r)
+				if al <= 0.01:
 					continue
-				_label(ci, pos, text.to_upper(), 30, 1.0, Color(0.25, 0.17, 0.08, 0.28), true)
+				var big := 46 if g.kind == "continent" else 26
+				_geo_title(ci, pos, text.to_upper(), big, k, al)
 			"sea":
 				var fs := 13 if z < 1.2 else 11
 				_label(ci, pos, text, fs, k, Color(0.86, 0.93, 0.98, 0.75), true)
@@ -2659,6 +2668,23 @@ func _draw_geo(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
 				if z < 1.4 or z >= 5.0:
 					continue
 				_label(ci, pos, text, 9, k, Color(0.12, 0.3, 0.45, 0.9), false)
+
+
+## Во сколько раз приближение, при котором видна вся карта
+func _fit_z() -> float:
+	var vs := get_viewport_rect().size
+	var ms := map_size()
+	return maxf(0.05, minf(vs.x / ms.x, vs.y / ms.y) * 0.95)
+
+
+## Название материка: разрядка, светлые буквы с тёмной обводкой, размер на экране постоянный
+func _geo_title(ci: CanvasItem, pos: Vector2, text: String, fs: int, k: float, al: float) -> void:
+	var t := " ".join(text.split(""))
+	var tw := _title.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	ci.draw_set_transform(pos, 0, Vector2(k, k))
+	ci.draw_string_outline(_title, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 8, Color(0.08, 0.06, 0.03, 0.55 * al))
+	ci.draw_string(_title, Vector2(-tw / 2, fs * 0.35), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.98, 0.9, 0.68, 0.95 * al))
+	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 
 
 func _nation_named(text: String) -> bool:
