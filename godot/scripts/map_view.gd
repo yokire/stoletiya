@@ -2403,7 +2403,8 @@ func _draw_free_art(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> bool:
 ## Рисованное поселение (art/settle): столица-замок, крепость, город, порт, посёлок, деревня
 ## Город сверху, как на плане: у каждой из 9 культур свой рисунок (art/cities/<вид>_<культура>.png).
 ## Культура — того народа, что живёт в области: захваченный город выглядит по-старому, пока народ не сольётся.
-const CITY_SIZE := {"capital": 78.0, "city": 60.0, "fortress": 52.0, "port": 60.0, "town": 42.0, "village": 34.0}
+## Небольшие, чтобы между городами были видны области и их границы
+const CITY_SIZE := {"capital": 46.0, "city": 34.0, "fortress": 30.0, "port": 34.0, "town": 20.0, "village": 16.0}
 const CULT_FALLBACK := {"republic": "west", "priest": "priest_south"}
 var _cgroup := {}
 
