@@ -30,6 +30,43 @@ const STEPS := [
 		"text": "Сложные разделы откроются сами по ходу игры: через год — Торговля и Казна, через два — Сословия и Гильдии, через три — Религия и остальное. О каждом новом разделе будет короткая подсказка.\nВсе разделы сразу можно открыть в Настройках: кнопка с шестерёнкой справа вверху. Там же можно пройти обучение заново."},
 ]
 
+## Отдельное обучение из главного меню: от первой стройки до захвата соседа.
+## Новые ожидания: "mobilize" — начать сбор, "ready" — войско собралось, "target" — открыть страну-цель,
+## "war" — объявить ей войну, "march" — послать армию, "fight" — первые очки войны, "occupy" — занять город,
+## "peace_land" — получить землю по миру
+const COURSE := [
+	{"title": "Обучение: первая война", "wait": "",
+		"text": "Вы правите страной {nation}. Цель обучения — взять землю у соседа: страны {target}.\nДелайте шаги по порядку. Время стоит, пока вы его не пустите."},
+	{"title": "Главное наверху", "wait": "",
+		"text": "Сверху казна, доход за год, народ, войско и порядок. Наведите мышь на цифру — появится объяснение.\nЗначок войска показывает, сколько в строю и сколько можно призвать."},
+	{"title": "Ваша столица", "wait": "own_province",
+		"text": "Нажмите на свою столицу на карте. В окне области видно, что она даёт и что в ней можно построить."},
+	{"title": "Первая стройка", "wait": "build",
+		"text": "Постройте ферму, рынок или мастерскую. Постройки — главный способ поднять доход."},
+	{"title": "Армия", "wait": "panel:army", "nav": "army",
+		"text": "Откройте «Армию» в левом меню. Сверху две цифры: сколько в строю и сколько можно призвать."},
+	{"title": "Мобилизация", "wait": "panel:mobil",
+		"text": "В окне армии нажмите карточку «Мобилизация». Призванные стоят дёшево, но пока служат — хозяйство слабеет."},
+	{"title": "Призовите войско", "wait": "mobilize",
+		"text": "Нажмите «10 тыс.» в карточке «Призвать». Люди пойдут из всех областей в столицу."},
+	{"title": "Пустите время", "wait": "ready",
+		"text": "Нажмите 1× внизу слева или пробел. Дождитесь, пока сбор закончится и войско встанет в столице."},
+	{"title": "Цель", "wait": "target",
+		"text": "Нажмите на землю страны {target} на карте или найдите её в «Дипломатии». Откроется окно страны."},
+	{"title": "Объявите войну", "wait": "war",
+		"text": "В окне страны {target} нажмите «Объявить войну». Сначала поставьте время на паузу пробелом."},
+	{"title": "В поход", "wait": "march",
+		"text": "Нажмите на свою армию, потом на город страны {target}. Армия пойдёт туда. Двойной щелчок выбирает все отряды в одном месте."},
+	{"title": "Битва", "wait": "fight",
+		"text": "Когда армии встретятся, начнётся битва. Полоса над ней показывает шансы. Проигрываете — нажмите «Отступить» в окне армии."},
+	{"title": "Возьмите город", "wait": "occupy",
+		"text": "Встаньте армией у вражеского города. Начнётся осада — полоса покажет, когда город падёт."},
+	{"title": "Мир с землёй", "wait": "peace_land",
+		"text": "В окне страны {target} нажмите «Мирные переговоры», отметьте занятую область и предложите мир. Занятые вами земли стоят дешевле."},
+	{"title": "Готово", "wait": "",
+		"text": "Вы взяли землю у соседа. Дальше играйте сами: стройтесь, торгуйте и не держите армию дольше нужного — хозяйство это помнит."},
+]
+
 ## Разделы левого меню по ступеням: 0 — с начала, 1 — через год, 2 — через два, 3 — через три года
 const TIER := {
 	"overview": 0, "economy": 0, "provinces": 0, "build": 0, "army": 0, "diplomacy": 0, "news": 0, "notifs": 0,
@@ -118,9 +155,28 @@ static func fresh() -> Dictionary:
 	return {"step": 0, "skip": false, "tier": 0}
 
 
+## Шаги текущего обучения: обычные или «первая война» из главного меню
+func steps() -> Array:
+	return COURSE if String(_state().get("course", "")) == "war" else STEPS
+
+
+## Обучение «первая война»: страна-цель — самый слабый сосед
+static func war_course(sim, me: int) -> Dictionary:
+	var best := -1
+	var bs := INF
+	for n in sim.w["nations"]:
+		if not n.alive or int(n.id) == me or not sim.are_neighbors(me, int(n.id)):
+			continue
+		var st := float(sim.strength(int(n.id)))
+		if st < bs:
+			bs = st
+			best = int(n.id)
+	return {"step": 0, "skip": false, "tier": 3, "course": "war", "target": best, "start_provs": sim.provinces_of(me).size()}
+
+
 func active() -> bool:
 	var s := _state()
-	return not bool(s.skip) and int(s.step) < STEPS.size()
+	return not bool(s.skip) and int(s.step) < steps().size()
 
 
 func restart() -> void:
@@ -177,14 +233,16 @@ func show_step() -> void:
 		visible = false
 		return
 	var s := _state()
-	var st: Dictionary = STEPS[int(s.step)]
+	var st: Dictionary = steps()[int(s.step)]
 	title_l.text = st.title
 	var nm: String = main.world["nations"][main.game.player]["name"]
-	text_l.text = String(st.text).replace("{nation}", nm)
-	step_l.text = "Обучение · %d из %d" % [int(s.step) + 1, STEPS.size()]
+	var tg := int(s.get("target", -1))
+	var tn: String = main.world["nations"][tg]["name"] if tg >= 0 else "соседа"
+	text_l.text = String(st.text).replace("{nation}", nm).replace("{target}", tn)
+	step_l.text = "Обучение · %d из %d" % [int(s.step) + 1, steps().size()]
 	var wt: String = st.wait
 	next_b.visible = true
-	next_b.text = "Начать играть" if int(s.step) == STEPS.size() - 1 else ("Дальше" if wt == "" else "Позже")
+	next_b.text = "Начать играть" if int(s.step) == steps().size() - 1 else ("Дальше" if wt == "" else "Позже")
 	skip_b.visible = true
 	skip_b.text = "Пропустить обучение"
 	wait_l.text = "" if wt == "" else "Сделайте это, и обучение пойдёт дальше. «Позже» — перейти к следующему шагу."
@@ -221,6 +279,26 @@ func _done(wt: String) -> bool:
 			return _builds() > _builds0
 		"unpause":
 			return not main.game.paused
+	var sim = main.game.sim
+	var me: int = main.game.player
+	var tg := int(_state().get("target", -1))
+	match wt:
+		"mobilize":
+			return not sim.mobil.st(main.world["nations"][me]).queue.is_empty()
+		"ready":
+			return sim.mobil.st(main.world["nations"][me]).queue.is_empty() and not main.game.paused
+		"target":
+			return main.side.visible and main.panel == "nation" and int(main.panel_arg) == tg
+		"war":
+			return tg >= 0 and sim.at_war(me, tg)
+		"march":
+			return sim.armies_of(me).any(func(a): return not a.path.is_empty())
+		"fight":
+			return tg >= 0 and sim.war_score(me, tg) > 0
+		"occupy":
+			return sim.provinces_of(tg).any(func(p): return sim.occup.occupied_by(p) == me) if tg >= 0 else false
+		"peace_land":
+			return sim.provinces_of(me).size() > int(_state().get("start_provs", 999))
 	return false
 
 
@@ -239,7 +317,7 @@ func _process(delta: float) -> void:
 		_unpulse()
 		return
 	var s := _state()
-	var st: Dictionary = STEPS[int(s.step)]
+	var st: Dictionary = steps()[int(s.step)]
 	# подсветка нужного раздела меню
 	_pulse += delta
 	var nk: String = st.get("nav", "")

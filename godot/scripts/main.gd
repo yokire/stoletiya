@@ -1567,6 +1567,7 @@ func _show_menu() -> void:
 	if has_save:
 		menu_box.add_child(_menu_btn("Продолжить игру", "play", _load_game, true))
 	menu_box.add_child(_menu_btn("Начать кампанию", "crown", func(): _create_world(), not has_save))
+	menu_box.add_child(_menu_btn("Обучение: первая война", "note", func(): _start_tutorial(), false))
 	menu_box.add_child(_menu_btn("Выйти", "exit", func(): get_tree().quit(), false))
 	menu_box.add_child(_music_row())
 	if music:
@@ -1822,6 +1823,26 @@ func _show_pick_panel() -> void:
 		map.select(world["nations"][pick_nation]["capital"])
 		_show_pick_panel()))
 	side_body.add_child(_btn("В главное меню", _show_menu))
+
+
+## Обучение из главного меню: Королевство Валдория, цель — взять землю у самого слабого соседа
+func _start_tutorial() -> void:
+	menu.visible = true
+	_clear(menu_box)
+	var l := UiTheme.label("Готовим обучение…", 20, Color("#ffd84a"))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_box.add_child(l)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	size_key = WorldPreset.KEY
+	_new_world(randi(), WorldPreset.KEY)
+	var me := 0
+	for n in world["nations"]:
+		if String(n.get("base", "")) == "Валдория":
+			me = int(n.id)
+	game.player = me
+	world["tut"] = Tutorial.war_course(game.sim, me)
+	_enter_play()
 
 
 func _begin_play() -> void:

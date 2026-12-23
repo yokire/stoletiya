@@ -3689,6 +3689,10 @@ func apply_save(s: Dictionary) -> void:
 	w["spy_ops"] = s.get("spy_ops", [])
 	if s.has("tut") and typeof(s.tut) == TYPE_DICTIONARY and not s.tut.is_empty():
 		w["tut"] = {"step": int(s.tut.get("step", 0)), "skip": bool(s.tut.get("skip", false)), "tier": int(s.tut.get("tier", 3))}
+		if s.tut.has("course"):
+			w["tut"].course = String(s.tut.course)
+			w["tut"].target = int(s.tut.get("target", -1))
+			w["tut"].start_provs = int(s.tut.get("start_provs", 999))
 	routes.clear()
 	w["investments"] = []
 	for iv in s.get("investments", []):
