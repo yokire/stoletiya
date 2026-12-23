@@ -1184,6 +1184,8 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	var tt := Time.get_ticks_msec() / 1000.0
 	if show_routes:
 		_draw_routes(ci, k, tt, view)
+	if layers.armies:
+		_draw_pirates(ci, k, view)
 	_draw_revolts(ci, k, tt, view)
 	for a in world.get("armies", []):
 		if a.owner != game.player or a.path.is_empty():
@@ -3125,6 +3127,54 @@ func _along(pts: PackedVector2Array, acc: PackedFloat32Array, d: float) -> Array
 	var seg := maxf(0.0001, acc[hi] - acc[lo])
 	var f := clampf((d - acc[lo]) / seg, 0.0, 1.0)
 	return [pts[lo].lerp(pts[hi], f), pts[hi] - pts[lo]]
+
+
+## Пираты: чёрный флаг над логовом, тёмные корабли на путях
+func _draw_pirates(ci: CanvasItem, k: float, view: Rect2) -> void:
+	var pr = game.sim.pirates
+	if pr == null or not pr.alive():
+		return
+	var z := _zoom()
+	var bp: Vector2 = (pr.base_pos() + Vector2(0.5, 0.5)) * CELL
+	if view.grow(60 * k).has_point(bp):
+		ci.draw_set_transform(bp, 0, Vector2(k, k) * clampf(z / 1.6, 1.0, 1.6))
+		ci.draw_line(Vector2(0, 6), Vector2(0, -26), Color(0.25, 0.17, 0.1), 2.2)
+		var fl := PackedVector2Array([Vector2(1, -26), Vector2(20, -22), Vector2(18, -15), Vector2(20, -10), Vector2(1, -12)])
+		ci.draw_colored_polygon(fl, Color(0.06, 0.06, 0.07))
+		ci.draw_circle(Vector2(10, -19), 3.2, Color(0.92, 0.9, 0.85))
+		ci.draw_line(Vector2(6, -14), Vector2(14, -14), Color(0.92, 0.9, 0.85), 1.4)
+		if z >= 0.9:
+			var txt := "Логово пиратов"
+			var tw := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			ci.draw_string_outline(_font, Vector2(-tw / 2, 20), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 3, Color(0, 0, 0, 0.8))
+			ci.draw_string(_font, Vector2(-tw / 2, 20), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.85, 0.8))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+	var tex := _art("convoy/cog")
+	var hsz := 40.0 * k * clampf(z / 2.0, 0.9, 1.6)
+	for f in pr.fleets():
+		if String(f.state) == "rest":
+			continue
+		var pos: Vector2 = (pr.fleet_pos(f) + Vector2(0.5, 0.5)) * CELL
+		if not view.grow(30 * k).has_point(pos):
+			continue
+		var goal := (Vector2(float(f.goal[0]), float(f.goal[1])) + Vector2(0.5, 0.5)) * CELL
+		var left := goal.x < pos.x
+		var bob := sin(Time.get_ticks_msec() / 500.0 + float(f.id)) * 1.5 * k
+		if tex:
+			var t2 := _art("convoy/cog_m") if left else tex
+			var sz := Vector2(t2.get_width(), t2.get_height()) * (hsz / float(t2.get_height()))
+			ci.draw_texture_rect(t2, Rect2(pos - Vector2(sz.x / 2, sz.y * 0.85 + bob), sz), false, Color(0.62, 0.55, 0.52))
+		# чёрный флаг и число кораблей
+		ci.draw_set_transform(pos + Vector2(0, -hsz * 0.55 + bob), 0, Vector2(k, k))
+		ci.draw_colored_polygon(PackedVector2Array([Vector2(0, -8), Vector2(12, -6), Vector2(0, -2)]), Color(0.05, 0.05, 0.06))
+		ci.draw_circle(Vector2(4, -5), 1.4, Color(0.92, 0.9, 0.85))
+		var txt2 := "пираты · %d" % int(f.ships)
+		var tw2 := _font.get_string_size(txt2, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		var rect := Rect2(Vector2(-tw2 / 2 - 4, hsz / k + 2), Vector2(tw2 + 8, 15))
+		ci.draw_rect(rect, Color(0.08, 0.06, 0.06, 0.9))
+		ci.draw_rect(rect, Color(0.75, 0.2, 0.18), false, 1.2)
+		ci.draw_string(_font, Vector2(-tw2 / 2, hsz / k + 13.5), txt2, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 0.88, 0.85))
+		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 
 
 func _route_lines(ci: CanvasItem, k: float, view: Rect2) -> void:

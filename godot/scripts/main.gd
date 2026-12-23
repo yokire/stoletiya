@@ -201,6 +201,18 @@ func _self_test() -> void:
 		world["pending"].clear()
 		dialog.visible = false
 		print("война: блокада игрока ", pn2.get("blockade", []), " флот ", game.sim.navy(game.player), " / ", game.sim.navy(foe))
+	if OS.has_environment("STOLETIYA_PIR"):
+		# пираты на морском пути игрока, камера у них
+		var pr = game.sim.pirates
+		for rk in game.sim.routes:
+			var r: Dictionary = game.sim.routes[rk]
+			if r.mode == "sea" and (int(r.a) == game.player or int(r.b) == game.player):
+				var pts: PackedVector2Array = r.pts
+				var sp := pts[pts.size() / 2]
+				pr.P().fleets.append({"id": 99, "pos": [sp.x, sp.y], "goal": [sp.x, sp.y], "state": "raid", "rk": rk, "ships": 6, "loot": 40.0, "months": 2})
+				camera.position = (sp + Vector2(0.5, 0.5)) * WorldGen.CELL
+				break
+		camera.zoom = Vector2(2.2, 2.2)
 	if OS.has_environment("STOLETIYA_OCC"):
 		# проверка оккупации: война с соседом, занятые города и деревни, разрушения, мобилизация
 		var sim2 := game.sim
@@ -1353,6 +1365,7 @@ func _help_tick() -> void:
 
 ## Пояснения к карточкам: значок «?» в заголовке (ключ — начало заголовка)
 const HELP := {
+	"Пираты": "[b]Пираты[/b] живут на дальнем острове. Их флоты встают на морские торговые пути и грабят купцов: обе страны теряют деньги, а торговля по пути дорожает.\n\nПошлите флот (чем он сильнее, тем больше шанс) или откупитесь — тогда год пираты вас не трогают. Сильный флот может сжечь само логово.",
 	"Казна": "[b]Казна[/b] — деньги страны. Пополняется податями, торговлей и пошлинами, уходит на войско, двор, постройки и долги.\n\nЕсли казна уходит в минус, растут займы, падает порядок, а войско без жалованья теряет боевой дух.",
 	"Бюджет": "[b]Бюджет[/b] показывает, откуда приходят и куда уходят деньги за год. Зелёные строки — доход, красные — расход.\n\nЕсли расход больше дохода, урежьте войско, двор или поднимите подати.",
 	"Доход и расход": "Сколько казна получает и тратит. Сравните, что приносит больше всего, и решите, что урезать.",
@@ -4338,6 +4351,7 @@ func _panel_market() -> void:
 		["Пошлины", "+" + _fmt(dut_y), UiTheme.TEXT, "order"], ["Сальдо", ("+" if bal >= 0 else "") + _fmt(bal), Color("#7fd38a") if bal >= 0 else Color("#ff8a7a"), "income"]], 2))
 	side_body.add_child(_note("Суммы за год по прошлому месяцу. Излишки страна продаёт сама, а покупает то, чего не хватило народу и мастерским."))
 	_routes_card(me)
+	_pirates_card(me)
 	# пошлина
 	var tc := _card("Пошлина на ввоз: %d%%" % int(round(sim.tariff_of(me) * 100)))
 	tc.add_child(_note("Её платят чужие купцы в вашу казну. Торговые партнёры и страны вашего торгового союза не платят. Высокая пошлина злит продавцов и меньше товаров везут к вам."))
@@ -7662,6 +7676,52 @@ func _panel_provinces() -> void:
 		grid.add_child(UiTheme.label("%dк" % p.army, 13))
 
 
+## Пираты на ваших путях: послать флот, откупиться; логово — разгромить
+func _pirates_card(me: int) -> void:
+	var pr = game.sim.pirates
+	if pr == null or not pr.alive():
+		return
+	var raids: Array = pr.raids_on(me)
+	var c := _card("Пираты")
+	if raids.is_empty():
+		c.add_child(_note("Ваши морские пути сейчас свободны."))
+	for f in raids:
+		var r: Dictionary = game.sim.routes.get(String(f.rk), {})
+		var other: int = int(r.b) if int(r.a) == me else int(r.a)
+		var fid: int = int(f.id)
+		var hunting: bool = pr.hunting(me, fid)
+		var b := _card_btn("Путь со страной %s · %d кор." % [world["nations"][other].base, int(f.ships)],
+			("Флот уже идёт на них." if hunting else "Послать флот: шанс %d%%" % int(100.0 * game.sim.navy(me) / maxf(1.0, game.sim.navy(me) + float(f.ships) * 1.5))), "ships", func():
+			var res: Dictionary = pr.send_navy(me, fid)
+			toast(("Флот вышел, будет на месте через %d дн." % int(res.days)) if res.ok else res.why)
+			_refresh_panel(), hunting or game.sim.navy(me) < 2.0)
+		if game.sim.navy(me) < 2.0:
+			b.tooltip_text = "Нет флота: постройте верфь или военный порт."
+		c.add_child(b)
+	if not raids.is_empty():
+		var cost: int = pr.payoff_cost(me)
+		var pb := _card_btn("Откупиться · %d монет" % cost, "Пираты год не тронут ваших купцов.", "coins", func():
+			var res: Dictionary = pr.pay_off(me)
+			toast("Пираты взяли выкуп и ушли." if res.ok else res.why)
+			_refresh_panel(), float(world["nations"][me].gold) < cost)
+		c.add_child(pb)
+	var sb := _card_btn("Разгромить логово · 120 монет", "Нужен флот от 8. Шанс %d%%. Через 5 лет пираты заведутся снова." % int(pr.storm_chance(me) * 100), "war", func():
+		var res: Dictionary = pr.storm_base(me)
+		if not res.ok:
+			toast(res.why)
+		elif res.won:
+			toast("Логово сожжено! Добыча: %d монет." % int(res.loot))
+		else:
+			toast("Штурм не удался: потеряно 3 корабля.")
+		_refresh_panel(), game.sim.navy(me) < 8.0 or float(world["nations"][me].gold) < 120)
+	if game.sim.navy(me) < 8.0:
+		sb.tooltip_text = "Нужен флот хотя бы 8 кораблей."
+	c.add_child(sb)
+	var go := _btn("Показать логово на карте", func():
+		camera.position = (pr.base_pos() + Vector2(0.5, 0.5)) * WorldGen.CELL)
+	c.add_child(go)
+
+
 func _panel_fleet() -> void:
 	var me := game.player
 	var sim := game.sim
@@ -7671,7 +7731,8 @@ func _panel_fleet() -> void:
 	side_body.add_child(UiTheme.tiles([["Корабли", str(int(ships)), UiTheme.TEXT, "ships"],
 		["Сила флота", str(int(sim.navy(me))), UiTheme.TEXT, "ships"],
 		["Блокада", "да" if sim.blockaded(me) else "нет", Color("#ff8a7a") if sim.blockaded(me) else UiTheme.TEXT, "war"]], 3))
-	side_body.add_child(_note("Флот в этой версии — это корабли на складах страны: их строят верфи, а сила флота решает морские блокады на войне. Отдельных кораблей на карте и морских боёв пока нет."))
+	side_body.add_child(_note("Корабли строят верфи и порты. Сила флота решает морские бои, блокады и охоту на пиратов."))
+	_pirates_card(me)
 	var pc := _card("Порты")
 	var any := false
 	for p in sim.provinces_of(me):

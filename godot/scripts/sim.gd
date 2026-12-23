@@ -57,6 +57,7 @@ var faith: Faith
 var war: War
 var mobil: Mobil
 var occup: Occup
+var pirates: Pirates
 
 
 ## Жалованье за тысячу солдат в год: наёмник по контракту и паёк призванного
@@ -72,6 +73,7 @@ func _init(world: Dictionary, g) -> void:
 	war = War.new(self)
 	mobil = Mobil.new(self)
 	occup = Occup.new(self)
+	pirates = Pirates.new(self)
 
 
 # ---------- Горы и озёра на дорогах ----------
@@ -282,6 +284,9 @@ func init_state() -> void:
 	faith.init_all()
 	war.init_all()
 	mobil.init_all()
+	if routes.is_empty():
+		refresh_routes()
+	pirates.init_all()
 
 
 ## Имена правителей по народам: [мужские, женские]
@@ -1259,6 +1264,7 @@ func hour() -> void:
 	_move_armies()
 	war.battles_hour()
 	war.sea_hour()
+	pirates.hour()
 	if game.hour == 0:
 		war.day()
 		mobil.day()
@@ -1925,6 +1931,7 @@ func month() -> void:
 	mobil.month()
 	occup.month()
 	war.naval_month()
+	pirates.month()
 	_war_economy_month()
 	_stats_month()
 	_occupation_cleanup()
@@ -3618,6 +3625,7 @@ func to_save() -> Dictionary:
 		"mobil_v": int(w.get("mobil_v", 0)),
 		"pext": _save_pext(),
 		"subown": subown,
+		"pirates": w.get("pirates", {}),
 	}
 
 
@@ -3759,6 +3767,14 @@ func apply_save(s: Dictionary) -> void:
 	war.apply_save(s.get("war", {}))
 	w["mobil_v"] = int(s.get("mobil_v", 0))
 	_load_pext(s.get("pext", {}))
+	if s.has("pirates") and typeof(s.pirates) == TYPE_DICTIONARY and not s.pirates.is_empty():
+		w["pirates"] = s.pirates
+		for f in w["pirates"].get("fleets", []):
+			f.id = int(f.id)
+			f.ships = int(f.ships)
+			f.months = int(f.months)
+	else:
+		pirates.init_all()
 	for sb in w["subs"]:
 		sb.own = -1
 	for so in s.get("subown", []):
@@ -4178,6 +4194,9 @@ func route_cost(seller: int, buyer: int) -> Array:
 	if r.mode == "sea" and (blockaded(seller) or blockaded(buyer)):
 		return []
 	var c := float(r.cost) * (0.7 if has_company(seller, buyer) or has_company(buyer, seller) else 1.0)
+	# путь под пиратами: купцы платят за охрану и теряют грузы
+	if r.mode == "sea" and pirates and pirates.raided(key(seller, buyer)):
+		c += 0.3
 	if c + float(r.get("toll", 0.0)) > ROUTE_MAX:
 		return []
 	return [c, float(r.get("toll", 0.0))]
