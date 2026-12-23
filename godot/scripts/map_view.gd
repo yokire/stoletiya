@@ -2327,6 +2327,11 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 ## Картинки поселений и гор грузим заранее: текстура, созданная прямо во время рисования,
 ## может не успеть попасть в кадр, а неподвижный слой потом не перерисовывается
 static func _preload_art() -> void:
+	for g in ["west", "highland", "north", "tsar", "steppe", "sultan", "priest_south", "ashur", "jungle"]:
+		for kd in ["capital", "fortress", "city", "port", "town", "village"]:
+			_art("cities/%s_%s" % [kd, g])
+		for kd in ["town", "village"]:
+			_art("cities/%s_%s_m" % [kd, g])
 	for st in ["west", "wood", "south"]:
 		for kd in ["capital", "fortress", "city", "port", "town", "village"]:
 			_art("map2d/settle/%s_%s" % [kd, st])
@@ -2369,6 +2374,8 @@ const SETTLE_STYLE := {"west": "west", "highland": "west", "republic": "west", "
 
 ## Вольный город или село: те же рисованные дома, но беднее (город как посёлок, посёлок как деревня) и потемнее
 func _draw_free_art(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> bool:
+	if _draw_city_plan(ci, sb, p, -1, true):
+		return true
 	var style := "south" if p.terrain in ["plains", "steppe", "desert"] else ("wood" if p.terrain in ["forest", "hills", "taiga"] else "west")
 	var kind := "town" if sb.kind == "city" else "village"
 	var mirror := (int(sb.id) * 7919) % 2 == 1
@@ -2394,7 +2401,68 @@ func _draw_free_art(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> bool:
 
 
 ## Рисованное поселение (art/settle): столица-замок, крепость, город, порт, посёлок, деревня
+## Город сверху, как на плане: у каждой из 9 культур свой рисунок (art/cities/<вид>_<культура>.png).
+## Культура — того народа, что живёт в области: захваченный город выглядит по-старому, пока народ не сольётся.
+const CITY_SIZE := {"capital": 78.0, "city": 60.0, "fortress": 52.0, "port": 60.0, "town": 42.0, "village": 34.0}
+const CULT_FALLBACK := {"republic": "west", "priest": "priest_south"}
+var _cgroup := {}
+
+
+func _city_group(p: Dictionary, owner: int) -> String:
+	var t := int(world.get("turn", 0))
+	var key := int(p.id)
+	if _cgroup.has(key) and int(_cgroup[key][0]) == t:
+		return _cgroup[key][1]
+	var g := ""
+	var fa = game.sim.faith if game and game.sim else null
+	if fa:
+		var top: String = fa.top_of(fa.region_cul(int(p.id)))
+		if top != "":
+			g = String(fa.cul(int(top)).get("group", ""))
+	if g == "" and owner >= 0:
+		var n: Dictionary = world["nations"][owner]
+		g = String(n.get("culture", _default_culture(n)))
+	g = CULT_FALLBACK.get(g, g)
+	if g == "":
+		g = "west"
+	_cgroup[key] = [t, g]
+	return g
+
+
+func _draw_city_plan(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int, free := false) -> bool:
+	var kind := _settle_kind(sb, p)
+	if free:
+		kind = "town" if sb.kind == "city" else "village"
+	elif kind == "city":
+		if int(p.fort) >= 2:
+			kind = "fortress"
+		elif sb.get("coast", false):
+			kind = "port"
+	var g := _city_group(p, owner)
+	var mirror := kind in ["town", "village"] and (int(sb.id) * 7919) % 2 == 1
+	var tex := _art("cities/%s_%s%s" % [kind, g, "_m" if mirror else ""])
+	if not tex:
+		return false
+	var d: float = CITY_SIZE.get(kind, 44.0)
+	var sz := Vector2(d, d)
+	var ruin: float = sb.get("ruin", 0.0)
+	var mod := Color(1, 1, 1).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)
+	if free:
+		mod = mod * Color(0.8, 0.78, 0.74)
+	mod.a = _settle_a
+	ci.draw_texture_rect(tex, Rect2(-sz * 0.5, sz), false, mod)
+	_draw_damage(ci, sb, p, sz * 0.8)
+	if not free and _settle_a > 0.6 and kind != "village":
+		_settlement_flag(ci, sb, p, owner, Vector2(sz.x * 0.04, -sz.y * 0.42), sz.y * 0.16)
+	if sb.occ >= 0:
+		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
+		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+	return true
+
+
 func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int) -> bool:
+	if _draw_city_plan(ci, sb, p, owner):
+		return true
 	var n: Dictionary = world["nations"][owner]
 	var style: String = SETTLE_STYLE.get(String(n.get("culture", _default_culture(n))), "west")
 	var kind := _settle_kind(sb, p)
