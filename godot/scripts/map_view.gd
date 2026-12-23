@@ -2330,8 +2330,8 @@ func _draw_settle_art(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int)
 	var tex := _art("map2d/settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
 	if not tex:
 		return false
-	# рисованные поселения в стиле карты-картины: крупнее, чтобы были видны дома и стены
-	var sc := 0.3 if kind in ["capital", "city", "fortress", "port"] else 0.27
+	# рисованные поселения: небольшие, чтобы между ними были видны провинции; столица чуть крупнее
+	var sc: float = {"capital": 0.2, "city": 0.16, "fortress": 0.16, "port": 0.16, "town": 0.15, "village": 0.14}.get(kind, 0.15)
 	var sz := Vector2(tex.get_width(), tex.get_height()) * sc
 	var ruin: float = sb.get("ruin", 0.0)
 	var mod := Color(1, 1, 1).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)
