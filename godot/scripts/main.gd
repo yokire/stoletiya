@@ -551,6 +551,19 @@ func _self_test() -> void:
 		if OS.has_environment("STOLETIYA_BRANCH"):
 			bld_branch = OS.get_environment("STOLETIYA_BRANCH")
 		_on_province_clicked(cap, world["provinces"][cap].subs[si], false)
+		if OS.has_environment("STOLETIYA_FREE"):
+			# проверка рисунков: камера на ближайший вольный город
+			var cp: Vector2 = camera.position
+			var best := -1
+			var bd := INF
+			for fp in world["provinces"]:
+				if int(fp.owner) < 0 and fp.has("city"):
+					var sv := Vector2(world["subs"][fp.city].x, world["subs"][fp.city].y) * WorldGen.CELL
+					if sv.distance_to(cp) < bd:
+						bd = sv.distance_to(cp)
+						best = int(fp.city)
+			if best >= 0:
+				camera.position = Vector2(world["subs"][best].x, world["subs"][best].y) * WorldGen.CELL
 		if OS.has_environment("STOLETIYA_SCROLL"):
 			for _i in 4:
 				await get_tree().process_frame

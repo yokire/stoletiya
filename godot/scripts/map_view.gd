@@ -1102,7 +1102,7 @@ func _draw_top_real(ci: CanvasItem) -> void:
 				ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 0.85, 3.0))
 			if z >= 2.4 and layers.ports and sb.get("coast", false) and _owner_of(sb.region) >= 0:
 				_draw_docked(ci, sb, k * clampf(z / 1.9, 0.85, 3.0))
-			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) >= 0:
+			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) != Sim.UNKNOWN:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Столицы: золотая звезда, видна издалека
@@ -2155,7 +2155,7 @@ func _draw_blds(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 		var i: int = sp[1]
 		var o: Vector2 = sp[0]
 		if i < list.size():
-			BldArt.draw_flat(ci, list[i], o + Vector2(0, -5), 5.5, roof, String(p.get("res", "")))
+			BldArt.draw_painted(ci, list[i], o + Vector2(0, 3), 13.0, roof, String(p.get("res", "")))
 		else:
 			# Стройка: леса из жердей и растущая стена
 			var f := 1.0 - float(cons.left) / maxf(1.0, float(cons.total))
@@ -2172,6 +2172,8 @@ func _draw_settlement(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
 		owner = p.owner
 	if int(sb.get("own", -1)) >= 0 and owner >= 0:
 		owner = int(sb.own)
+	if owner < 0 and _draw_free_art(ci, sb, p):
+		return
 	if owner < 0:
 		var yurt: bool = p.terrain in ["plains", "steppe", "desert"]
 		var n := 3 if sb.kind == "city" else (2 if sb.kind == "town" else 1)
@@ -2278,6 +2280,7 @@ static func _preload_art() -> void:
 			_art("map2d/settle/%s_%s_m" % [kd, st])
 	for i in 6:
 		_art("map2d/peaks/peak_%d" % i)
+	BldArt.preload_paint()
 	for c in ["cog", "barge", "cart", "camel"]:
 		_art("convoy/" + c)
 		_art("convoy/%s_m" % c)
@@ -2309,6 +2312,32 @@ func _settle_alpha(sb: Dictionary, p: Dictionary, z: float) -> float:
 
 const SETTLE_STYLE := {"west": "west", "highland": "west", "republic": "west", "priest": "west",
 	"tsar": "wood", "north": "wood", "jungle": "wood", "steppe": "wood", "sultan": "south", "ashur": "south"}
+
+
+## Вольный город или село: те же рисованные дома, но беднее (город как посёлок, посёлок как деревня) и потемнее
+func _draw_free_art(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> bool:
+	var style := "south" if p.terrain in ["plains", "steppe", "desert"] else ("wood" if p.terrain in ["forest", "hills", "taiga"] else "west")
+	var kind := "town" if sb.kind == "city" else "village"
+	var mirror := (int(sb.id) * 7919) % 2 == 1
+	var tex := _art("map2d/settle/%s_%s%s" % [kind, style, "_m" if mirror else ""])
+	if not tex:
+		return false
+	var sc: float = 0.17 if sb.kind == "city" else (0.15 if sb.kind == "town" else 0.12)
+	var sz := Vector2(tex.get_width(), tex.get_height()) * sc
+	var ruin: float = sb.get("ruin", 0.0)
+	var mod := Color(0.86, 0.8, 0.7).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)
+	mod.a = _settle_a
+	ci.draw_texture_rect(tex, Rect2(Vector2(-sz.x / 2, -sz.y * 0.82), sz), false, mod)
+	_draw_damage(ci, sb, p, sz)
+	if sb.kind == "city" and _settle_a > 0.6:
+		# рваное знамя вольного города на кривом древке
+		var top := Vector2(sz.x * 0.06, -sz.y * 0.55)
+		ci.draw_line(top + Vector2(0, sz.y * 0.3), top + Vector2(0.6, -9), Color(0.25, 0.17, 0.09), 1.0)
+		ci.draw_colored_polygon(PackedVector2Array([top + Vector2(0.6, -9), top + Vector2(7, -8), top + Vector2(5.4, -6.6), top + Vector2(7.2, -5), top + Vector2(0.6, -4.6)]), Color(0.55, 0.45, 0.3, _settle_a))
+	if sb.occ >= 0:
+		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
+		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+	return true
 
 
 ## Рисованное поселение (art/settle): столица-замок, крепость, город, порт, посёлок, деревня

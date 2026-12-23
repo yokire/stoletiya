@@ -11,7 +11,7 @@ im = Image.open(SRC).convert("RGB")
 A = np.asarray(im).astype(float) / 255.0
 
 
-def grass_mask(rgb):
+def grass_mask(rgb, soft=False):
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     mx = rgb.max(-1); mn = rgb.min(-1)
     sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0)
@@ -22,17 +22,20 @@ def grass_mask(rgb):
     h = np.where(mx == g, (b - r) / d + 2, h)
     h = np.where(mx == b, (r - g) / d + 4, h)
     h = h * 60
+    if soft:
+        # постройки и поля: убираем только зелёную траву, жёлтое поле и светлые шатры не трогаем
+        return (h > 62) & (h < 115) & (sat > 0.2) & (mx > 0.3)
     grass = (h > 42) & (h < 115) & (sat > 0.22) & (mx > 0.42)
     # светлые тропы и песок тоже фон
     path = (h > 25) & (h < 60) & (sat < 0.38) & (mx > 0.6)
     return grass | path
 
 
-def cut(box, size, erase=(), name="", feather=0.22):
+def cut(box, size, erase=(), name="", feather=0.22, soft=False):
     x0, y0, x1, y1 = box
     rgb = A[y0:y1, x0:x1]
     hh, ww = rgb.shape[:2]
-    gm = grass_mask(rgb).astype(float)
+    gm = grass_mask(rgb, soft).astype(float)
     # трава уходит, но не дырами: размываем маску
     gm_img = Image.fromarray((gm * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(1.2))
     gm = np.asarray(gm_img).astype(float) / 255.0
@@ -74,4 +77,16 @@ cut((126, 626, 240, 712), (144, 112), (), "settle/village_south.png")
 # горы
 for i, box in enumerate([(0, 182, 112, 268), (0, 586, 150, 690), (0, 640, 150, 744), (10, 590, 120, 700), (0, 190, 90, 262), (20, 630, 150, 740)]):
     cut(box, (200, 150), (), "peaks/peak_%d.png" % i, 0.3)
+# постройки у поселений: мельница, церковь, рынок, поля, сад, лес, лодка, пристань, ворота, замок, башня, дома, мост, хутор
+BLD = {"mill": (845, 172, 898, 230), "church": (745, 285, 810, 348), "stalls": (598, 358, 728, 404),
+    "wheat": (832, 583, 922, 637), "plow": (298, 408, 362, 452), "orchard": (262, 452, 352, 520),
+    "forest": (330, 55, 410, 135), "boat": (992, 410, 1052, 462), "docks": (915, 450, 975, 485),
+    "gate": (782, 258, 835, 308), "keep": (478, 150, 662, 335), "tower": (362, 325, 402, 410),
+    "houses": (488, 345, 565, 408), "timber": (672, 278, 742, 342), "house": (524, 552, 562, 588),
+    "hut": (696, 243, 732, 278), "bridge": (336, 172, 394, 208), "farmstead": (92, 92, 170, 142),
+    "barn": (1010, 480, 1052, 518), "houses2": (745, 370, 830, 440), "houses3": (400, 395, 470, 450),
+    "rocks": (0, 182, 112, 268)}
+for k, box in BLD.items():
+    er = [(585, 150, 645, 190)] if k == "keep" else ()
+    cut(box, (96, 96), er, "bld/%s.png" % k, 0.3, soft=(k != "rocks"))
 print("ok")

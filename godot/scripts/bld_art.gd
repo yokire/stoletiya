@@ -23,6 +23,45 @@ const ICON := {"market": "trade", "tavern": "mood", "treasury": "coins", "townha
 	"war_port": "ships", "lighthouse": "strait"}
 
 
+## Рисованная 2D-постройка в стиле карты-картины (art/map2d/bld): какой рисунок у какой постройки
+const PAINT := {"market": "stalls", "tavern": "timber", "treasury": "houses2", "townhall": "houses", "guild": "houses3",
+	"bank": "houses2", "warehouse": "barn", "caravanserai": "stalls", "monastery": "church", "university": "church",
+	"farm": "wheat", "extract": "plow", "sawmill": "forest", "quarry": "rocks", "stud": "farmstead", "pasture": "farmstead",
+	"hunt": "forest", "vineyard": "orchard", "mine": "rocks", "mill": "mill", "bakery": "house", "carpenter": "barn",
+	"smelter": "hut", "weaver": "house", "tannery": "hut", "tailor": "houses3", "toolsmith": "hut", "winery": "timber",
+	"smithy": "hut", "armory": "houses", "barracks": "gate", "outpost": "tower", "castle": "keep", "fortress": "keep",
+	"bridge": "bridge", "fishery": "boat", "shipyard": "docks", "trade_port": "boat", "war_port": "boat", "lighthouse": "tower"}
+## во сколько раз крупнее обычного рисуется постройка
+const PAINT_K := {"keep": 1.5, "church": 1.25, "houses": 1.15, "houses2": 1.15, "houses3": 1.15, "wheat": 1.2,
+	"plow": 1.15, "orchard": 1.15, "forest": 1.2, "stalls": 1.3, "tower": 1.1, "rocks": 1.1}
+static var _paint_cache := {}
+
+
+static func paint_tex(id: String) -> Texture2D:
+	var nm: String = PAINT.get(id, "house")
+	if _paint_cache.has(nm):
+		return _paint_cache[nm]
+	var path := "res://art/map2d/bld/%s.png" % nm
+	var t: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	_paint_cache[nm] = t
+	return t
+
+
+static func preload_paint() -> void:
+	for id in PAINT:
+		paint_tex(id)
+
+
+## Постройка на карте рисунком; низ рисунка в o, ширина около w. Нет рисунка — круглый значок
+static func draw_painted(ci: CanvasItem, id: String, o: Vector2, w: float, roof := Color("#b8432f"), res := "", a := 1.0) -> void:
+	var t := paint_tex(id)
+	if not t:
+		draw_flat(ci, id, o + Vector2(0, -5), 5.5, roof, res)
+		return
+	var sz := Vector2(t.get_width(), t.get_height()) * (w * float(PAINT_K.get(PAINT.get(id, ""), 1.0)) / float(t.get_width()))
+	ci.draw_texture_rect(t, Rect2(o - Vector2(sz.x / 2.0, sz.y * 0.92), sz), false, Color(1, 1, 1, a))
+
+
 static func icon_of(id: String, res := "") -> Texture2D:
 	var nm: String = ICON.get(id, "build")
 	if id == "extract" and res != "" and PixelIcons.has(res):
