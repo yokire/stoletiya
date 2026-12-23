@@ -898,6 +898,7 @@ func _greet(c: Dictionary) -> void:
 
 func _process(delta: float) -> void:
 	_update_tip()
+	_help_tick()
 	if atmo and camera:
 		var am := atmo.material as ShaderMaterial
 		var vs := get_viewport().get_visible_rect().size
@@ -1061,13 +1062,14 @@ func _build_ui() -> void:
 	_build_shell()
 	_build_mode_bar()
 
+	# окно раздела открывается слева, рядом со столбиком меню
 	side = PanelContainer.new()
-	side.anchor_left = 1.0
-	side.anchor_right = 1.0
+	side.anchor_left = 0.0
+	side.anchor_right = 0.0
 	side.anchor_bottom = 1.0
-	side.offset_left = -404
+	side.offset_left = 56
 	side.offset_top = 52
-	side.offset_right = -8
+	side.offset_right = 56 + SIDE_W
 	side.offset_bottom = -50
 	side.visible = false
 	ui.add_child(side)
@@ -1078,7 +1080,9 @@ func _build_ui() -> void:
 	sv.add_child(head)
 	side_back = Button.new()
 	side_back.text = "←"
-	side_back.custom_minimum_size = Vector2(36, 32)
+	side_back.tooltip_text = "Назад (Esc)"
+	side_back.custom_minimum_size = Vector2(40, 34)
+	side_back.add_theme_font_size_override("font_size", UiTheme.fs(20))
 	side_back.pressed.connect(_side_back)
 	head.add_child(side_back)
 	side_emblem = TextureRect.new()
@@ -1183,6 +1187,11 @@ func _btn(text: String, cb: Callable, primary := false, disabled := false) -> Bu
 	b.text = text
 	b.custom_minimum_size = Vector2(0, 36)
 	b.disabled = disabled
+	if disabled:
+		b.tooltip_text = "Сейчас недоступно."
+		b.mouse_default_cursor_shape = Control.CURSOR_FORBIDDEN
+	else:
+		b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	b.autowrap_mode = TextServer.AUTOWRAP_WORD
 	b.pressed.connect(cb)
 	if primary:
@@ -1197,9 +1206,197 @@ func _danger(b: Button) -> Button:
 
 
 func _note(text: String, color := UiTheme.MUTED) -> Label:
-	var l := UiTheme.label(text, 13, color)
+	var short := _short(text)
+	var l := UiTheme.label(short, 13, color)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD
+	if short != text:
+		# остальное — по наведению, в окошке с прокруткой
+		l.text = short + "  ⓘ"
+		l.mouse_filter = Control.MOUSE_FILTER_STOP
+		l.mouse_default_cursor_shape = Control.CURSOR_HELP
+		_help_attach(l, text)
 	return l
+
+
+## Первая фраза длинного пояснения (не длиннее ~90 знаков)
+func _short(text: String) -> String:
+	if text.length() <= 110:
+		return text
+	var best := -1
+	for sep in [". ", ": ", "; ", " — "]:
+		var i := text.find(sep)
+		if i >= 25 and i <= 100 and (best < 0 or i < best):
+			best = i + (1 if sep == ". " else 0)
+	if best < 0:
+		var cut := text.substr(0, 90)
+		var sp := cut.rfind(" ")
+		return (cut.substr(0, sp) if sp > 40 else cut) + "…"
+	return text.substr(0, best).strip_edges()
+
+
+# ---------- Подсказки «?» ----------
+# Навёл на «?» (или на сокращённый текст) — через треть секунды окошко с пояснением.
+# Пока курсор над значком или над окошком, оно не исчезает, его можно листать колесиком.
+# Увёл курсор — окошко прячется.
+
+var _help_pop: PanelContainer
+var _help_txt: RichTextLabel
+var _help_scroll: ScrollContainer
+var _help_owner: Control
+var _help_want: Control
+var _help_at := 0
+
+
+func _help_btn(text: String) -> Button:
+	var b := Button.new()
+	b.text = "?"
+	b.custom_minimum_size = Vector2(22, 22)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", UiTheme.fs(13))
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.1, 0.13, 0.2)
+	st.border_color = Color("#d9b84a")
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(11)
+	var sh := st.duplicate()
+	sh.bg_color = Color(0.2, 0.24, 0.34)
+	b.add_theme_stylebox_override("normal", st)
+	b.add_theme_stylebox_override("hover", sh)
+	b.add_theme_stylebox_override("pressed", sh)
+	b.add_theme_color_override("font_color", Color("#f2c66a"))
+	b.mouse_default_cursor_shape = Control.CURSOR_HELP
+	_help_attach(b, text)
+	return b
+
+
+func _help_attach(c: Control, text: String) -> void:
+	c.set_meta("help", text)
+	c.mouse_entered.connect(func():
+		_help_want = c
+		_help_at = Time.get_ticks_msec())
+
+
+func _help_hide() -> void:
+	if _help_pop:
+		_help_pop.visible = false
+	_help_owner = null
+	_help_want = null
+
+
+func _help_show(c: Control) -> void:
+	if not _help_pop:
+		_help_pop = PanelContainer.new()
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.05, 0.07, 0.12, 0.97)
+		sb.border_color = Color("#d9b84a")
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(6)
+		sb.set_content_margin_all(10)
+		_help_pop.add_theme_stylebox_override("panel", sb)
+		_help_pop.z_index = 50
+		_help_scroll = ScrollContainer.new()
+		_help_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		_help_pop.add_child(_help_scroll)
+		_help_txt = RichTextLabel.new()
+		_help_txt.bbcode_enabled = true
+		_help_txt.fit_content = true
+		_help_txt.scroll_active = false
+		_help_txt.custom_minimum_size = Vector2(320, 0)
+		_help_txt.add_theme_font_size_override("normal_font_size", UiTheme.fs(14))
+		_help_txt.mouse_filter = Control.MOUSE_FILTER_PASS
+		_help_scroll.add_child(_help_txt)
+		ui.add_child(_help_pop)
+	_help_owner = c
+	_help_txt.text = String(c.get_meta("help", ""))
+	_help_pop.visible = true
+	_help_pop.reset_size()
+	await get_tree().process_frame
+	if not _help_pop.visible:
+		return
+	var h := minf(_help_txt.get_content_height() + 4, 300.0)
+	_help_scroll.custom_minimum_size = Vector2(320, h)
+	_help_pop.reset_size()
+	var r := c.get_global_rect()
+	var vs := get_viewport().get_visible_rect().size
+	var pos := Vector2(r.end.x + 6, r.position.y - 6)
+	if pos.x + _help_pop.size.x > vs.x - 6:
+		pos.x = r.position.x - _help_pop.size.x - 6
+	pos.y = clampf(pos.y, 50, vs.y - 50 - _help_pop.size.y)
+	_help_pop.position = pos
+
+
+## Каждый кадр: показать по задержке, спрятать, когда курсор ушёл и со значка, и с окошка
+func _help_tick() -> void:
+	var mp := get_viewport().get_mouse_position()
+	if _help_want and is_instance_valid(_help_want):
+		if not _help_want.is_visible_in_tree() or not _help_want.get_global_rect().has_point(mp):
+			_help_want = null
+		elif Time.get_ticks_msec() - _help_at > 330 and _help_owner != _help_want:
+			var w := _help_want
+			_help_want = null
+			_help_show(w)
+	if _help_pop and _help_pop.visible:
+		var ok := _help_pop.get_global_rect().grow(4).has_point(mp)
+		if _help_owner and is_instance_valid(_help_owner) and _help_owner.is_visible_in_tree():
+			ok = ok or _help_owner.get_global_rect().grow(2).has_point(mp)
+			# мостик между значком и окошком, чтобы перевести курсор
+			var r1 := _help_owner.get_global_rect()
+			var r2 := _help_pop.get_global_rect()
+			var x0 := minf(r1.end.x, r2.position.x) if r2.position.x >= r1.position.x else r2.end.x
+			var x1 := maxf(r1.end.x, r2.position.x) if r2.position.x >= r1.position.x else r1.position.x
+			ok = ok or Rect2(Vector2(x0 - 2, r1.position.y - 4), Vector2(x1 - x0 + 4, r1.size.y + 8)).has_point(mp)
+		if not ok:
+			_help_hide()
+
+
+## Пояснения к карточкам: значок «?» в заголовке (ключ — начало заголовка)
+const HELP := {
+	"Казна": "[b]Казна[/b] — деньги страны. Пополняется податями, торговлей и пошлинами, уходит на войско, двор, постройки и долги.\n\nЕсли казна уходит в минус, растут займы, падает порядок, а войско без жалованья теряет боевой дух.",
+	"Бюджет": "[b]Бюджет[/b] показывает, откуда приходят и куда уходят деньги за год. Зелёные строки — доход, красные — расход.\n\nЕсли расход больше дохода, урежьте войско, двор или поднимите подати.",
+	"Доход и расход": "Сколько казна получает и тратит. Сравните, что приносит больше всего, и решите, что урезать.",
+	"Почему так": "Короткий разбор: почему казна растёт или тает, что радует и что сердит народ. Подсказка внизу советует, что сделать.",
+	"Подати": "[b]Подати[/b] — налог с народа. Чем выше подати, тем больше денег, но тем ниже довольство и порядок. Очень высокие подати ведут к мятежам.",
+	"Налоги с сословий": "Каждое сословие платит свою долю. Знать и духовенство сердятся на высокие налоги сильнее всех, крестьяне — чаще всех бунтуют.",
+	"Займы": "[b]Займы[/b] выручают, когда казна пуста, но каждый месяц нужно платить проценты. Много долгов — меньше денег на всё остальное.",
+	"Если казна": "Что случится, если деньги кончатся: долги, недовольство и дезертирство войска.",
+	"Монета": "Доля серебра в монете. Порча монеты даёт быстрые деньги, но цены растут, а купцы и народ недовольны.",
+	"Торговые пути": "[b]Торговые пути[/b] связывают ваши города с чужими: по суше — караваны и телеги, по рекам — баржи, по морю — корабли.\n\nЧем больше товара идёт по пути, тем толще линия на карте и тем больше пошлин и прибыли. Пути закрываются войной, эмбарго и блокадой.",
+	"Торговый союз": "Союз стран для торговли: пошлины между участниками ниже, купцы ходят свободнее.",
+	"Эмбарго": "[b]Эмбарго[/b] — полный запрет торговли со страной. Пути и договор с ней закрываются, отношения падают на 25.\n\nНо и ваша торговля слабеет: каждое эмбарго отнимает часть торговых оборотов.",
+	"Пошлина": "[b]Пошлина на ввоз[/b] — налог на чужие товары. Выше пошлина — больше денег в казну и защита своих мастеров, но меньше торговли и недовольные купцы.",
+	"С кем торгуем": "Главные торговые партнёры. Если страна сильно зависит от вашей торговли, она не нападёт и с неё можно требовать уступок.",
+	"Мировые цены": "Цены на товары меняются от спроса и предложения. Покупайте, когда дёшево, продавайте, когда дорого.",
+	"Цены": "Цены на товары меняются от спроса и предложения. Покупайте, когда дёшево, продавайте, когда дорого.",
+	"Наёмники": "[b]Наёмники[/b] — солдаты по контракту, за деньги. Хозяйство от них не страдает: это не ваши крестьяне.\n\nНо жалованье у них высокое, а если казна не платит, они уходят.",
+	"Стража столицы": "[b]Стража[/b] — небольшой отряд в столице для борьбы с разбойниками и захвата вольных городов. Держится и в мирное время.",
+	"Призыв по всей стране": "[b]Мобилизация[/b] собирает солдат из резервов всех областей в одном месте, обычно в столице. Сбор идёт несколько дней.\n\nПока люди служат, они не работают: меньше товаров и налогов, падает порядок.",
+	"Призыв из области": "Собрать солдат только из одной области: быстрее, но меньше людей.",
+	"Резервы областей": "Сколько мужчин можно призвать в каждой области. Резерв медленно восстанавливается после войны и потерь.",
+	"Идёт сбор": "Отряды, которые сейчас собираются. Когда сбор закончится, они встанут на место сбора и соединятся с войском.",
+	"Демобилизация": "[b]Распустить войско[/b]: люди за пару месяцев вернутся домой и снова будут работать. Хозяйство и порядок восстановятся.",
+	"Уровень": "[b]Уровень мобилизации[/b]: чем выше, тем больше солдат, но тем сильнее бьёт по хозяйству и порядку.",
+	"Полководец": "Полководец ведёт армию. Чем выше его искусство, тем сильнее армия в бою и тем меньше потери.",
+	"Тактика": "Тактика определяет, как армия ведёт бой: натиск, оборона или изматывание. От неё зависят потери и шансы.",
+	"Состав и дух": "[b]Боевой дух[/b] падает в бою и от голода. Когда дух кончается, армия бежит. [b]Снабжение[/b] — еда и припасы, далеко от дома их меньше.",
+	"Осада": "Осада длится, пока у города есть еда и стены. Полоса на карте показывает, когда город падёт. Взятый город сначала занят, своим он станет по мирному договору.",
+	"Мирные переговоры": "[b]Очки войны[/b] даются за победы и занятые города. На них вы выбираете условия: области, отдельные поселения, выплаты, вассалитет.\n\nЧем жёстче условия, тем меньше шанс, что противник согласится.",
+	"Усталость от войны": "Чем дольше война, тем выше усталость: падают боевой дух, порядок и верность вассалов. Пора мириться.",
+	"Война и хозяйство": "Как война бьёт по стране: снабжение, оружие, флот, блокада и контрибуции.",
+	"Порядок": "[b]Порядок[/b] — насколько спокойно в стране. Низкий порядок — бунты, плохой сбор налогов, мятежники.",
+	"Довольство народа": "Довольство растёт от хлеба, мира и низких податей, падает от голода, войны и тяжёлых налогов.",
+	"Нужды народа": "Что народу нужно: хлеб, одежда, соль и прочее. Если нужды не закрыты, довольство падает.",
+	"Шпионы": "Шпионы собирают сведения о других странах, мешают им и раскрывают заговоры.",
+	"Постройки": "Постройки дают товары, деньги, войско или порядок. Каждая стоит денег и времени и требует содержания.",
+	"Сейчас строится": "Что строится сейчас и сколько осталось ждать.",
+	"Гильдии": "Гильдии ремесленников и купцов. Сильная гильдия даёт больше товаров и денег, но требует привилегий.",
+	"Связи": "Ваши договоры: союзы, торговля, пакты о ненападении и вассалы.",
+	"Династия": "Ваш правящий род. Наследник займёт престол после смерти правителя. Браки с другими дворами дают союзы и права на чужие престолы.",
+	"Очередь на престол": "Кто унаследует престол. Если наследника нет, после смерти правителя начнётся смута.",
+	"Законы": "Законы страны: как наследуется престол, как управляются области, какие права у сословий.",
+	"Феодальная лестница": "Ваши вассалы: герцоги и графы внутри страны. Они дают налоги и войско, но могут взбунтоваться, если недовольны.",
+	"Мятежи": "Где назревают бунты. Мятеж вспыхивает, когда порядок низкий, а народ недоволен.",
+}
 
 
 ## Рисунок у заголовка карточки по первым словам заголовка
@@ -1250,8 +1447,25 @@ func _card(title: String) -> VBoxContainer:
 			if title.begins_with(k):
 				ic = CARD_ICONS[k]
 				break
-		v.add_child(UiTheme.group_icon(title, ic) if ic != "" else UiTheme.group(title))
+		var hdr: Control = UiTheme.group_icon(title, ic) if ic != "" else UiTheme.group(title)
+		var ht := _help_for(title)
+		if ht != "":
+			var hb := HBoxContainer.new()
+			hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hb.add_child(hdr)
+			hb.add_child(_help_btn(ht))
+			v.add_child(hb)
+		else:
+			v.add_child(hdr)
 	return v
+
+
+## Пояснение к карточке по началу заголовка
+func _help_for(title: String) -> String:
+	for k in HELP:
+		if title.begins_with(k):
+			return HELP[k]
+	return ""
 
 
 func _grid2() -> GridContainer:
@@ -1685,7 +1899,8 @@ func _side_back() -> void:
 func _render_panel(keep_scroll := false) -> void:
 	var sc := side_scroll.scroll_vertical
 	side.visible = true
-	side_back.visible = _history.size() > 0
+	side_back.visible = true
+	_layout_nav()
 	_clear(side_body)
 	_mark_nav()
 	var em := "res://icons/emblem_%s.png" % panel
@@ -1827,6 +2042,8 @@ func _update_light() -> void:
 func _close_side() -> void:
 	side.visible = false
 	panel = ""
+	_help_hide()
+	_layout_nav()
 	if map:
 		map.set_light("", -1)
 		map.set_sel_nation(-1)
@@ -2622,30 +2839,32 @@ func _war_econ_card(me: int) -> void:
 		sim.toggle_war_economy(me)
 		_refresh_panel(), not we)))
 	c.add_child(_note("Военное хозяйство: кузни, оружейные, конные заводы и плавильни +50%, ткачи, портные, винодельни и пекарни −30%, налоги +10%. Знать рада, народ и купцы недовольны.", Color("#ffd84a") if we else UiTheme.MUTED))
-	# наёмники
-	var mc := _card("Наёмники")
-	var mm := int(n.get("mercs", 0))
-	if mm > 0:
-		mc.add_child(UiTheme.row("Наёмников в войске", "%d тыс." % mm))
-		mc.add_child(UiTheme.row("Их содержание", "−%s в год" % _fmt(eco.get("mercs_upk", 0))))
-		mc.add_child(_danger(_btn("Распустить наёмников", func():
-			sim.dismiss_mercs(me)
-			_refresh_panel())))
-	for of in sim.merc_offers(me):
-		var o: Dictionary = of
-		var h := HBoxContainer.new()
-		h.add_theme_constant_override("separation", 6)
-		var l := UiTheme.label("«%s»: %d тыс." % [o.name, int(o.units)], 14)
-		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		h.add_child(l)
-		var b := _btn("Нанять −" + _fmt(o.cost), func():
-			var r := sim.hire_mercs(me, o)
-			toast("Наёмники пришли в столицу." if r.ok else r.why)
-			_refresh_panel(), false, float(n.gold) < float(o.cost))
-		b.autowrap_mode = TextServer.AUTOWRAP_OFF
-		h.add_child(b)
-		mc.add_child(h)
-	mc.add_child(_note("Наёмники не требуют новобранцев и приходят сразу, но стоят вдвое дороже, а их содержание в полтора раза выше. Если казна опустеет, они уйдут, разграбив окрестности."))
+	# наёмники (в окне армии они уже есть сверху)
+	if panel != "army":
+		# наёмники
+		var mc := _card("Наёмники")
+		var mm := int(n.get("mercs", 0))
+		if mm > 0:
+			mc.add_child(UiTheme.row("Наёмников в войске", "%d тыс." % mm))
+			mc.add_child(UiTheme.row("Их содержание", "−%s в год" % _fmt(eco.get("mercs_upk", 0))))
+			mc.add_child(_danger(_btn("Распустить наёмников", func():
+				sim.dismiss_mercs(me)
+				_refresh_panel())))
+		for of in sim.merc_offers(me):
+			var o: Dictionary = of
+			var h := HBoxContainer.new()
+			h.add_theme_constant_override("separation", 6)
+			var l := UiTheme.label("«%s»: %d тыс." % [o.name, int(o.units)], 14)
+			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			h.add_child(l)
+			var b := _btn("Нанять −" + _fmt(o.cost), func():
+				var r := sim.hire_mercs(me, o)
+				toast("Наёмники пришли в столицу." if r.ok else r.why)
+				_refresh_panel(), false, float(n.gold) < float(o.cost))
+			b.autowrap_mode = TextServer.AUTOWRAP_OFF
+			h.add_child(b)
+			mc.add_child(h)
+		mc.add_child(_note("Наёмники — по контракту: хозяйство не страдает, но жалованье высокое. Без денег уходят, разграбив окрестности."))
 	# контрибуции
 	var rp: Array = n.get("reparations", [])
 	var rin: Array = []
@@ -3140,56 +3359,137 @@ func _peace_dialog(foe: int) -> void:
 func _panel_army() -> void:
 	side_title.text = "Армия"
 	var me := game.player
-	var field: Array = game.sim.armies_of(me)
-	var towns: Array = game.sim.provinces_of(me).filter(func(p): return p.army > 0)
-	var in_field := 0
+	var sim := game.sim
+	var n: Dictionary = world["nations"][me]
+	var eco: Dictionary = sim.economy(me)
+	var field: Array = sim.armies_of(me)
+	var towns: Array = sim.provinces_of(me).filter(func(p): return p.army > 0)
+	var mb = sim.mobil
+	# две главные цифры крупно
+	side_body.add_child(_big_pair("В строю", "%d тыс." % sim.strength(me), "Можно призвать", "%d тыс." % int(mb.total_available(me))))
+	# из кого войско и сколько стоит
+	var c0 := _card("Из кого войско")
+	c0.add_child(UiTheme.row("Призванные · паёк", "%d тыс. · −%s в год" % [int(eco.get("mob_units", 0)), _fmt(float(eco.get("mob_upk", 0.0)))]))
+	c0.add_child(UiTheme.row("Наёмники · контракт", "%d тыс. · −%s в год" % [int(eco.get("mercs", 0)), _fmt(float(eco.get("mercs_upk", 0.0)))]))
+	c0.add_child(UiTheme.row("Стража и постоянные", "%d тыс. · −%s в год" % [int(eco.get("reg_units", 0)), _fmt(float(eco.get("reg_upk", 0.0)))]))
+	var mo: int = mb.months_under_arms(me)
+	var hit := 1.0 - float(mb.econ_k(me)[0])
+	if hit > 0.005:
+		c0.add_child(_note("Хозяйство без рабочих рук: товары −%d%%%s." % [int(round(hit * 100)), (", под ружьём %d мес." % mo) if mo > 0 else ""], Color("#ffb070")))
+	# как набрать войско: три карточки
+	var c1 := _card("Набрать войско")
+	c1.add_child(_card_btn("Мобилизация", "Дёшево (паёк), но хозяйство слабеет. Сбор несколько дней.", "people", func(): _open_panel("mobil", -1, true)))
+	var offs: Array = sim.merc_offers(me)
+	for of in offs:
+		var o: Dictionary = of
+		var can: bool = float(n.gold) >= float(o.cost)
+		var b := _card_btn("Наёмники «%s» · %d тыс." % [o.name, int(o.units)], "Задаток %s · жалованье %s в год. Хозяйство не страдает." % [_fmt(o.cost), _fmt(int(o.units) * sim.MERC_PAY)], "coins", func():
+			var r: Dictionary = sim.hire_mercs(me, o)
+			toast("Наёмники пришли в столицу." if r.ok else r.why)
+			_refresh_panel(), not can)
+		if not can:
+			b.tooltip_text = "Не хватает монет: нужно %s." % _fmt(o.cost)
+		c1.add_child(b)
+	if int(n.get("mercs", 0)) > 0:
+		c1.add_child(_fit(_btn("Распустить наёмников (%d тыс.)" % int(n.mercs), func():
+			sim.dismiss_mercs(me)
+			_refresh_panel())))
+	# войска: каждое — карточка, нажал — выбрано и показано на карте
+	var c := _card("Войска · %d" % field.size())
+	if field.is_empty():
+		c.add_child(_note("Войск в поле нет."))
+	var wr = sim.war
 	for a in field:
-		in_field += a.units
-	var in_towns := 0
-	for p in towns:
-		in_towns += p.army
-	side_body.add_child(UiTheme.tiles([["В поле · %d арм." % field.size(), "%d тыс." % in_field], ["В городах", "%d тыс." % in_towns], ["Для найма", "%d тыс." % int(world["nations"][me].manpower)]]))
+		var aid: int = a.id
+		var where: String = ("в пути, ещё " + _hours(sim.path_hours(a.path, a.at))) if not a.path.is_empty() else world["subs"][a.at].name
+		var gch: Dictionary = wr.general(a)
+		var tag := " · наёмники" if a.get("merc", false) else ""
+		var sub := "%s · %s · дух %d%s" % [where, wr.describe(a), int(a.morale), (" · " + sim.court.full_name(gch)) if not gch.is_empty() else ""]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var cb := _card_btn("Армия %d · %s%s" % [aid, _men(a.units), tag], sub, "army_tab", func():
+			camera.position = map.army_pos(sim.army_by_id(aid))
+			_select_armies([aid]))
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(cb)
+		var sp := _btn("Делить", func():
+			sim.split(sim.army_by_id(aid))
+			_after_action(), false, a.units < 2)
+		sp.tooltip_text = "Разделить пополам"
+		sp.custom_minimum_size = Vector2(72, 0)
+		row.add_child(sp)
+		c.add_child(row)
+	var ids: Array = field.map(func(a): return a.id)
+	if ids.size() > 1:
+		var g := _grid2()
+		c.add_child(g)
+		g.add_child(_fit(_btn("Выбрать все", func(): _select_armies(ids))))
+		g.add_child(_fit(_btn("Объединить все", func():
+			var m := sim.merge(ids)
+			if not m.is_empty():
+				toast("Армии объединены: %s." % _men(m.units))
+			_after_action(), true)))
+	if not towns.is_empty():
+		var c2 := _card("В городах")
+		for p in towns:
+			var pid: int = p.id
+			c2.add_child(_card_btn("%s · %s" % [p.name, _men(p.army)], "Нажмите — вывести всех в поле", "neighbor", func(): _muster(pid, false)))
 	_doctrine_card(me)
 	_generals_card(me)
 	_reports_card(me)
 	_war_econ_card(me)
-	var ids: Array = field.map(func(a): return a.id)
-	var g := _grid2()
-	side_body.add_child(g)
-	g.add_child(_fit(_btn("Выбрать все армии", func(): _select_armies(ids), false, ids.is_empty())))
-	g.add_child(_fit(_btn("Объединить все в одну", func():
-		var m := game.sim.merge(ids)
-		if not m.is_empty():
-			toast("Армии объединены: %s." % _men(m.units))
-		_after_action(), true, ids.size() < 2)))
-	var c := _card("В поле")
-	if field.is_empty():
-		c.add_child(_note("Войск в поле нет. Выведите их из города ниже."))
-	for a in field:
-		var where: String = ("идёт, ещё " + _hours(game.sim.path_hours(a.path, a.at))) if not a.path.is_empty() else ("стоит у " + world["subs"][a.at].name)
-		c.add_child(UiTheme.row(_men(a.units), where))
-		var wr = game.sim.war
-		var gch: Dictionary = wr.general(a)
-		c.add_child(_note("%s · дух %d · опыт %d%s" % [wr.describe(a), int(a.morale), int(a.exp), (" · ведёт " + game.sim.court.full_name(gch)) if not gch.is_empty() else " · без полководца"]))
-		var gg := _grid2()
-		c.add_child(gg)
-		var aid: int = a.id
-		gg.add_child(_fit(_btn("Выбрать и показать", func():
-			camera.position = map.army_pos(game.sim.army_by_id(aid))
-			_select_armies([aid]))))
-		gg.add_child(_fit(_btn("50 / 50", func():
-			game.sim.split(game.sim.army_by_id(aid))
-			_after_action(), false, a.units < 2)))
-	var c2 := _card("В городах")
-	if towns.is_empty():
-		c2.add_child(_note("В городах войск нет. Наймите их в панели провинции."))
-	for p in towns:
-		c2.add_child(UiTheme.row(p.name, _men(p.army)))
-		var pid: int = p.id
-		var gg2 := _grid2()
-		c2.add_child(gg2)
-		gg2.add_child(_fit(_btn("Вывести всех", func(): _muster(pid, false), true)))
-		gg2.add_child(_fit(_btn("Половину", func(): _muster(pid, true), false, p.army < 2)))
+
+
+## Две крупные цифры рядом: «в строю» и «можно призвать»
+func _big_pair(t1: String, v1: String, t2: String, v2: String) -> Control:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	for pr in [[t1, v1], [t2, v2]]:
+		var p := PanelContainer.new()
+		p.add_theme_stylebox_override("panel", UiTheme.card_skin())
+		p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 0)
+		p.add_child(v)
+		var a := UiTheme.label(String(pr[0]).to_upper(), 12, Color("#d9b84a"))
+		a.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(a)
+		var b := UiTheme.label(String(pr[1]), 26, Color("#f3e6c2"))
+		b.add_theme_font_override("font", UiTheme.font("title"))
+		b.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(b)
+		h.add_child(p)
+	return h
+
+
+## Кнопка-карточка: значок, заголовок и строчка пояснения; рамка, подсветка при наведении
+func _card_btn(title: String, sub: String, icon: String, cb: Callable, disabled := false) -> Button:
+	var b := Button.new()
+	b.text = title + ("\n" + sub if sub != "" else "")
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD
+	b.custom_minimum_size = Vector2(0, 52 if sub != "" else 38)
+	b.disabled = disabled
+	b.mouse_default_cursor_shape = Control.CURSOR_FORBIDDEN if disabled else Control.CURSOR_POINTING_HAND
+	if icon != "":
+		b.icon = PixelIcons.tex(icon)
+		b.expand_icon = false
+		b.add_theme_constant_override("icon_max_width", 26)
+		b.add_theme_constant_override("h_separation", 10)
+	b.add_theme_font_size_override("font_size", UiTheme.fs(14))
+	b.add_theme_stylebox_override("normal", UiTheme.card_skin())
+	var hv := UiTheme.card_skin().duplicate()
+	hv.modulate_color = Color(1.35, 1.25, 1.05)
+	b.add_theme_stylebox_override("hover", hv)
+	var pr := UiTheme.card_skin().duplicate()
+	pr.modulate_color = Color(0.8, 0.8, 0.85)
+	b.add_theme_stylebox_override("pressed", pr)
+	var ds := UiTheme.card_skin().duplicate()
+	ds.modulate_color = Color(0.6, 0.6, 0.6)
+	b.add_theme_stylebox_override("disabled", ds)
+	b.add_theme_color_override("font_hover_color", Color("#ffe8a8"))
+	b.pressed.connect(cb)
+	return b
 
 
 # ---------- Страна, экономика, стройки ----------
@@ -4763,9 +5063,10 @@ func _update_hud() -> void:
 		tc.net.add_theme_color_override("font_color", Color("#9fe0a0") if float(eco.net) >= 0 else Color("#ff8a7a"))
 		tc.net.tooltip_text = "Итог за год: %s%s.\nДоходы %s: подати %s, торговля и продажи %s, паломники %s.\nРасходы %s: войско %s, двор %s, постройки и мастера %s, учреждения %s, долги %s.\nНажмите — казна." % ["+" if eco.net >= 0 else "", _fmt(eco.net), _fmt(eco.income), _fmt(eco.taxes), _fmt(eco.goods), _fmt(float(eco.get("pilgrims", 0.0))), _fmt(eco.upkeep), _fmt(eco.army_upk), _fmt(eco.court), _fmt(float(eco.b_upk_pl) + float(eco.wages) * float(eco.price_lvl)), _fmt(float(eco.get("inst_upk", 0.0))), _fmt(eco.debt_pay)]
 		tc.people.text = "%.1f млн" % (eco.pop * 100 / 1000000.0)
-		tc.people.tooltip_text = "Народ: %.2f млн, настроение %+d.\nНажмите — население." % [eco.pop * 100 / 1000000.0, int(n.mood)]
-		tc.army.text = "%d тыс." % game.sim.strength(me)
-		tc.army.tooltip_text = "Войско: %d тыс. (в поле и в городах), для найма %d тыс.\nНажмите — армия." % [game.sim.strength(me), int(n.manpower)]
+		var mb = game.sim.mobil
+		tc.people.tooltip_text = "Народ: %.2f млн, настроение %+d.\nВ строю сейчас: %d тыс.\nМожно призвать: %d тыс. (весь резерв %d тыс.)\nСейчас служат из народа: %.1f тыс.\nНажмите — население." % [eco.pop * 100 / 1000000.0, int(n.mood), game.sim.strength(me), int(mb.total_available(me)), int(mb.total_reserve(me)), mb.total_drawn(me)]
+		tc.army.text = "%d тыс. · +%d" % [game.sim.strength(me), int(mb.total_available(me))]
+		tc.army.tooltip_text = "В строю: %d тыс. (в поле и в городах).\nМожно призвать: %d тыс.\nНаёмников: %d тыс.\nНажмите — армия." % [game.sim.strength(me), int(mb.total_available(me)), int(n.get("mercs", 0))]
 		tc.order.text = "%d" % int(n.stability)
 		tc.order.tooltip_text = "Порядок (стабильность): %d из 100.\nЗаконность правителя %d. Нажмите — обзор государства." % [int(n.stability), int(cr.ct(n).get("legit", 70))]
 		var dy: Dictionary = cr.dyn(r.get("dyn", -1))
@@ -6583,17 +6884,27 @@ func _pill(b: Button, on: bool) -> void:
 	b.add_theme_color_override("font_hover_color", Color("#1a0e02") if on else Color("#ffe27a"))
 
 
+const SIDE_W := 430
+
+
 func _layout_nav() -> void:
-	var wdt := 46 if nav_collapsed else 178
+	var icons_only: bool = nav_collapsed or (side != null and side.visible)
+	var wdt := 46 if icons_only else 178
+	if side:
+		side.offset_left = 4 + wdt + 6
+		side.offset_right = side.offset_left + SIDE_W
 	nav_panel.offset_right = 4 + wdt
 	nav_collapse_btn.text = "»" if nav_collapsed else "«"
 	if nav_title:
-		nav_title.visible = not nav_collapsed
+		nav_title.visible = not icons_only
+	if nav_collapse_btn:
+		nav_collapse_btn.visible = not (side != null and side.visible)
 	for k in nav_btns:
 		var b: Button = nav_btns[k]
-		b.text = "" if nav_collapsed else String(b.get_meta("label", ""))
+		b.text = "" if icons_only else String(b.get_meta("label", ""))
+		b.tooltip_text = String(b.get_meta("label", "")) if icons_only else ""
 	if mode_legend:
-		mode_legend.offset_left = 4 + wdt + 8
+		mode_legend.offset_left = 4 + wdt + 8 + (SIDE_W + 6 if side != null and side.visible else 0)
 
 
 func _hud_visible(on: bool) -> void:

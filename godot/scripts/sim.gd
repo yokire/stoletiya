@@ -59,6 +59,10 @@ var mobil: Mobil
 var occup: Occup
 
 
+## Жалованье за тысячу солдат в год: наёмник по контракту и паёк призванного
+const MERC_PAY := 5.5
+const MOB_RATION := 0.8
+
 func _init(world: Dictionary, g) -> void:
 	w = world
 	game = g
@@ -803,9 +807,15 @@ func economy(id: int) -> Dictionary:
 	var occ_inc := occup.occ_income(id)
 	var income = taxes + goods_inc + pilgrims + occ_inc
 	var at_war_now := enemies_of(id).size() > 0
-	var army_upk := maxi(0, army - levy) * 2.2 * (1.3 if at_war_now else 1.0) * army_k * pl * war.upkeep_mult(id)
-	var mercs := mini(int(n.get("mercs", 0)), army)
-	army_upk += mercs * 2.2 * 1.5 * pl
+	# три вида войска: наёмники — дорогой контракт; призванные — только паёк, зато бьют по хозяйству;
+	# остальные (стража, постоянное войско) — обычное жалованье. Ополчение вассалов — даром.
+	var base := maxi(0, army - levy)
+	var mercs := mini(int(n.get("mercs", 0)), base)
+	var mob_units := mini(int(round(mobil.total_drawn(id))), base - mercs)
+	var regular := base - mercs - mob_units
+	var wk := (1.3 if at_war_now else 1.0) * army_k * pl * war.upkeep_mult(id)
+	var army_upk := (regular * 2.2 + mob_units * MOB_RATION) * wk
+	army_upk += mercs * MERC_PAY * pl
 	var court_c := dev * 4.0 * court_k * pl
 	var debt_pay := 0.0
 	for ln in n.get("loans", []):
@@ -827,7 +837,8 @@ func economy(id: int) -> Dictionary:
 		"delivery": float(tm.get("delivery", 0)) * 12.0, "tolls": float(tm.get("tolls", 0)) * 12.0,
 		"div": float(tm.get("div", 0)) * 12.0, "inv_in": float(tm.get("inv_in", 0)) * 12.0, "inv_out": float(tm.get("inv_out", 0)) * 12.0,
 		"toll_paid": float(tm.get("toll_paid", 0)) * 12.0,
-		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * 2.2 * 1.5 * pl, "court": court_c, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
+		"taxes": taxes, "army_upk": army_upk, "mercs": mercs, "mercs_upk": mercs * MERC_PAY * pl,
+		"mob_units": mob_units, "mob_upk": mob_units * MOB_RATION * wk, "reg_units": regular, "reg_upk": regular * 2.2 * wk, "court": court_c, "debt_pay": debt_pay, "b_upk_pl": b_upk * pl,
 		"price_lvl": pl, "debt": debt_of(id), "subsidies": subs_y,
 		"crown_k": crown_k, "inst_upk": inst_upk, "pilgrims": pilgrims, "faith_k": faith.tax_mult(id), "levy": levy, "trade_k": trd_k,
 		"occ_inc": occ_inc, "mob_goods_k": mob_k[0], "mob_tax_k": mob_k[1], "labor_loss": mob_k[2],

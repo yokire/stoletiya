@@ -298,6 +298,13 @@ func month() -> void:
 		# полная мобилизация долго — порядок падает
 		if int(m.level) == 2:
 			n.stability = maxf(0.0, float(n.stability) - 0.4)
+		# сколько месяцев народ под ружьём: чем дольше, тем глубже кризис в хозяйстве
+		if total_drawn(n.id) >= 1.0:
+			m.months = int(m.get("months", 0)) + 1
+			if int(m.months) > 12:
+				n.stability = maxf(0.0, float(n.stability) - 0.2)
+		else:
+			m.months = maxi(0, int(m.get("months", 0)) - 2)
 		# усталость от войны: вассалы ропщут
 		var wr := float(n.get("weary", 0.0))
 		if wr > 30.0:
@@ -336,9 +343,17 @@ func econ_k(nid: int) -> Array:
 
 func _econ_k(nid: int) -> Array:
 	var ll := labor_loss(nid)
-	# небольшая армия почти незаметна, большая — сильно бьёт по полям
-	var hit := clampf(ll * 0.4, 0.0, 0.35)
+	# небольшая армия почти незаметна, большая — сильно бьёт по полям;
+	# долгая служба (больше года) углубляет удар до полутора раз
+	var mo := int(st(w["nations"][nid]).get("months", 0))
+	var deep := 1.0 + clampf((mo - 6) / 36.0, 0.0, 0.5)
+	var hit := clampf(ll * 0.4 * deep, 0.0, 0.45)
 	return [1.0 - hit, 1.0 - hit * 0.6, ll]
+
+
+## Месяцев под ружьём подряд
+func months_under_arms(nid: int) -> int:
+	return int(st(w["nations"][nid]).get("months", 0))
 
 
 # ---------- ИИ ----------
