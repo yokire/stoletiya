@@ -7685,7 +7685,7 @@ func _panel_provinces() -> void:
 	var fs = sim.faith
 	side_title.text = "Провинции"
 	var own: Array = sim.provinces_of(me)
-	side_body.add_child(_note("%d областей. Нажмите на строку — карта покажет область." % own.size()))
+	side_body.add_child(_note("%d областей. Нажмите на карточку — карта покажет область." % own.size()))
 	var fl := HFlowContainer.new()
 	fl.add_theme_constant_override("h_separation", 2)
 	side_body.add_child(fl)
@@ -7714,30 +7714,27 @@ func _panel_provinces() -> void:
 			own.sort_custom(func(a, b): return String(a.name) < String(b.name))
 		_:
 			own.sort_custom(func(a, b): return a.dev > b.dev)
-	var grid := GridContainer.new()
-	grid.columns = 5
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 2)
-	side_body.add_child(grid)
-	for hname in ["Область", "Разв.", "Люди", "Доход", "Гарн."]:
-		grid.add_child(UiTheme.label(hname, 11, UiTheme.MUTED))
+	# Области карточками: имя и главное крупно, остальное строкой ниже; нажатие показывает область
 	for p in own:
 		var pid: int = p.id
-		var b := _flat(Button.new())
-		b.text = ("! " if p.get("revolt") else "") + String(p.name)
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.clip_text = true
-		b.custom_minimum_size = Vector2(130, 0)
+		var bits: Array = ["%d тыс. людей" % int(p.pop * 100 / 1000.0), "доход %s" % _fmt(inc_of.call(p))]
+		if int(p.army) > 0:
+			bits.append("гарнизон %dк" % int(p.army))
+		var al: float = fs.alien_share(p.id) + fs.infidel_share(p.id)
+		if al >= 0.2:
+			bits.append("чужих %d%%" % int(al * 100))
+		if sim.region_ruin(p) > 0.15:
+			bits.append("разорена %d%%" % int(sim.region_ruin(p) * 100))
+		var icon := "revolt" if p.get("revolt") else ("region" if int(nation_cap_of(me)) != pid else "realm")
+		var title := "%s%s · развитие %d" % ["Мятеж! " if p.get("revolt") else "", String(p.name), int(p.dev)]
+		var b := _card_btn(title, " · ".join(bits), icon, func(): _goto_province(pid))
 		if p.get("revolt"):
 			b.add_theme_color_override("font_color", Color("#ff8a7a"))
-		b.pressed.connect(func(): _goto_province(pid))
-		b.set_meta("tile", true)
-		grid.add_child(b)
-		grid.add_child(UiTheme.label(str(p.dev), 13))
-		grid.add_child(UiTheme.label("%d т." % int(p.pop * 100 / 1000.0), 13))
-		grid.add_child(UiTheme.label(_fmt(inc_of.call(p)), 13))
-		grid.add_child(UiTheme.label("%dк" % p.army, 13))
+		side_body.add_child(b)
+
+
+func nation_cap_of(id: int) -> int:
+	return int(world["nations"][id].capital)
 
 
 ## Пираты на ваших путях: послать флот, откупиться; логово — разгромить

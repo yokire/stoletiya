@@ -1669,6 +1669,10 @@ func ai_answer(kind: String, b: int, a: int) -> Dictionary:
 				return {"yes": false, "why": "У них уже пять союзников."}
 			if r >= 45:
 				return {"yes": true, "why": "Они доверяют вам."}
+			# общий враг сближает: на просящего вот-вот нападёт тот, кого они сами боятся
+			for x in w["nations"]:
+				if x.alive and x.has("war_plan") and int(x.war_plan.t) == a and r >= 20 and (war.rival(b) == x.id or rel(b, x.id) < -20):
+					return {"yes": true, "why": "У вас общий враг: %s." % x.base}
 			return {"yes": false, "why": "Отношения пока недостаточно тёплые (нужно от +45)."}
 		"nap":
 			if r >= 5:
@@ -2547,6 +2551,22 @@ func _ai_diplomacy(id: int) -> void:
 	if not enemies_of(id).is_empty():
 		return
 	var neighbors: Array = w["nations"].filter(func(m): return m.alive and m.id != id and are_neighbors(id, m.id))
+	# Сосед стягивает войска к нашей границе: призываем людей и ищем защитника
+	for m in neighbors:
+		if m.has("war_plan") and int(m.war_plan.t) == id:
+			if int(mobil.st(n).level) < 1:
+				mobil.set_level(id, 1)
+			var best_al := -1
+			var best_s := 0
+			for o in w["nations"]:
+				if not o.alive or o.id == id or o.id == m.id or o.id == game.player or allied(id, o.id) or at_war(id, o.id):
+					continue
+				if rel(id, o.id) >= 25 and reachable(o.id, m.id) and strength(o.id) > best_s:
+					best_s = strength(o.id)
+					best_al = o.id
+			if best_al >= 0 and randf() < 0.5:
+				propose("alliance", id, best_al)
+			break
 	# Торговля и союзы с друзьями
 	for m in neighbors:
 		if not trading(id, m.id) and rel(id, m.id) >= 5 and randf() < 0.5:
@@ -4761,8 +4781,9 @@ func _ai_finance(n: Dictionary, eco: Dictionary) -> void:
 		n.tax_k = minf(1.3, float(n.get("tax_k", 1.0)) + 0.1)
 		n.court_k = 0.75
 	elif float(n.gold) > 1500:
-		n.tax_k = maxf(0.9, float(n.get("tax_k", 1.0)) - 0.1)
-		n.court_k = 1.0
+		# казна ломится: меньше податей, больше на двор и порядок
+		n.tax_k = maxf(0.8 if float(n.gold) > 3000 else 0.9, float(n.get("tax_k", 1.0)) - 0.1)
+		n.court_k = 1.25
 	# нужда: занять или испортить монету
 	if float(n.gold) < 100 and (war or float(eco.net) < 0):
 		var offers := loan_offers(n.id)
