@@ -15,13 +15,67 @@ const BOOT := Color("#2a1e14")
 static var _cache := {}
 
 
-## Кадр отряда: kind — spear, bow, xbow, horse или sword; frame 0–3
+## Кадр отряда: kind — spear, bow, xbow, horse, knight (рыцари) или sword; frame 0–3
 static func frame(world: Dictionary, owner: int, kind: String, f: int) -> Texture2D:
 	var key := "%d|%s" % [owner, kind]
 	if not _cache.has(key):
-		_cache[key] = _build(world, owner, kind)
+		var own := _own_art(world, owner, kind)
+		_cache[key] = own if not own.is_empty() else _build(world, owner, "horse" if kind == "knight" else kind)
 	var list: Array = _cache[key]
 	return list[f % list.size()]
+
+
+## Рисунки войск игрока: у каждой страны свой лист на род войск (art/troops/<страна>/<лист>.png,
+## полоса из 4 кадров шага). У стран без своих листов — войска похожей страны в их цветах.
+const ART_SLUG := {
+	"Валдория": "valdoria", "Кэрн": "kern", "Лиорна": "liorna", "Обер": "ober", "Корвен": "korven",
+	"Тарсия": "tarsia", "Хладия": "hladia", "Велесград": "velesgrad", "Ургай": "urgai", "Остмарк": "ostmark",
+	"Белогорье": "belogorie", "Шаар": "shaar", "Кемет": "kemet", "Зейн": "zein", "Мбари": "mbari",
+	"Ашур": "ashur", "Тамир": "tamir",
+}
+const ART_SHEET := {"spear": "infantry", "sword": "infantry", "bow": "archer", "xbow": "archer",
+	"horse": "cavalry_lance", "knight": "cavalry_sword"}
+## Северяне Хладии бьются пешими: вместо конницы у них хускарлы и гвардия ярла
+const ART_SHEET_BY := {"hladia": {"sword": "infantry_heavy", "horse": "infantry_heavy", "knight": "infantry_elite"}}
+
+
+static func has_art(world: Dictionary, owner: int) -> bool:
+	return ART_SLUG.has(world["nations"][owner].get("base", ""))
+
+
+static func _own_art(world: Dictionary, owner: int, kind: String) -> Array:
+	var slug: String = ART_SLUG.get(world["nations"][owner].get("base", ""), "")
+	if slug == "":
+		return []
+	var sheet: String = ART_SHEET_BY.get(slug, {}).get(kind, ART_SHEET.get(kind, "infantry"))
+	var path := "res://art/troops/%s/%s.png" % [slug, sheet]
+	if not ResourceLoader.exists(path):
+		return []
+	var img: Image = (load(path) as Texture2D).get_image()
+	if img == null:
+		return []
+	img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var fw := img.get_width() / 4
+	var out: Array = []
+	for k in 4:
+		var c := img.get_region(Rect2i(k * fw, 0, fw, img.get_height()))
+		c.generate_mipmaps()
+		var t := ImageTexture.create_from_image(c)
+		t.set_meta("own", true)
+		out.append(t)
+	return out
+
+
+## Размер фигурки на карте: h — высота пешего воина. Всадники чуть выше, по ширине не растягиваются
+static func draw_size(tex: Texture2D, kind: String, h: float) -> Vector2:
+	var sz := Vector2(tex.get_width(), tex.get_height())
+	if tex.has_meta("own"):
+		var rider := sz.x > sz.y * 0.85
+		return sz * (h * (1.25 if rider else 1.08) / sz.y)
+	if kind == "horse" or kind == "knight":
+		return sz * (h * 1.3 / sz.x)
+	return sz * (h / sz.y)
 
 
 static func clear() -> void:

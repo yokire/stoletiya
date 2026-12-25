@@ -1503,7 +1503,7 @@ func select_sub(sid: int) -> void:
 
 # ---------- Битвы, морские сражения, осады и захват на карте ----------
 
-const KIND_OF := {"militia": "spear", "spear": "spear", "sword": "sword", "archer": "bow", "xbow": "xbow", "lcav": "horse", "hcav": "horse", "eng": "sword"}
+const KIND_OF := {"militia": "spear", "spear": "spear", "sword": "sword", "archer": "bow", "xbow": "xbow", "lcav": "horse", "hcav": "knight", "eng": "sword"}
 
 
 ## Рода войск стороны: до трёх самых многочисленных, как они выглядят на карте
@@ -1681,8 +1681,7 @@ func _draw_side(ci: CanvasItem, arms: Array, owner: int, side: float, t: float, 
 		var o := Vector2(side * (9.0 + i * 7.0) - side * lunge, (i % 2) * 4.0 - 2.0)
 		var fr := int(t * 8.0 + i + seed) % 4
 		var tex: Texture2D = PixelTroops.frame(world, owner, kind, fr)
-		var pxs := 22.0 / float(tex.get_height()) if kind != "horse" else 30.0 / float(tex.get_width())
-		var sz := Vector2(tex.get_width(), tex.get_height()) * pxs
+		var sz := PixelTroops.draw_size(tex, kind, 26.0)
 		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.6, 12), Color(0.05, 0.04, 0.02, 0.4))
 		var r := Rect2(o - Vector2(sz.x / 2, sz.y - 1.0), sz)
 		if face_left:
@@ -1806,6 +1805,8 @@ func _ell(c: Vector2, rx: float, ry: float, n := 20) -> PackedVector2Array:
 
 
 func _draw_pawn(ci: CanvasItem, col: Color, picked: bool, kind := "sword", owner := -1) -> void:
+	if kind == "knight":
+		kind = "horse"
 	_draw_pawn_body(ci, col, picked, kind)
 	if owner < 0:
 		return
@@ -2973,8 +2974,7 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	for i in spots.size():
 		var fr := (int(t * 7.0 + i * 1.7 + float(a.id)) % 4) if moving else 0
 		var tex: Texture2D = PixelTroops.frame(world, a.owner, kind, fr)
-		var pxs := 26.0 / float(tex.get_height()) if kind != "horse" else 34.0 / float(tex.get_width())
-		var sz := Vector2(tex.get_width(), tex.get_height()) * pxs
+		var sz := PixelTroops.draw_size(tex, kind, 32.0)
 		var o: Vector2 = spots[i]
 		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.8, 12), Color(0.05, 0.04, 0.02, 0.4))
 		var r := Rect2(o - Vector2(sz.x / 2, sz.y - 1.0), sz)

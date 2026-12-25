@@ -525,35 +525,22 @@ func _self_test() -> void:
 		_open_panel("realm")
 		_clear(side_body)
 		side_title.text = "Войска и флот культур"
-		for nid in [0, 11, 8]:
+		for nid in world["nations"].size():
 			var nn: Dictionary = world["nations"][nid]
-			var st := PixelTroops.style_of(nn)
-			side_body.add_child(UiTheme.group("%s · %s" % [PixelTroops.STYLE_NAMES[st], nn.base]))
+			if not PixelTroops.has_art(world, nid):
+				continue
+			side_body.add_child(UiTheme.group(nn.base))
 			var hb := HBoxContainer.new()
-			hb.add_theme_constant_override("separation", 4)
-			for kd in ["sword", "bow", "horse"]:
-				for fr in [0, 2]:
-					var tr := TextureRect.new()
-					tr.texture = PixelTroops.frame(world, nid, kd, fr)
-					tr.custom_minimum_size = Vector2(60 if kd == "horse" else 42, 50)
-					tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-					tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-					tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-					hb.add_child(tr)
-			side_body.add_child(hb)
-			var sh := HBoxContainer.new()
-			sh.add_theme_constant_override("separation", 6)
-			for k in 4:
-				var p0 := "res://art/ships%s_%d.png" % [PixelTroops.suffix(st), k]
-				if ResourceLoader.exists("res://art/units/ships%s_%d.png" % [PixelTroops.suffix(st), k]):
-					p0 = "res://art/units/ships%s_%d.png" % [PixelTroops.suffix(st), k]
+			hb.add_theme_constant_override("separation", 2)
+			for kd in ["spear", "bow", "horse", "knight"]:
 				var tr := TextureRect.new()
-				tr.texture = load(p0)
-				tr.custom_minimum_size = Vector2(78, 64)
+				tr.texture = PixelTroops.frame(world, nid, kd, 0)
+				tr.custom_minimum_size = Vector2(92 if kd in ["horse", "knight"] else 64, 74)
+				tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 				tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 				tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-				sh.add_child(tr)
-			side_body.add_child(sh)
+				hb.add_child(tr)
+			side_body.add_child(hb)
 		return
 	if what == "gamemenu":
 		_select_armies([])
@@ -707,7 +694,7 @@ func _update_tip() -> void:
 				var gc: Dictionary = sim.court.ch(int(a.gen))
 				if not gc.is_empty():
 					gn = sim.court.full_name(gc)
-			var kinds := {"sword": "мечники", "spear": "копейщики", "bow": "лучники", "xbow": "арбалетчики", "horse": "конница"}
+			var kinds := {"sword": "мечники", "spear": "копейщики", "bow": "лучники", "xbow": "арбалетчики", "horse": "конница", "knight": "рыцари"}
 			var kd: String = kinds.get(sim.war.main_kind(a), "")
 			lines.append("• Армия %d — %d тыс.%s%s" % [int(a.id), int(a.units), (", " + kd) if kd != "" else "", (" · " + gn) if gn != "" else ""])
 		lines.append("Всего: %d тыс." % tot)

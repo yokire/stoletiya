@@ -225,6 +225,8 @@ func main_kind(a: Dictionary) -> String:
 		if float(r[k]) > bv:
 			bv = float(r[k])
 			best = k
+	if best == "hcav":
+		return "knight"
 	return String(UNITS[best].kind)
 
 
