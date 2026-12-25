@@ -1334,6 +1334,31 @@ func _self_test() -> void:
 				printerr("     цепочка: ", " → ".join(chain))
 		printerr("ШИРИНА ИТОГ: окон ", jobs.size(), ", шире положенного ", bad)
 		get_tree().quit()
+	elif what == "merged_shot":
+		# снимок окна «Держава вошла в состав другой»
+		world["pending"].clear()
+		dialog.visible = false
+		var big2 := -1
+		for n in world["nations"]:
+			if n.alive and n.id != game.player and game.sim.are_neighbors(game.player, n.id):
+				big2 = n.id
+				break
+		game.sim.court.vassalize(big2, game.player)
+	elif what == "tutwar_shot":
+		# снимок шага обучения «Объявите войну»: окно страны-цели сразу на вкладке «Война»
+		await _start_tutorial()
+		var st2: Dictionary = tut._state()
+		var tg2 := int(st2.target)
+		world["pending"].clear()
+		dialog.visible = false
+		for i in Tutorial.COURSE.size():
+			if String(Tutorial.COURSE[i].wait) == "target":
+				st2.step = i
+		var tps2: Array = game.sim.provinces_of(tg2)
+		map.province_clicked.emit(int(tps2[0].id), int(tps2[0].city), false)
+		await get_tree().create_timer(0.6).timeout
+		var c2: Dictionary = world["provinces"][int(tps2[0].id)]
+		camera.position = Vector2(c2.x, c2.y) * WorldGen.CELL
 	elif what == "tutwalk":
 		await _tut_walk()
 		get_tree().quit()

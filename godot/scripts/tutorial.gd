@@ -254,6 +254,9 @@ func show_step() -> void:
 		main.nation_tab[tg] = "war"
 		if main.side.visible and main.panel == "nation" and int(main.panel_arg) == tg:
 			main._refresh_panel()
+			# кнопка внизу вкладки — прокрутить окно к ней
+			var sc: ScrollContainer = main.side_scroll
+			main.get_tree().create_timer(0.2).timeout.connect(func(): sc.scroll_vertical = 100000)
 	next_b.visible = true
 	next_b.text = "Начать играть" if int(s.step) == steps().size() - 1 else ("Дальше" if wt == "" else "Позже")
 	skip_b.visible = true
