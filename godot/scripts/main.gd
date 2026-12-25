@@ -387,6 +387,7 @@ func _self_test() -> void:
 			stk[g0] = float(stk.get(g0, 0)) + 12.0
 		for _m in 3:
 			game.sim.month()
+		game.sim.flush_month()
 	if OS.has_environment("STOLETIYA_RUIN"):
 		var subs0: Array = world["provinces"][cap].subs
 		for j in mini(4, subs0.size()):
@@ -1353,6 +1354,10 @@ func _help_tick() -> void:
 ## Пояснения к карточкам: значок «?» в заголовке (ключ — начало заголовка)
 const HELP := {
 	"Пираты": "[b]Пираты[/b] живут на дальнем острове. Их флоты встают на морские торговые пути и грабят купцов: обе страны теряют деньги, а торговля по пути дорожает.\n\nПошлите флот (чем он сильнее, тем больше шанс) или откупитесь — тогда год пираты вас не трогают. Сильный флот может сжечь само логово.",
+	"Угроза войны": "[b]Угроза войны[/b]: соседи не нападают сразу. Сперва они объявляют сбор войска и стягивают его к границе — разведка это видит.\n\nУ вас есть пара месяцев: призвать войско, поставить его у границы, найти союзника или помириться подарком.",
+	"Откуда деньги": "Доход за год: подати с народа, товары мастерских, паломники и сборы с занятых земель.",
+	"Куда уходят": "Расход за год: войско, мастера, постройки, двор, займы. Крупное сверху — его и урезать в первую очередь.",
+	"Выбранные": "[b]Управление войсками[/b]\n\nЛевой кнопкой — выбрать армию, рамкой — несколько. Shift — добавить к выбору. Двойной щелчок — все отряды в этом месте.\n\nTab — следующая армия, Ctrl+A — все армии, G — собрать выбранные в одну, H — разделить армию пополам. Нажатие на карту — идти туда.",
 	"Казна": "[b]Казна[/b] — деньги страны. Пополняется податями, торговлей и пошлинами, уходит на войско, двор, постройки и долги.\n\nЕсли казна уходит в минус, растут займы, падает порядок, а войско без жалованья теряет боевой дух.",
 	"Бюджет": "[b]Бюджет[/b] показывает, откуда приходят и куда уходят деньги за год. Зелёные строки — доход, красные — расход.\n\nЕсли расход больше дохода, урежьте войско, двор или поднимите подати.",
 	"Доход и расход": "Сколько казна получает и тратит. Сравните, что приносит больше всего, и решите, что урезать.",
@@ -2695,12 +2700,28 @@ func _select_armies(ids: Array) -> void:
 	if ids.is_empty():
 		hint_lbl.text = ""
 	else:
-		hint_lbl.text = "Нажмите, куда идти (или правой кнопкой). Обведите рамкой, чтобы взять ещё войска, Shift — добавить к выбору."
+		hint_lbl.text = "Нажмите, куда идти. Рамка или Shift — добавить войска. Tab — следующая армия, G — собрать, H — разделить."
 		if ids.size() == 1:
 			_open_panel("army_one", ids[0])
 		else:
 			_open_panel("army_group")
 	map._redraw()
+
+
+var _cycle_i := -1
+
+
+## Следующая своя армия: выбрать и показать на карте
+func _cycle_army(step: int) -> void:
+	var arms: Array = game.sim.armies_of(game.player)
+	if arms.is_empty():
+		toast("Армий нет. Призовите войско в разделе «Мобилизация».")
+		return
+	arms.sort_custom(func(x, y): return int(x.id) < int(y.id))
+	_cycle_i = posmod(_cycle_i + step, arms.size())
+	var a: Dictionary = arms[_cycle_i]
+	camera.position = map.army_pos(a)
+	_select_armies([a.id])
 
 
 func _on_armies_boxed(ids: Array, add: bool) -> void:
@@ -2737,7 +2758,13 @@ func _panel_army_group() -> void:
 	var c := _card("Выбранные")
 	for i in ids:
 		var a: Dictionary = game.sim.army_by_id(i)
-		c.add_child(UiTheme.row(_men(a.units), "у " + world["subs"][a.at].name))
+		var where: String = ("идёт к " + world["subs"][a.path.back()].name) if not a.path.is_empty() else ("у " + world["subs"][a.at].name)
+		var aid: int = int(i)
+		c.add_child(_card_btn("Армия %d · %s" % [aid, _men(a.units)], where + " · " + game.sim.war.describe(a), "army", func():
+			var aa := game.sim.army_by_id(aid)
+			if not aa.is_empty():
+				camera.position = map.army_pos(aa)
+				_select_armies([aid])))
 
 
 func _on_army_clicked(aid: int) -> void:
@@ -3716,25 +3743,42 @@ func _panel_economy() -> void:
 	var n: Dictionary = world["nations"][me]
 	var eco := game.economy(me)
 	side_title.text = "Экономика"
-	side_body.add_child(UiTheme.tiles([["Казна", _fmt(n.gold)], ["Доход", "+" + _fmt(eco.income)], ["Расход", "−" + _fmt(eco.upkeep)]]))
-	var c := _card("Хозяйство")
-	c.add_child(UiTheme.row("Итого за год", ("+" if eco.net >= 0 else "") + _fmt(eco.net)))
-	c.add_child(UiTheme.row("Продажа товаров народу", "+" + _fmt(eco.get("sales", 0))))
-	c.add_child(UiTheme.row("Вывоз на мировой рынок", "+" + _fmt(eco.get("export", 0))))
-	c.add_child(UiTheme.row("Ввоз с рынка", "−" + _fmt(eco.get("import", 0))))
-	c.add_child(UiTheme.row("Пошлины в казну", "+" + _fmt(eco.get("duties", 0))))
-	c.add_child(UiTheme.row("Зарплаты мастеров", "−" + _fmt(eco.get("wages", 0))))
-	c.add_child(UiTheme.row("Жалованье войску", "−" + _fmt(eco.get("army_upk", 0))))
-	c.add_child(UiTheme.row("Двор и чиновники", "−" + _fmt(eco.get("court", 0))))
-	if float(eco.get("debt_pay", 0)) > 0:
-		c.add_child(UiTheme.row("Выплаты по займам", "−" + _fmt(eco.get("debt_pay", 0))))
-	c.add_child(UiTheme.row("Торговля", "+" + _fmt(eco.trade)))
-	c.add_child(UiTheme.row("Размер городов", str(eco.dev)))
+	side_body.add_child(_big_pair("Казна", _fmt(n.gold), "Итог за год", ("+" if eco.net >= 0 else "−") + _fmt(absf(float(eco.net)))))
+	# Приход и расход — отдельными карточками, крупное сверху, пустое не показываем
+	var pl := float(eco.get("price_lvl", 1.0))
+	var inc: Array = [["Подати", eco.get("taxes", 0)], ["Товары мастерских", eco.get("goods", 0)], ["Паломники", eco.get("pilgrims", 0)],
+		["Занятые земли", eco.get("occ_inc", 0)]]
+	var known := float(eco.army_upk) + float(eco.wages) * pl + float(eco.get("b_upk_pl", 0)) + float(eco.court) + float(eco.get("debt_pay", 0)) + float(eco.get("inst_upk", 0))
+	var out: Array = [["Жалованье войску", eco.get("army_upk", 0)], ["Зарплаты мастеров", float(eco.get("wages", 0)) * pl], ["Содержание построек", eco.get("b_upk_pl", 0)],
+		["Двор и чиновники", eco.get("court", 0)], ["Выплаты по займам", eco.get("debt_pay", 0)], ["Церковь и учреждения", eco.get("inst_upk", 0)],
+		["Прочее", maxf(0.0, float(eco.upkeep) - known)]]
+	# доход в минусе (мастерские работают в убыток) показываем в расходах
+	for it in inc:
+		if float(it[1]) < -0.5:
+			out.append([it[0] + ": убыток", -float(it[1])])
+	for pair in [["Откуда деньги", inc, "+", Color("#7fd38a")], ["Куда уходят", out, "−", Color("#ff9a8a")]]:
+		var lst: Array = (pair[1] as Array).filter(func(x): return float(x[1]) >= 0.5)
+		lst.sort_custom(func(x, y): return float(x[1]) > float(y[1]))
+		var cc := _card(pair[0])
+		if lst.is_empty():
+			cc.add_child(_note("Пока ничего."))
+		for it in lst:
+			var rw := UiTheme.row(it[0], pair[2] + _fmt(float(it[1])))
+			cc.add_child(rw)
+	var c := _card("Страна")
 	c.add_child(UiTheme.row("Народ", "%.1f млн" % (eco.pop * 100 / 1000000.0)))
+	c.add_child(UiTheme.row("Размер городов", str(eco.dev)))
 	c.add_child(UiTheme.row("Новобранцы", "%d из %d тыс." % [int(n.manpower), int(eco.mp_cap)]))
 	var partners: Array = game.sim.partners_of(me).map(func(m): return m.base)
 	c.add_child(UiTheme.row("Договоры", ", ".join(partners) if partners.size() > 0 else "нет"))
-	c.add_child(UiTheme.row("Добыча", "+" + _fmt(eco.mines)))
+	# Куда пойти дальше: разделы хозяйства одной кнопкой
+	var g := VBoxContainer.new()
+	g.add_theme_constant_override("separation", 4)
+	side_body.add_child(g)
+	for it in [["Бюджет и подати", "Налоги, займы, монета", "finance", "finance"], ["Рынок", "Цены, пути, договоры", "trade", "market"],
+			["Постройки", "Что строить и где", "build", "build"], ["Сословия", "Знать, духовенство, купцы", "est_nobles", "estates"]]:
+		var key: String = it[3]
+		g.add_child(_card_btn(it[0], it[1], it[2], func(): _open_panel(key, -1, true)))
 	var rc := _card("Ресурсы")
 	var mines := game.sim.mines_of(me)
 	var any := false
@@ -4617,48 +4661,14 @@ func _panel_diplomacy() -> void:
 		elif game.sim.are_neighbors(me, n.id):
 			gi = 2
 		groups[gi][1].append(n)
-	# Богатейшие страны и их замыслы
-	var rich: Array = world["nations"].filter(func(x): return x.alive)
-	rich.sort_custom(func(a, b): return game.sim.econ_power(a.id) > game.sim.econ_power(b.id))
-	side_body.add_child(UiTheme.group_icon("Богатейшие страны", "coins"))
-	for i in mini(6, rich.size()):
-		var rn: Dictionary = rich[i]
-		var rh := HBoxContainer.new()
-		rh.add_theme_constant_override("separation", 6)
-		rh.add_child(UiTheme.label("%d." % (i + 1), 14, UiTheme.MUTED))
-		var rf := FlagRect.new().setup(world, rn.id, Vector2(27, 18))
-		rf.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		rh.add_child(rf)
-		var st_txt: String = "вы" if rn.id == me else Sim.STRATEGIES[game.sim.strategy_of(rn.id)].name.to_lower()
-		var rl := UiTheme.label("%s · %s" % [rn.base, st_txt], 14, Color("#ffd84a") if rn.id == me else UiTheme.TEXT)
-		rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		rh.add_child(rl)
-		rh.add_child(UiTheme.label(_fmt(game.sim.econ_power(rn.id)), 14, UiTheme.MUTED))
-		side_body.add_child(rh)
-	var wars_t: Array = []
-	for a in world["nations"]:
-		for k in a.get("tariff_vs", {}):
-			if a.alive and world["nations"][int(k)].alive:
-				wars_t.append("%s → %s" % [a.base, world["nations"][int(k)]["base"]])
-	if wars_t.size() > 0:
-		side_body.add_child(_note("Торговые войны: " + ", ".join(wars_t) + ".", Color("#ffb070")))
-	# Союзы мира с названиями
-	var blocs: Array = world.get("blocs", [])
-	if blocs.size() > 0:
-		side_body.add_child(UiTheme.group_icon("Союзы мира", "bloc"))
-		for b in blocs:
-			var bh := HBoxContainer.new()
-			bh.add_theme_constant_override("separation", 4)
-			var mine: bool = b.members.has(me)
-			var bl := UiTheme.label("«%s»" % b.name, 14, Color("#ffd84a") if mine else Color("#9cc3ff"))
-			bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			bh.add_child(bl)
-			for m in b.members:
-				var fr := FlagRect.new().setup(world, int(m), Vector2(27, 18))
-				fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-				fr.tooltip_text = world["nations"][int(m)]["name"]
-				bh.add_child(fr)
-			side_body.add_child(bh)
+	# Разведка: кто стягивает войска к нашей границе
+	var threats: Array = world["nations"].filter(func(x): return x.alive and x.id != me and x.has("war_plan") and int(x.war_plan.t) == me \
+		and (game.sim.are_neighbors(me, x.id) or game.sim.spied_targets(me).has(x.id)))
+	if not threats.is_empty():
+		var tc := _card("Угроза войны")
+		for x in threats:
+			var xid: int = x.id
+			tc.add_child(_card_btn("%s собирает войско" % x.base, "Скорее всего нападёт через пару месяцев. Укрепите границу, ищите союзников.", "war", func(): _open_panel("nation", xid, true)))
 	for g in groups:
 		if g[1].is_empty():
 			continue
@@ -4704,6 +4714,48 @@ func _panel_diplomacy() -> void:
 			var nid: int = n.id
 			row.pressed.connect(func(): _open_panel("nation", nid, true))
 			side_body.add_child(row)
+	# Богатейшие страны и их замыслы
+	var rich: Array = world["nations"].filter(func(x): return x.alive)
+	rich.sort_custom(func(a, b): return game.sim.econ_power(a.id) > game.sim.econ_power(b.id))
+	side_body.add_child(UiTheme.group_icon("Богатейшие страны", "coins"))
+	for i in mini(6, rich.size()):
+		var rn: Dictionary = rich[i]
+		var rh := HBoxContainer.new()
+		rh.add_theme_constant_override("separation", 6)
+		rh.add_child(UiTheme.label("%d." % (i + 1), 14, UiTheme.MUTED))
+		var rf := FlagRect.new().setup(world, rn.id, Vector2(27, 18))
+		rf.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		rh.add_child(rf)
+		var st_txt: String = "вы" if rn.id == me else Sim.STRATEGIES[game.sim.strategy_of(rn.id)].name.to_lower()
+		var rl := UiTheme.label("%s · %s" % [rn.base, st_txt], 14, Color("#ffd84a") if rn.id == me else UiTheme.TEXT)
+		rl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rh.add_child(rl)
+		rh.add_child(UiTheme.label(_fmt(game.sim.econ_power(rn.id)), 14, UiTheme.MUTED))
+		side_body.add_child(rh)
+	var wars_t: Array = []
+	for a in world["nations"]:
+		for k in a.get("tariff_vs", {}):
+			if a.alive and world["nations"][int(k)].alive:
+				wars_t.append("%s → %s" % [a.base, world["nations"][int(k)]["base"]])
+	if wars_t.size() > 0:
+		side_body.add_child(_note("Торговые войны: " + ", ".join(wars_t) + ".", Color("#ffb070")))
+	# Союзы мира с названиями
+	var blocs: Array = world.get("blocs", [])
+	if blocs.size() > 0:
+		side_body.add_child(UiTheme.group_icon("Союзы мира", "bloc"))
+		for b in blocs:
+			var bh := HBoxContainer.new()
+			bh.add_theme_constant_override("separation", 4)
+			var mine: bool = b.members.has(me)
+			var bl := UiTheme.label("«%s»" % b.name, 14, Color("#ffd84a") if mine else Color("#9cc3ff"))
+			bl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			bh.add_child(bl)
+			for m in b.members:
+				var fr := FlagRect.new().setup(world, int(m), Vector2(27, 18))
+				fr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				fr.tooltip_text = world["nations"][int(m)]["name"]
+				bh.add_child(fr)
+			side_body.add_child(bh)
 
 
 func _panel_nation(id: int) -> void:
@@ -4911,7 +4963,7 @@ func _show_pending() -> void:
 	if pend.is_empty() or dialog.visible:
 		return
 	_open_dialog("Послы ждут ответа")
-	var texts := {"peace": "предлагает мир. Будет перемирие на 10 лет.", "alliance": "предлагает союз: вы будете защищать друг друга.",
+	var texts := {"peace": "предлагает мир. Будет перемирие на 4 года.", "alliance": "предлагает союз: вы будете защищать друг друга.",
 		"nap": "предлагает пакт о ненападении на 10 лет.", "trade": "предлагает торговый договор: обе страны получат монеты."}
 	var r: Dictionary = pend[0]
 	var h := HBoxContainer.new()
@@ -7419,6 +7471,31 @@ func _hotkey(event: InputEventKey) -> bool:
 	if search_edit and search_edit.has_focus():
 		return false
 	var kc := event.keycode
+	# Войска с клавиатуры: Tab — следующая армия, Ctrl+A — все армии, G — собрать выбранные, H — разделить
+	if kc == KEY_TAB:
+		_cycle_army(-1 if event.shift_pressed else 1)
+		return true
+	if kc == KEY_A and (event.ctrl_pressed or event.meta_pressed):
+		var all: Array = []
+		for a in game.sim.armies_of(game.player):
+			all.append(a.id)
+		if not all.is_empty():
+			_select_armies(all)
+		return true
+	if kc == KEY_G and map.sel_armies.size() >= 2:
+		var r := game.sim.gather(map.sel_armies)
+		if r.ok:
+			toast("Армии собираются в одну." if r.moving > 0 else "Армии объединены: %s." % _men(r.leader.units))
+			_select_armies([r.leader.id])
+		return true
+	if kc == KEY_H and map.sel_armies.size() == 1:
+		var a0 := game.sim.army_by_id(map.sel_armies[0])
+		if not a0.is_empty() and int(a0.units) >= 2 and int(a0.get("battle", -1)) < 0:
+			var b := game.sim.split(a0)
+			if not b.is_empty():
+				toast("Армия разделена: %s и %s." % [_men(a0.units), _men(b.units)])
+				_select_armies([a0.id, b.id])
+		return true
 	var act := ""
 	for k in keys:
 		if int(keys[k]) == kc:

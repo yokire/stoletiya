@@ -82,6 +82,8 @@ func init_all() -> void:
 	for a in w["armies"]:
 		comp(a)
 	_init_fleets()
+	# карта моря считается при загрузке, а не посреди игры (иначе рывок в первом морском бою)
+	_ocean()
 
 
 ## У приморских стран с начала есть небольшой флот: по полтора корабля на приморский город
@@ -1313,6 +1315,7 @@ func apply_save(sv: Dictionary) -> void:
 		return
 	D = sv
 	w["war"] = D
+	_ocean()
 	for k in ["sieges", "rivals"]:
 		if not D.has(k):
 			D[k] = {}

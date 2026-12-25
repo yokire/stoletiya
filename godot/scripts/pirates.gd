@@ -445,6 +445,15 @@ func storm_chance(nid: int) -> float:
 
 ## Страны с флотом сами гоняют пиратов со своих путей
 func _ai_month() -> void:
+	# ИИ как игрок: сильный флот жжёт логово, слабый откупается, если пираты грабят его пути
+	for n in w["nations"]:
+		var nid: int = n.id
+		if not n.alive or nid == game.player or raids_on(nid).is_empty():
+			continue
+		if alive() and sim.navy(nid) >= 10.0 and storm_chance(nid) > 0.6 and float(n.gold) > 400.0 and randf() < 0.25:
+			storm_base(nid)
+		elif sim.navy(nid) < 3.0 and float(n.gold) > float(payoff_cost(nid)) * 3.0 and int(P().payoff.get(str(nid), 0)) <= int(w.get("turn", 0)) and randf() < 0.4:
+			pay_off(nid)
 	for f in P().fleets:
 		if String(f.state) != "raid":
 			continue

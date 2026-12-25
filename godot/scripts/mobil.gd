@@ -369,7 +369,8 @@ func ai_target(nid: int) -> int:
 		t = int(dev * 1.6) + 10
 	elif int(st(n).level) >= 1:
 		t = int(dev * 1.2) + 4
-	t += mini(int(dev * 0.5), int(spare / 300.0))
+	# богатая казна идёт в войско: гонка сил с соседями
+	t += mini(int(dev * 0.9), int(spare / 220.0))
 	# не больше, чем можно прокормить: содержание не должно съедать доход
 	if float(eco.get("net", 0.0)) < 0 and float(n.gold) < 800:
 		t = mini(t, sim.strength(nid))
@@ -392,6 +393,9 @@ func _ai(n: Dictionary) -> void:
 		want = 2 if es > sim.strength(nid) * 1.2 else 1
 	elif threat:
 		want = 1
+	# готовим войну: войско собирают заранее
+	if n.has("war_plan"):
+		want = maxi(want, 1)
 	# казна не тянет — не держим полную мобилизацию
 	var eco: Dictionary = sim.economy(nid)
 	if float(eco.get("net", 0.0)) < -50.0 and float(n.gold) < 300.0:

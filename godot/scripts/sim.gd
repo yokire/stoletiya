@@ -15,7 +15,7 @@ const UNKNOWN := -2
 
 const UNIT_COST := 12.0          # монет за отряд (1000 воинов)
 const GIFT := 60.0
-const TRUCE_MONTHS := 120
+const TRUCE_MONTHS := 48
 const NAP_MONTHS := 120
 const BUILDS := {
 	"dev": {"name": "Расширить город", "months": 4},
@@ -1096,9 +1096,7 @@ func find_path(owner: int, from: int, to: int) -> Array:
 		for nb in S[cur].nb:
 			if done.has(nb) or not can_enter(owner, nb):
 				continue
-			# ИИ через горы не ходит, обходит хребет по дорогам
-			if owner != game.player and is_mount_edge(cur, nb):
-				continue
+			# Перевал вшестеро дольше дороги: ИИ сам обходит хребет, если есть обход, а нет — идёт через горы
 			var nd: float = dist[cur] + edge_hours(cur, nb)
 			if not dist.has(nb) or nd < dist[nb]:
 				dist[nb] = nd
@@ -1261,6 +1259,8 @@ func order_move(a: Dictionary, dest: int) -> Dictionary:
 
 
 func hour() -> void:
+	_month_step()
+	_route_job_step()
 	_move_armies()
 	war.battles_hour()
 	war.sea_hour()
@@ -1269,17 +1269,24 @@ func hour() -> void:
 		war.day()
 		mobil.day()
 	update_vis()
-	# Военный ИИ разнесён по часам: одна страна за раз, без рывка в начале месяца
+	# Военный ИИ разнесён по часам: одна страна за раз, без рывка в начале месяца.
+	# Воюющие страны думают втрое чаще мирных: на войне всё решают дни
 	_hour_n += 1
-	if _hour_n % 40 == 0:
+	if _hour_n % 16 == 0:
 		var ids: Array = []
 		for n in w["nations"]:
 			if n.alive and n.id != game.player:
 				ids.append(n.id)
+				if not enemies_of(n.id).is_empty():
+					ids.append(n.id)
+					ids.append(n.id)
 		if ids.size() > 0:
 			_ai_turn = (_ai_turn + 1) % ids.size()
-			_ai_military(ids[_ai_turn])
-			war.ai(ids[_ai_turn])
+			var who: int = ids[_ai_turn]
+			# у мирной страны тот же ход раз в 40+ часов, как раньше
+			if not enemies_of(who).is_empty() or _hour_n % 48 == 0:
+				_ai_military(who)
+				war.ai(who)
 
 
 var _hour_n := 0
@@ -1646,6 +1653,8 @@ func ai_answer(kind: String, b: int, a: int) -> Dictionary:
 			var months: int = int(w["turn"]) - int(w["wars"].get(key(a, b), {}).get("start", w["turn"]))
 			if score < -6:
 				return {"yes": true, "why": "Они проигрывают и рады миру."}
+			if months >= 6 and not reachable(a, b) and absi(score) < 4:
+				return {"yes": true, "why": "Война за морем никому не даётся: обе стороны рады разойтись."}
 			if float(B.weary) > 55:
 				return {"yes": true, "why": "Их народ устал от войны."}
 			if months > 48 + int(B.aggr * 60):
@@ -1679,7 +1688,9 @@ func propose(kind: String, a: int, b: int) -> Dictionary:
 		return {"ok": false, "why": "Идёт война: сейчас возможен только мир."}
 	var ans: Dictionary
 	if b == game.player:
-		w["pending"].append({"type": kind, "from": a})
+		# одно предложение от страны за раз, без завала просьбами
+		if not w["pending"].any(func(x): return String(x.get("type", "")) == kind and int(x.get("from", -1)) == a):
+			w["pending"].append({"type": kind, "from": a})
 		return {"ok": true, "pending": true}
 	ans = ai_answer(kind, b, a)
 	if ans.yes:
@@ -1892,20 +1903,9 @@ func end_trade(a: int, b: int) -> void:
 # ---------- Месяц и год ----------
 
 func month() -> void:
+	flush_month()
 	w["turn"] = int(w["turn"]) + 1
 	_spies_month()
-	for n in w["nations"]:
-		if not n.alive:
-			continue
-		var eco := economy(n.id)
-		n.gold = float(n.gold) + eco.net / 12.0
-		_finance_month(n, eco)
-		n.manpower = minf(eco.mp_cap, float(n.manpower) + eco.mp_gain / 12.0)
-		if n.gold < 0:
-			# Казна пуста: часть воинов уходит
-			for p in provinces_of(n.id):
-				if p.army > 1 and randf() < 0.3:
-					p.army -= 1
 	for p in w["provinces"]:
 		if p.get("build"):
 			p.build.left -= 1
@@ -1923,38 +1923,89 @@ func month() -> void:
 		# Вольные племена понемногу собирают воинов
 		if p.owner < 0 and p.army < 1 + p.dev and randf() < 0.08:
 			p.army += 1
-	_weary_month()
-	_mood_month()
-	_estates_month()
-	court.month()
-	faith.month()
-	mobil.month()
-	occup.month()
-	war.naval_month()
-	pirates.month()
-	_war_economy_month()
-	_stats_month()
-	_occupation_cleanup()
-	_repair_month()
-	_build_month()
-	_produce_month()
-	_market_month()
-	_world_news()
-	_ai_chatter()
+	# Остальное за месяц раскладываем по часам первого дня: так нет рывка-зависания в начале месяца
+	_month_q = []
+	# казна стран: по четыре страны за час
+	var all_ids: Array = []
+	for n in w["nations"]:
+		if n.alive:
+			all_ids.append(int(n.id))
+	for i in range(0, all_ids.size(), 4):
+		var grp: Array = all_ids.slice(i, i + 4)
+		_month_q.append(["казна " + str(grp), func(): _treasury_month(grp)])
+	_month_q += [
+		["_weary_month(); _mood_month()", func(): _weary_month(); _mood_month()],
+		["_estates_month()", func(): _estates_month()],
+		["court.month()", func(): court.month()],
+		["faith.month()", func(): faith.month()],
+		["mobil.month()", func(): mobil.month()],
+		["occup.month()", func(): occup.month()],
+		["war.naval_month()", func(): war.naval_month()],
+		["pirates.month()", func(): pirates.month()],
+		["_war_economy_month()", func(): _war_economy_month()],
+		["_stats_month()", func(): _stats_month()],
+		["_occupation_cleanup(); _repair_month(); _build_month()", func(): _occupation_cleanup(); _repair_month(); _build_month()],
+		["_produce_month(); _market_month()", func(): _produce_month(); _market_month()],
+		["_world_news(); _ai_chatter()", func(): _world_news(); _ai_chatter()],
+	]
 	var ids: Array = []
 	for n in w["nations"]:
 		if n.alive and n.id != game.player:
 			ids.append(n.id)
 	ids.shuffle()
-	for id in ids:
-		if not nation(id).alive:
-			continue
-		if (id + game.month) % 2 == 0:
-			_ai_economy(id)
-		if id % 6 == game.month % 6:
-			_ai_diplomacy(id)
+	var mo: int = game.month
+	# по две страны за час
+	for i in range(0, ids.size(), 2):
+		var pair: Array = ids.slice(i, i + 2)
+		_month_q.append(["ИИ " + str(pair), func():
+			for id in pair:
+				if not nation(id).alive:
+					continue
+				if (id + mo) % 2 == 0:
+					_ai_economy(id)
+				if id % 6 == mo % 6:
+					_ai_diplomacy(id)])
 	if game.month == 0:
-		_year()
+		_month_q.append(["год", func(): _year()])
+
+
+var _month_q: Array = []
+
+
+func _treasury_month(ids: Array) -> void:
+	for id in ids:
+		var n := nation(id)
+		if not n.alive:
+			continue
+		var eco := economy(n.id)
+		n.gold = float(n.gold) + eco.net / 12.0
+		_finance_month(n, eco)
+		n.manpower = minf(eco.mp_cap, float(n.manpower) + eco.mp_gain / 12.0)
+		if n.gold < 0:
+			# Казна пуста: часть воинов уходит
+			for p in provinces_of(n.id):
+				if p.army > 1 and randf() < 0.3:
+					p.army -= 1
+var _prof_on := OS.has_environment("STOLETIYA_PROF")
+
+
+## Следующий кусок месячного хода (раз в час)
+func _month_step() -> void:
+	if not _month_q.is_empty():
+		var it: Array = _month_q.pop_front()
+		var f: Callable = it[1]
+		var t0 := Time.get_ticks_usec()
+		f.call()
+		if _prof_on:
+			var dt := Time.get_ticks_usec() - t0
+			if dt > 30000:
+				printerr("month step %s took %.0f ms" % [it[0], dt / 1000.0])
+
+
+## Доделать месячный ход сразу (перед сохранением и в проверках)
+func flush_month() -> void:
+	while not _month_q.is_empty():
+		_month_step()
 
 
 ## Разрушенное отстраивают: за год город снова целый. Под врагом ремонта нет
@@ -2442,11 +2493,17 @@ func _ai_economy(id: int) -> void:
 		var gap := mini(want - have, int((n.gold - 40) / unit_cost(id)))
 		if gap > 0:
 			mobil.mobilize_all(id, gap)
-	# на войне богатые нанимают наёмников
-	if enemies_of(id).size() > 0 and float(n.gold) > 1200 and randf() < 0.25:
-		var offs: Array = merc_offers(id)
-		if offs.size() > 0 and float(offs[0].cost) < float(n.gold) * 0.4:
-			hire_mercs(id, offs[0])
+	# на войне нанимают наёмников: богатые всегда, остальные — когда враг сильнее
+	if enemies_of(id).size() > 0:
+		var es := 0
+		for e in enemies_of(id):
+			es += strength(e.id)
+		var behind := es > strength(id) * 1.1
+		if (float(n.gold) > 1200 and randf() < 0.25) or (behind and float(n.gold) > 300 and randf() < 0.5):
+			var offs: Array = merc_offers(id)
+			offs.sort_custom(func(x, y): return float(x.units) / float(x.cost) > float(y.units) / float(y.cost))
+			if offs.size() > 0 and float(offs[0].cost) < float(n.gold) * (0.6 if behind else 0.4):
+				hire_mercs(id, offs[0])
 	# Богатая казна не лежит без дела: несколько строек сразу
 	for _k in clampi(int(n.gold / 350.0), 0, 6):
 		_ai_build(id)
@@ -2477,9 +2534,15 @@ func _ai_diplomacy(id: int) -> void:
 	var n := nation(id)
 	if n.has("rebel_of"):
 		return
-	# Мир, если тяжело
+	# Мир, если тяжело; если до врага не дойти по суше и флот не решает дело; если уже взяли своё
 	for e in enemies_of(id):
-		if float(n.weary) > 50 or war_score(id, e.id) < -8:
+		var months: int = int(w["turn"]) - int(w["wars"].get(key(id, e.id), {}).get("start", w["turn"]))
+		var sc := war_score(id, e.id)
+		if float(n.weary) > 50 or sc < -8:
+			propose("peace", id, e.id)
+		elif months >= 8 and not reachable(id, e.id) and absi(sc) < 4:
+			propose("peace", id, e.id)
+		elif months >= 6 and sc >= 6 and (float(n.weary) > 30 or float(e.weary) > 40 or months >= 18):
 			propose("peace", id, e.id)
 	if not enemies_of(id).is_empty():
 		return
@@ -2507,19 +2570,35 @@ func _ai_diplomacy(id: int) -> void:
 			# кто кормит и одевает страну, на того не нападают
 			if depends(id, m.id) > 0.18 and randf() < 0.7:
 				continue
-			var their := strength(m.id)
-			for al in allies_of(m.id):
-				their += strength(al.id)
-			var v := float(my) / maxf(1.0, float(their))
+			var v := war_odds(id, m.id)
 			if m.id == rv:
 				v *= 1.15
-			if v > (1.2 if conq or rich > 0.6 else 1.35) and v > best_v:
+			if v > (1.15 if conq or rich > 0.6 else 1.3) and v > best_v:
 				best_v = v
 				best = m.id
-		if best >= 0:
-			declare_war(id, best)
-			if best == game.player:
-				event.emit("toast", {"text": n.name + " объявляет вам войну!"})
+		if best >= 0 and not n.has("war_plan"):
+			# Не сразу: сперва мобилизация и сбор войска у границы, через два месяца — война
+			n.war_plan = {"t": best, "at": int(w["turn"]) + 2, "until": int(w["turn"]) + 6}
+			if int(mobil.st(n).level) < 1:
+				mobil.set_level(id, 1)
+			if float(n.gold) > 700:
+				var offs: Array = merc_offers(id)
+				if offs.size() > 0 and float(offs[0].cost) < float(n.gold) * 0.35:
+					hire_mercs(id, offs[0])
+			if best == game.player or are_neighbors(game.player, id):
+				add_log("Разведка: %s стягивает войска к границе страны %s." % [n.name, nation(best).name], "war", [id, best])
+	# Замысел созрел: объявляем, если силы всё ещё на нашей стороне
+	if n.has("war_plan"):
+		var wp: Dictionary = n.war_plan
+		var t: int = int(wp.t)
+		if int(w["turn"]) > int(wp.until) or not nation(t).alive or not can_declare(id, t).ok:
+			n.erase("war_plan")
+		elif int(w["turn"]) >= int(wp.at):
+			n.erase("war_plan")
+			if war_odds(id, t) > 1.05:
+				declare_war(id, t)
+				if t == game.player:
+					event.emit("toast", {"text": n.name + " объявляет вам войну!"})
 
 
 func _ai_military(id: int) -> void:
@@ -2594,24 +2673,59 @@ func _ai_military(id: int) -> void:
 					best_a = a
 			if not best_a.is_empty() and int(best_a.at) != int(tp.city):
 				order_move(best_a, tp.city)
-	# Войска в поле: к цели по силам, иначе домой в ближайший свой город
+	# Войска в поле: к цели по силам (по настоящей дороге, а не по прямой); кому цель не по силам —
+	# идёт к главной армии, а не сидит дома: на войне бьют кулаком, а не растопыренными пальцами
+	var main := _main_army(id)
 	for a in armies_of(id).duplicate():
 		if not a.path.is_empty() or not w["armies"].has(a) or int(a.get("siege", -1)) >= 0 or int(a.get("retreat", 0)) >= int(w["turn"]) or int(a.get("battle", -1)) >= 0:
 			continue
 		# Две армии в одном месте сливаются
 		for b in armies_of(id):
-			if b != a and b.at == a.at and b.path.is_empty() and w["armies"].has(b) and int(b.get("battle", -1)) < 0:
+			if b != a and b.at == a.at and b.path.is_empty() and w["armies"].has(b) and int(b.get("battle", -1)) < 0 and int(b.get("siege", -1)) < 0:
 				war.merge_into(a, b)
 				a.units += b.units
 				w["armies"].erase(b)
-		var best := _nearest_target(a.at, targets, a.units, id)
+				if main == b:
+					main = a
+		var best := _best_target(a.at, targets, a.units, id)
 		if best >= 0 and order_move(a, best).ok:
+			continue
+		if enemies.size() > 0 and not main.is_empty() and main != a and w["armies"].has(main) and _same_land(int(a.at), int(main.at)) \
+				and _sub_dist(int(a.at), int(main.at)) > 3.0 and order_move(a, int(main.at)).ok:
 			continue
 		if disband_into_city(a):
 			continue
 		var home := _nearest_own_city(id, a.at)
 		if home >= 0:
 			order_move(a, home)
+	# На войне войско из глубины страны тоже идёт в дело: к главной армии или прямо к цели
+	if enemies.size() > 0:
+		var sent := 0
+		for p in provinces_of(id):
+			if sent >= 3 or p.army < 3 or int(w["subs"][p.city].occ) >= 0:
+				continue
+			var keep := maxi(1, p.army / 3)
+			var avail: int = p.army - keep
+			var dest := _best_target(p.city, targets, avail, id)
+			if dest < 0 and not main.is_empty() and w["armies"].has(main) and _same_land(int(p.city), int(main.at)) and int(main.at) != int(p.city):
+				dest = int(main.at)
+			if dest < 0:
+				continue
+			var a := {"id": w["next_army"], "owner": id, "units": avail, "at": p.city, "path": [], "prog": 0.0, "edge": 0.0}
+			p.army -= avail
+			w["next_army"] += 1
+			w["armies"].append(a)
+			if order_move(a, dest).ok:
+				sent += 1
+			else:
+				disband_into_city(a)
+	# Замысел войны: главная армия встаёт в своём городе у границы с будущим врагом
+	if enemies.is_empty() and nation(id).has("war_plan"):
+		var stage := _staging_city(id, int(nation(id).war_plan.t))
+		if stage >= 0:
+			for a in armies_of(id):
+				if a.path.is_empty() and int(a.at) != stage and int(a.get("siege", -1)) < 0 and _same_land(int(a.at), stage):
+					order_move(a, stage)
 	if targets.is_empty():
 		return
 	# Из приграничных городов выводим войско, если его хватит на цель
@@ -2631,7 +2745,7 @@ func _ai_military(id: int) -> void:
 		var avail: int = p.army - keep
 		if avail < 1:
 			continue
-		var best := _nearest_target(p.city, targets, avail, id)
+		var best := _best_target(p.city, targets, avail, id)
 		if best < 0:
 			continue
 		p.army -= avail
@@ -2671,6 +2785,113 @@ func _nearest_target(from_sub: int, targets: Array, units: int, id := -1) -> int
 			best_d = d
 			best = p.city
 	return best
+
+
+## Цель для войска: среди тех, что ему по силам, — ближайшая по настоящей дороге (горы, озёра, обходы).
+## Свои занятые города и вражеская столица ценнее: к ним идут и чуть дальше
+func _best_target(from_sub: int, targets: Array, units: int, id := -1) -> int:
+	var fs: Dictionary = w["subs"][from_sub]
+	var att := float(units) * army_bonus(id)
+	var comp := _land_comp()
+	var cands: Array = []
+	for p in targets:
+		if comp[int(p.city)] != comp[from_sub]:
+			continue
+		if att < (defense_of(p) * 0.8 + 1.0 if int(p.fort) >= 1 and p.owner >= 0 else defense_of(p) * 1.25 + 1.0):
+			continue
+		var val := 1.0
+		if p.owner == id:
+			val = 2.2
+		elif p.owner >= 0 and int(nation(p.owner).capital) == int(p.id):
+			val = 1.6
+		elif p.owner < 0:
+			val = 0.8
+		var c: Dictionary = w["subs"][p.city]
+		cands.append([Vector2(c.x - fs.x, c.y - fs.y).length() / val, int(p.city), val])
+	if cands.is_empty():
+		return -1
+	cands.sort_custom(func(x, y): return x[0] < y[0])
+	var best := -1
+	var best_h := INF
+	for c in cands.slice(0, 4):
+		var pth := find_path(id, from_sub, int(c[1]))
+		if pth.is_empty():
+			continue
+		var h := path_hours(pth, from_sub) / float(c[2])
+		if h < best_h:
+			best_h = h
+			best = int(c[1])
+	return best
+
+
+## Во сколько раз мы сильнее страны b: её союзники за морем помогают слабо, а если она уже воюет
+## с кем-то ещё, её войско делится
+func war_odds(a: int, b: int) -> float:
+	var their := float(strength(b))
+	for al in allies_of(b):
+		if al.id != a:
+			their += float(strength(al.id)) * (1.0 if reachable(a, al.id) else 0.35)
+	var busy := 0
+	for e in enemies_of(b):
+		if e.id != a:
+			busy += 1
+	their /= 1.0 + 0.4 * busy
+	var mine := float(strength(a))
+	for al in allies_of(a):
+		if reachable(al.id, b):
+			mine += float(strength(al.id)) * 0.5
+	return mine / maxf(1.0, their)
+
+
+## Свой город у границы, ближайший к столице будущего врага: там собирают войско
+func _staging_city(id: int, foe: int) -> int:
+	var fc: Dictionary = w["subs"][int(w["provinces"][int(nation(foe).capital)].city)]
+	var best := -1
+	var best_d := INF
+	for p in provinces_of(id):
+		if int(w["subs"][p.city].occ) >= 0:
+			continue
+		var border := false
+		for q in p.nb:
+			if int(w["provinces"][q].owner) == foe:
+				border = true
+				break
+		if not border:
+			continue
+		var c: Dictionary = w["subs"][p.city]
+		var d := Vector2(c.x - fc.x, c.y - fc.y).length()
+		if d < best_d:
+			best_d = d
+			best = int(p.city)
+	return best
+
+
+## Главная армия страны: самая большая из тех, что не заняты осадой
+func _main_army(id: int) -> Dictionary:
+	var best: Dictionary = {}
+	for a in armies_of(id):
+		if int(a.get("siege", -1)) >= 0:
+			continue
+		if best.is_empty() or int(a.units) > int(best.units):
+			best = a
+	return best
+
+
+func _same_land(a: int, b: int) -> bool:
+	var comp := _land_comp()
+	return comp[a] == comp[b]
+
+
+## Можно ли вообще дойти до врага по суше (иначе война только на море)
+func reachable(a: int, b: int) -> bool:
+	var comp := _land_comp()
+	var mine := {}
+	for p in provinces_of(a):
+		mine[comp[int(p.city)]] = true
+	for p in provinces_of(b):
+		if mine.has(comp[int(p.city)]):
+			return true
+	return false
 
 
 func _nearest_own_city(id: int, from_sub: int) -> int:
@@ -3366,8 +3587,11 @@ func _market_month() -> void:
 		if not enemies_of(n.id).is_empty():
 			war_n += 1
 	var war_k := 1.0 + 0.05 * war_n
-	if routes.is_empty() or game.month == 0:
+	if routes.is_empty():
 		refresh_routes()
+	elif game.month == 0 and _route_job.is_empty():
+		# раз в год пути пересчитываются понемногу каждый час, а не одним рывком
+		_start_route_job()
 	route_flow.clear()
 	for n in alive:
 		n.trade_m = {"export": 0.0, "import": 0.0, "duties": 0.0, "sold": {}, "bought": {}, "partners": {},
@@ -3589,6 +3813,7 @@ func _load_pext(d: Dictionary) -> void:
 
 
 func to_save() -> Dictionary:
+	flush_month()
 	var nations: Array = []
 	for n in w["nations"]:
 		var c: Dictionary = n.duplicate(true)
@@ -4184,6 +4409,40 @@ func refresh_routes() -> void:
 			var r := _make_route(a, b)
 			if not r.is_empty():
 				routes[key(a, b)] = r
+
+
+var _route_job: Dictionary = {}
+
+
+func _start_route_job() -> void:
+	_route_prep()
+	_land_dij.clear()
+	var alive: Array = w["nations"].filter(func(x): return x.alive)
+	var pairs: Array = []
+	for i in alive.size():
+		for j in range(i + 1, alive.size()):
+			pairs.append([int(alive[i].id), int(alive[j].id)])
+	_route_job = {"pairs": pairs, "i": 0, "new": {}}
+
+
+## Несколько пар стран за час, не дольше нескольких миллисекунд; в конце — новые пути разом
+func _route_job_step() -> void:
+	if _route_job.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	var pairs: Array = _route_job.pairs
+	var nw: Dictionary = _route_job.new
+	while int(_route_job.i) < pairs.size() and Time.get_ticks_usec() - t0 < 6000:
+		var pr: Array = pairs[int(_route_job.i)]
+		_route_job.i = int(_route_job.i) + 1
+		if nation(pr[0]).alive and nation(pr[1]).alive:
+			var r := _make_route(pr[0], pr[1])
+			if not r.is_empty():
+				nw[key(pr[0], pr[1])] = r
+	if int(_route_job.i) >= pairs.size():
+		routes = nw
+		routes_ver += 1
+		_route_job = {}
 
 
 ## Доставка от продавца к покупателю: [доля цены, плата за проливы] или [] — не довезти
