@@ -1524,7 +1524,10 @@ func capture(pid: int, new_owner: int, treaty := false) -> void:
 
 
 func _on_fall(id: int, by: int) -> void:
-	add_log("%s пала. Её земли взяла %s." % [nation(id).name, nation(by).name], "war", [id, by])
+	if by >= 0 and not nation(by).is_empty():
+		add_log("%s пала. Её земли взяла %s." % [nation(id).name, nation(by).name], "war", [id, by])
+	else:
+		add_log("%s распалась: её земли разошлись по рукам." % nation(id).name, "war", [id])
 	var bi := bloc_of(id)
 	if bi >= 0:
 		w["blocs"][bi].members.erase(id)
@@ -1541,7 +1544,60 @@ func _on_fall(id: int, by: int) -> void:
 	for a in w["armies"].duplicate():
 		if a.owner == id:
 			w["armies"].erase(a)
+	# города, занятые павшей страной, сразу возвращаются хозяевам; её поселения — хозяевам областей;
+	# её предложения снимаются
+	for sb in w["subs"]:
+		if int(sb.get("own", -1)) == id:
+			sb.own = -1
+	_occupation_cleanup()
+	w["pending"] = w["pending"].filter(func(x): return int(x.get("from", -1)) != id)
 	event.emit("fallen", {"id": id, "by": by})
+
+
+## Договоры, союзы и поселения не должны ссылаться на павшие страны
+func _fix_dead_links() -> void:
+	var dead := {}
+	for n in w["nations"]:
+		if not n.alive:
+			dead[int(n.id)] = true
+	if dead.is_empty():
+		return
+	for d in ["allies", "trades", "naps"]:
+		for k in w[d].keys():
+			var pr: PackedStringArray = String(k).split("|")
+			if dead.has(int(pr[0])) or dead.has(int(pr[1])):
+				w[d].erase(k)
+	for bi in range(w["blocs"].size() - 1, -1, -1):
+		var bl: Dictionary = w["blocs"][bi]
+		var before: int = bl.members.size()
+		bl.members = bl.members.filter(func(m): return not dead.has(int(m)))
+		if bl.members.size() != before:
+			_bloc_check(bi)
+	for sb in w["subs"]:
+		if dead.has(int(sb.get("own", -1))):
+			sb.own = -1
+			changed_sub.emit(sb.id)
+
+
+## Страховка после любой передачи земель (мятеж, удел, вольность, объединение): у живой страны
+## должна быть хоть одна область, и столица — своя. Иначе страна пала или переносит столицу.
+func fix_nations() -> void:
+	_fix_dead_links()
+	for n in w["nations"]:
+		if not n.alive:
+			continue
+		var own := provinces_of(n.id)
+		var cap := int(n.capital)
+		if own.is_empty():
+			n.alive = false
+			var by := int(w["provinces"][cap].owner) if cap >= 0 and cap < w["provinces"].size() else -1
+			_on_fall(int(n.id), by)
+		elif cap < 0 or cap >= w["provinces"].size() or int(w["provinces"][cap].owner) != int(n.id):
+			own.sort_custom(func(x, y): return x.dev > y.dev)
+			var old_name: String = String(w["provinces"][cap].name) if cap >= 0 and cap < w["provinces"].size() else "?"
+			n.capital = int(own[0].id)
+			n.stability = maxf(0.0, float(n.stability) - 10.0)
+			add_log("%s лишилась столицы %s и перенесла двор в %s." % [n.name, old_name, own[0].name], "bad", [n.id])
 
 
 func _war_point(winner: int, loser: int, pts: int) -> void:
@@ -1635,8 +1691,11 @@ func make_peace(a: int, b: int, treaty := false) -> void:
 				sb.occ = -1
 				sb.gar = 0
 				changed_sub.emit(sb.id)
+	_occupation_cleanup()
 	add_log("%s и %s заключили мир." % [nation(a).name, nation(b).name], "peace", [a, b])
-	_reparations(a, b)
+	# у договора своя контрибуция (или её нет — так решили на переговорах); общая пятилетняя — только для мира без договора
+	if not treaty:
+		_reparations(a, b)
 
 
 func peace_price(a: int, b: int) -> float:
@@ -1705,6 +1764,9 @@ func propose(kind: String, a: int, b: int) -> Dictionary:
 
 
 func _accept(kind: String, a: int, b: int) -> void:
+	# ответ мог прийти, когда одной из стран уже нет
+	if not nation(a).get("alive", false) or not nation(b).get("alive", false):
+		return
 	match kind:
 		"peace":
 			make_peace(a, b)
@@ -1886,7 +1948,8 @@ func _bloc_join(a: int, b: int) -> void:
 			add_log("%s и %s заключили союз." % [nation(a).name, nation(b).name], "dip", [a, b])
 			return
 	for m in bl.members:
-		w["allies"][key(newcomer, int(m))] = true
+		if nation(int(m)).get("alive", false) and int(m) != newcomer:
+			w["allies"][key(newcomer, int(m))] = true
 	bl.members.append(newcomer)
 	_deed(newcomer, "allies", bl.name)
 	add_log("%s вступает в союз «%s». Теперь в нём: %s." % [nation(newcomer).name, bl.name, ", ".join(bl.members.map(func(m): return nation(int(m)).base))], "dip", [newcomer])
@@ -1948,7 +2011,7 @@ func month() -> void:
 		["pirates.month()", func(): pirates.month()],
 		["_war_economy_month()", func(): _war_economy_month()],
 		["_stats_month()", func(): _stats_month()],
-		["_occupation_cleanup(); _repair_month(); _build_month()", func(): _occupation_cleanup(); _repair_month(); _build_month()],
+		["_occupation_cleanup(); _repair_month(); _build_month()", func(): fix_nations(); _occupation_cleanup(); _repair_month(); _build_month()],
 		["_produce_month(); _market_month()", func(): _produce_month(); _market_month()],
 		["_world_news(); _ai_chatter()", func(): _world_news(); _ai_chatter()],
 	]
@@ -5176,6 +5239,7 @@ func _break_away(n: Dictionary, p: Dictionary, rv: Dictionary) -> void:
 	n.stability = maxf(0, float(n.stability) - 10)
 	n.estates[rv.estate].loy = 0.0
 	add_log("Мятежники отложились: область %s больше не подчиняется стране %s и стала вольной землёй." % [p.name, n.name], "bad", [n.id])
+	fix_nations()
 	if n.id == game.player:
 		event.emit("toast", {"text": "Область %s отложилась и стала вольной землёй." % p.name})
 
@@ -6049,10 +6113,11 @@ func _war_economy_month() -> void:
 		if not n.alive:
 			continue
 		var enemies := enemies_of(n.id)
-		# блокада: враг вдвое сильнее на море и у него не меньше 5 кораблей
+		# блокада: враг вдвое сильнее на море и у него не меньше 5 кораблей; страну без выхода к морю не запереть
 		var bl: Array = []
 		var my_navy := navy(n.id)
-		for e in enemies:
+		var by_sea := not enemies.is_empty() and trade_port(n.id) >= 0
+		for e in (enemies if by_sea else []):
 			var en := navy(e.id)
 			if en >= 5.0 and en >= my_navy * 2.0:
 				bl.append(e.id)

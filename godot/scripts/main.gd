@@ -214,6 +214,522 @@ func _anim_demo() -> void:
 	get_tree().quit()
 
 
+## Бот-игрок для проверки: открывает разделы, жмёт случайные кнопки, отвечает на события,
+## двигает армии, воюет, мирится, сохраняет и загружает. Ошибки ловит сам движок (SCRIPT ERROR).
+## BOT_MONTHS — сколько месяцев играть, BOT_SEED — случайность.
+func _play_bot() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(OS.get_environment("BOT_SEED")) if OS.has_environment("BOT_SEED") else 1
+	seed(rng.seed)
+	var months := int(OS.get_environment("BOT_MONTHS")) if OS.has_environment("BOT_MONTHS") else 60
+	var t_start := Time.get_ticks_msec()
+	if tut:
+		tut.visible = false
+		world["tut"] = {"step": 999, "skip": true, "tier": 3}
+	var panels := ["realm", "army", "mobil", "diplomacy", "economy", "overview", "provinces", "fleet", "population", "intel",
+		"notifs", "market", "finance", "estates", "guilds", "stats", "news", "build", "journal", "court", "faith"]
+	var skip := ["Выйти", "В главное меню", "Выйти в главное меню", "Выйти из игры", "Пропустить обучение", "?"]
+	var pressed := {}
+	var n_press := 0
+	var n_dialog := 0
+	var n_load := 0
+	var n_orders := 0
+	var stuck := 0
+	var last_dialog := ""
+	var month0: int = int(world["turn"])
+	var it := 0
+	var had := {}
+	for p0 in game.sim.provinces_of(game.player):
+		had[int(p0.id)] = true
+	var log_seen: int = int(world.get("log_total", 0))
+	while int(world["turn"]) - month0 < months:
+		it += 1
+		if not world["nations"][game.player].alive:
+			printerr("БОТ: страна игрока пала на ходу %d" % int(world["turn"]))
+			break
+		# куда делись области игрока: печатаем новости о нём за это время
+		var now_has := {}
+		for p1 in game.sim.provinces_of(game.player):
+			now_has[int(p1.id)] = true
+		var lost: Array = had.keys().filter(func(k): return not now_has.has(k))
+		if not lost.is_empty():
+			var nl: int = int(world.get("log_total", 0)) - log_seen
+			var lg: Array = world["log"].slice(maxi(0, world["log"].size() - nl))
+			var mine := lg.filter(func(e): return e.about.has(game.player)).map(func(e): return String(e.text).substr(0, 140))
+			printerr("БОТ потеря %s: %s | новости: %s" % [game.date_text(), ", ".join(lost.map(func(k): return "%s → %s" % [world["provinces"][k].name, world["nations"][int(world["provinces"][k].owner)].base if int(world["provinces"][k].owner) >= 0 else "никто"])), " // ".join(mine.slice(maxi(0, mine.size() - 4)))])
+		had = now_has
+		log_seen = int(world.get("log_total", 0))
+		# время: от часа до трёх суток
+		var hrs := rng.randi_range(1, 72)
+		for i in hrs:
+			game._advance_hour()
+		# окна событий и предложений: нажать любую кнопку ответа
+		for k in 5:
+			if not dialog.visible:
+				break
+			var txt := _bot_text(dialog_box)
+			if txt == last_dialog:
+				stuck += 1
+				if stuck > 6:
+					printerr("БОТ: окно не закрывается: ", txt.substr(0, 120))
+					dialog.visible = false
+					stuck = 0
+					break
+			else:
+				stuck = 0
+			last_dialog = txt
+			if _bot_press(dialog_box, rng, skip, pressed):
+				n_dialog += 1
+			await get_tree().process_frame
+		# раздел: открыть случайный и понажимать в нём
+		var r := rng.randf()
+		if r < 0.6:
+			var pk: String = panels[rng.randi() % panels.size()]
+			if pk == "court":
+				court_tab = ["dyn", "succ", "vass", "council", "laws", "unrest"][rng.randi() % 6]
+			elif pk == "faith":
+				faith_tab = ["rel", "church", "cul", "edu", "ev"][rng.randi() % 5]
+			elif pk == "economy":
+				econ_tab = ["sum", "goods", "charts"][rng.randi() % 3]
+			_open_panel(pk)
+		elif r < 0.8:
+			var alive: Array = world["nations"].filter(func(x): return x.alive and x.id != game.player)
+			if not alive.is_empty():
+				var nid: int = alive[rng.randi() % alive.size()].id
+				nation_tab[nid] = ["rel", "trade", "union", "court", "faith", "spy", "war"][rng.randi() % 7]
+				_open_panel("nation", nid)
+		elif r < 0.88:
+			_open_panel("province", rng.randi() % world["provinces"].size())
+		else:
+			# редкие окна: павшая страна, история, правитель, вассал
+			var nid2: int = rng.randi() % world["nations"].size()
+			match rng.randi() % 4:
+				0:
+					_open_panel("nation", nid2)
+				1:
+					_open_panel("history", nid2)
+				2:
+					var ru: Dictionary = game.sim.court.ruler_of(nid2)
+					if not ru.is_empty():
+						_open_panel("char", int(ru.id))
+				3:
+					var vs: Array = game.sim.court.vassals_of(game.player)
+					if not vs.is_empty():
+						_open_panel("vassal", int(vs[rng.randi() % vs.size()].id))
+		await get_tree().process_frame
+		# щелчки по карте — как мышью: область, армия, гарнизон, перетаскивание, рамка
+		if rng.randf() < 0.45:
+			var pid: int = rng.randi() % world["provinces"].size()
+			var pr: Dictionary = world["provinces"][pid]
+			var subs: Array = pr.subs
+			var sid: int = int(subs[rng.randi() % subs.size()]) if not subs.is_empty() else int(pr.city)
+			var my_arms: Array = game.sim.armies_of(game.player)
+			match rng.randi() % 6:
+				0, 1:
+					map.province_clicked.emit(pid, sid, rng.randf() < 0.4)
+				2:
+					if not world["armies"].is_empty():
+						map.army_clicked.emit(int(world["armies"][rng.randi() % world["armies"].size()].id))
+				3:
+					if not my_arms.is_empty():
+						map.army_dragged.emit(int(my_arms[rng.randi() % my_arms.size()].id), sid)
+				4:
+					var mine: Array = game.sim.provinces_of(game.player)
+					if not mine.is_empty():
+						var mp: Dictionary = mine[rng.randi() % mine.size()]
+						if rng.randf() < 0.5:
+							map.garrison_clicked.emit(int(mp.id))
+						else:
+							map.garrison_dragged.emit(int(mp.id), sid)
+				5:
+					map.armies_boxed.emit(my_arms.map(func(x): return x.id), rng.randf() < 0.5)
+			await get_tree().process_frame
+		for k in rng.randi_range(0, 3):
+			if dialog.visible or not side.visible:
+				break
+			if _bot_press(side_body, rng, skip, pressed):
+				n_press += 1
+			await get_tree().process_frame
+		# армии: приказ идти к соседнему городу или к врагу; клавиши войск
+		if rng.randf() < 0.35:
+			var arms: Array = game.sim.armies_of(game.player)
+			if not arms.is_empty():
+				var a: Dictionary = arms[rng.randi() % arms.size()]
+				var dest := -1
+				var en: Array = game.sim.enemies_of(game.player)
+				if not en.is_empty() and rng.randf() < 0.7:
+					var e: Dictionary = en[rng.randi() % en.size()]
+					var eps: Array = game.sim.provinces_of(e.id)
+					if not eps.is_empty():
+						dest = int(eps[rng.randi() % eps.size()].city)
+				if dest < 0:
+					var nb: Array = world["subs"][a.at].nb
+					if not nb.is_empty():
+						dest = int(nb[rng.randi() % nb.size()])
+				if dest >= 0:
+					game.sim.order_move(a, dest)
+					n_orders += 1
+				_select_armies([a.id])
+				for kc in [[KEY_H, false], [KEY_TAB, false], [KEY_A, true], [KEY_G, false]]:
+					if rng.randf() < 0.3:
+						var ev := InputEventKey.new()
+						ev.keycode = kc[0]
+						ev.ctrl_pressed = kc[1]
+						ev.pressed = true
+						_hotkey(ev)
+				_select_armies([])
+		# крупные решения: война, мобилизация, наёмники, мир
+		var rr := rng.randf()
+		if rr < 0.04:
+			for n in world["nations"]:
+				if n.alive and n.id != game.player and game.sim.are_neighbors(game.player, n.id) and game.sim.can_declare(game.player, n.id).ok:
+					game.sim.declare_war(game.player, n.id)
+					break
+		elif rr < 0.08:
+			game.sim.mobil.set_level(game.player, rng.randi_range(0, 2))
+		elif rr < 0.10:
+			for e in game.sim.enemies_of(game.player):
+				game.sim.propose("peace", game.player, e.id)
+				break
+		# настройки: открыть, понажимать, закрыть
+		if rng.randf() < 0.03:
+			_show_settings()
+			settings_ui.show_tab(String(SettingsUI.TABS[rng.randi() % SettingsUI.TABS.size()][0]), false)
+			await get_tree().process_frame
+			var sb: Array = []
+			_collect_buttons(settings_ui, sb)
+			sb = sb.filter(func(b): return b.is_visible_in_tree() and not b.disabled and not String(b.get("text") if b.get("text") != null else "").begins_with("Пройти") and String(b.tooltip_text) != "Закрыть (Esc)")
+			if not sb.is_empty():
+				var b: BaseButton = sb[rng.randi() % sb.size()]
+				if b.toggle_mode:
+					b.button_pressed = not b.button_pressed
+				else:
+					b.pressed.emit()
+			settings_ui.visible = false
+		# сохранить и загрузить
+		if rng.randf() < 0.015:
+			_save_game()
+			await _load_game()
+			n_load += 1
+			if tut:
+				tut.visible = false
+		if it % 40 == 0:
+			printerr("БОТ: %d %s, нажато %d, ответов %d, приказов %d, загрузок %d, %.0f с" % [game.year, Game.MONTHS[game.month], n_press, n_dialog, n_orders, n_load, (Time.get_ticks_msec() - t_start) / 1000.0])
+	var top: Array = pressed.keys()
+	top.sort_custom(func(x, y): return pressed[x] > pressed[y])
+	printerr("БОТ ИТОГ: месяцев %d, нажато %d, ответов %d, приказов %d, загрузок %d, областей %d, войн %d" % [int(world["turn"]) - month0, n_press, n_dialog, n_orders, n_load, game.sim.provinces_of(game.player).size(), game.sim.enemies_of(game.player).size()])
+	printerr("БОТ кнопки: ", ", ".join(top.slice(0, 40).map(func(k): return "%s×%d" % [k, pressed[k]])))
+
+
+## Пройти обучение «Первая война» нажатиями, как новичок: каждый шаг должен засчитываться
+func _tut_walk() -> void:
+	seed(int(OS.get_environment("BOT_SEED")) if OS.has_environment("BOT_SEED") else 3)
+	if OS.get_environment("TUT") == "normal":
+		# обычное обучение в начале новой игры
+		world["tut"] = Tutorial.fresh()
+		dialog.visible = false
+		world["pending"].clear()
+		tut.show_step()
+	else:
+		await _start_tutorial()
+	var me := game.player
+	var sim := game.sim
+	var st: Dictionary = tut._state()
+	var tg := int(st.get("target", -1))
+	printerr("ОБУЧЕНИЕ: страна ", world["nations"][me].name, ", цель ", world["nations"][tg].name if tg >= 0 else "нет")
+	var press := func(root: Node, prefix: String) -> bool:
+		var bs: Array = []
+		_collect_buttons(root, bs)
+		for b in bs:
+			if b.is_visible_in_tree() and not b.disabled and _bot_btn_text(b).begins_with(prefix):
+				b.pressed.emit()
+				return true
+		return false
+	var close_dialogs := func() -> void:
+		# как человек: прочитать отчёт и закрыть окно; послам — отказать
+		for _t in 4:
+			if not dialog.visible:
+				return
+			var bs: Array = []
+			_collect_buttons(dialog_box, bs)
+			bs = bs.filter(func(b): return b.is_visible_in_tree() and not b.disabled)
+			var pick: BaseButton = null
+			for b in bs:
+				if _bot_btn_text(b) in ["Закрыть", "Понятно", "Хорошо", "Ясно", "Отказать", "Нет"]:
+					pick = b
+					break
+			if pick == null and not bs.is_empty():
+				pick = bs[bs.size() - 1]
+			if pick == null:
+				dialog.visible = false
+				return
+			pick.pressed.emit()
+			await get_tree().process_frame
+	var hours := func(n: int) -> void:
+		for i in n:
+			game._advance_hour()
+			if i % 24 == 23:
+				await close_dialogs.call()
+				await get_tree().process_frame
+	var total: int = tut.steps().size()
+	var guard := 0
+	while tut.active() and guard < 40:
+		guard += 1
+		var k := int(st.step)
+		var step: Dictionary = tut.steps()[k]
+		var wt: String = step.wait
+		match wt:
+			"":
+				tut.next_b.pressed.emit()
+			"own_province":
+				var cap: int = world["nations"][me].capital
+				map.province_clicked.emit(cap, int(world["provinces"][cap].city), false)
+			"build":
+				var ok: bool = press.call(side_body, "Строить")
+				if not ok:
+					for b0 in ["Здания", "Постройки"]:
+						if press.call(side_body, b0):
+							break
+					await get_tree().process_frame
+					var bs2: Array = []
+					_collect_buttons(side_body, bs2)
+					for b in bs2:
+						if b.is_visible_in_tree() and _bot_btn_text(b).contains("построек"):
+							b.pressed.emit()
+							break
+					await get_tree().process_frame
+					ok = press.call(side_body, "Строить")
+				printerr("  стройка: кнопка ", ok)
+			"panel:army", "panel:economy", "panel:overview", "panel:diplomacy":
+				nav_btns[wt.substr(6)].pressed.emit()
+			"panel:mobil":
+				press.call(side_body, "Мобилизация")
+			"mobilize":
+				if not press.call(side_body, "10 тыс."):
+					printerr("  нет кнопки «10 тыс.»: ", _bot_text(side_body).substr(0, 300))
+			"ready", "unpause":
+				game.paused = false
+				await hours.call(24 * 3)
+			"target":
+				# как новичок: щёлкнуть по земле цели на карте
+				var tps: Array = sim.provinces_of(tg)
+				if not tps.is_empty():
+					map.province_clicked.emit(int(tps[0].id), int(tps[0].city), false)
+			"war":
+				if not press.call(side_body, "Объявить войну"):
+					printerr("  нет кнопки «Объявить войну» в окне: ", side_title.text)
+				await get_tree().process_frame
+				if dialog.visible:
+					press.call(dialog_box, "Объявить войну")
+			"march":
+				game.paused = true
+				var arms: Array = sim.armies_of(me)
+				if arms.is_empty():
+					printerr("  нет армии для похода")
+				else:
+					map.army_clicked.emit(int(arms[0].id))
+					var tcap: int = world["nations"][tg].capital
+					var dest := -1
+					var best := INF
+					for p in sim.provinces_of(tg):
+						var d0: float = Vector2(p.x, p.y).distance_to(Vector2(world["subs"][arms[0].at].x, world["subs"][arms[0].at].y))
+						if d0 < best:
+							best = d0
+							dest = int(p.id)
+					if dest < 0:
+						dest = tcap
+					map.province_clicked.emit(dest, int(world["provinces"][dest].city), false)
+			"fight", "occupy":
+				game.paused = false
+				# армии игрока идут к ближайшему городу цели, если стоят без дела
+				for a in sim.armies_of(me):
+					if not a.path.is_empty() or int(a.get("battle", -1)) >= 0:
+						continue
+					var here: Dictionary = world["subs"][a.at]
+					var reg: Dictionary = world["provinces"][int(here.region)]
+					# у вражеского города — стоим (осада); в деревне врага — идём к городу области; иначе — к ближайшей области врага
+					if int(reg.owner) == tg and int(a.at) == int(reg.city):
+						continue
+					var goal := -1
+					if int(reg.owner) == tg and int(world["subs"][int(reg.city)].occ) != me:
+						goal = int(reg.city)
+					else:
+						var eps: Array = sim.provinces_of(tg).filter(func(q): return int(world["subs"][int(q.city)].occ) != me)
+						if not eps.is_empty():
+							goal = int(eps[0].city)
+					if goal >= 0:
+						sim.order_move(a, goal)
+				await hours.call(24 * 5)
+				var ainfo: Array = []
+				for a in sim.armies_of(me):
+					var sb: Dictionary = world["subs"][a.at]
+					ainfo.append("%d тыс. у %s (%s) путь %d осада %s бой %d" % [a.units, sb.name, world["nations"][int(world["provinces"][sb.region].owner)].base if int(world["provinces"][sb.region].owner) >= 0 else "-", a.path.size(), str(a.get("siege", null)), int(a.get("battle", -1))])
+				printerr("  ", game.date_text(), " очки ", sim.war_score(me, tg), " | ", "; ".join(ainfo), " | у врага армий ", sim.armies_of(tg).size(), " | обучение видно ", tut.visible, " ступень ", tut._info_tier, " режим ", mode, " шаг ", st.step, " готово ", tut._done("fight"), " окно ", dialog.visible, " «", _bot_text(dialog_box).substr(0, 80), "» спрятано окном ", _tut_by_dialog)
+			"peace_land":
+				_open_panel("nation", tg)
+				await get_tree().process_frame
+				press.call(side_body, "Переговоры")
+				await get_tree().process_frame
+				# отметить занятую нами область и предложить мир
+				var sw: Array = []
+				_collect_buttons(dialog_box, sw)
+				var marked := false
+				for b in sw:
+					if b is CheckBox and String(b.text).contains("занята вами") and not String(b.text).begins_with(" "):
+						if not b.button_pressed:
+							b.button_pressed = true
+						marked = true
+						break
+				await get_tree().process_frame
+				printerr("  переговоры: отмечено ", marked, " | ", _bot_text(dialog_box).substr(_bot_text(dialog_box).find("Требования"), 90))
+				press.call(dialog_box, "Предложить мир")
+				await get_tree().process_frame
+				dialog.visible = false
+				await hours.call(24 * 10)
+		await get_tree().process_frame
+		await get_tree().create_timer(0.3).timeout
+		var k2 := int(st.step)
+		printerr("ОБУЧЕНИЕ шаг %d/%d «%s» (%s): %s · окошко обучения %s" % [k + 1, total, step.title, wt, "пройден" if k2 > k else "ещё нет", "видно" if tut.visible else "скрыто"])
+		if k2 == k and guard > 1 and wt in ["", "own_province", "panel:army", "panel:mobil", "target", "war", "march", "build", "mobilize"]:
+			# простой шаг не засчитался с первого раза — это ошибка обучения
+			printerr("  ОШИБКА: шаг не засчитался после действия; окно: ", side_title.text, " | ", _bot_text(side_body).substr(0, 200))
+	printerr("ОБУЧЕНИЕ ИТОГ: ", "пройдено до конца" if not tut.active() else "застряли на шаге %d" % (int(st.step) + 1), ", областей ", sim.provinces_of(me).size(), " (было ", st.get("start_provs", "?"), "), ", game.date_text())
+
+
+## Снимки всех главных окон посреди войны: /tmp/gal/<окно>.png (для проверки глазами)
+func _gallery() -> void:
+	DirAccess.make_dir_recursive_absolute("/tmp/gal")
+	var me := game.player
+	var sim := game.sim
+	world["tut"] = {"step": 999, "skip": true, "tier": 3}
+	if tut:
+		tut.visible = false
+	world["pending"].clear()
+	dialog.visible = false
+	var foe := -1
+	for n in world["nations"]:
+		if n.alive and n.id != me and sim.are_neighbors(me, n.id) and not sim.allied(me, n.id):
+			foe = n.id
+			break
+	world["truces"].erase(sim.key(me, foe))
+	world["naps"].erase(sim.key(me, foe))
+	if foe >= 0 and not sim.at_war(me, foe):
+		sim.declare_war(me, foe)
+	sim.mobil.mobilize_all(me, 20)
+	# войска идут на врага: месяц похода и боёв
+	for i in 24 * 15:
+		game._advance_hour()
+	for a in sim.armies_of(me):
+		var eps: Array = sim.provinces_of(foe)
+		if not eps.is_empty():
+			sim.order_move(a, int(eps[0].city))
+	for i in 24 * 45:
+		game._advance_hour()
+		if i % 24 == 0:
+			world["pending"].clear()
+	world["pending"].clear()
+	dialog.visible = false
+	game.paused = true
+	printerr("ГАЛЕРЕЯ: ", game.date_text(), " ", world["nations"][me].name, " против ", world["nations"][foe].name if foe >= 0 else "-", ", армий ", sim.armies_of(me).size(), ", занято у врага ", world["subs"].filter(func(sb): return int(sb.occ) == me).size())
+	var snap := func(name: String) -> void:
+		for _i in 6:
+			await get_tree().process_frame
+		await get_tree().create_timer(0.9).timeout
+		get_viewport().get_texture().get_image().save_png("/tmp/gal/%s.png" % name)
+		printerr("СНИМОК ", name)
+	var cap: int = world["nations"][me]["capital"]
+	camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
+	map.zoom_at(2.2, get_viewport().get_visible_rect().size / 2)
+	await snap.call("00_map")
+	for k in ["realm", "army", "mobil", "diplomacy", "economy", "provinces", "market", "finance", "estates", "news", "journal", "fleet", "intel"]:
+		_open_panel(k)
+		await snap.call(k)
+	for t in ["dyn", "vass", "unrest"]:
+		court_tab = t
+		_open_panel("court")
+		await snap.call("court_" + t)
+	faith_tab = "rel"
+	_open_panel("faith")
+	await snap.call("faith")
+	# дипломатия с врагом и окно переговоров
+	if foe >= 0:
+		_open_panel("nation", foe)
+		await snap.call("nation_foe")
+		var bs: Array = []
+		_collect_buttons(side_body, bs)
+		for b in bs:
+			if String(b.get("text") if b.get("text") != null else "").begins_with("Переговоры") or _bot_btn_text(b).begins_with("Переговоры"):
+				b.pressed.emit()
+				break
+		await snap.call("peace_talks")
+		dialog.visible = false
+	# занятая врагом или нами область
+	var occ_p := -1
+	for sb in world["subs"]:
+		if int(sb.occ) >= 0:
+			occ_p = int(sb.region)
+			break
+	if occ_p >= 0:
+		map.province_clicked.emit(occ_p, int(world["provinces"][occ_p].city), false)
+		await snap.call("province_occupied")
+	var arms: Array = sim.armies_of(me)
+	if not arms.is_empty():
+		map.army_clicked.emit(int(arms[0].id))
+		var ap: Dictionary = world["subs"][int(arms[0].at)]
+		camera.position = Vector2(ap.x, ap.y) * WorldGen.CELL
+		await snap.call("army_selected")
+	_close_side()
+	_show_settings()
+	await snap.call("settings")
+	settings_ui.visible = false
+
+
+## Нажать случайную видимую кнопку внутри узла (без опасных: выход, главное меню)
+func _bot_press(root: Node, rng: RandomNumberGenerator, skip: Array, pressed: Dictionary) -> bool:
+	var all: Array = []
+	_collect_buttons(root, all)
+	var ok: Array = []
+	for b in all:
+		if not is_instance_valid(b) or not b.is_visible_in_tree() or b.disabled:
+			continue
+		if b is OptionButton or b is MenuButton:
+			continue
+		var t := _bot_btn_text(b)
+		if skip.has(t):
+			continue
+		ok.append(b)
+	if ok.is_empty():
+		return false
+	var b: BaseButton = ok[rng.randi() % ok.size()]
+	var t := _bot_btn_text(b)
+	pressed[t] = int(pressed.get(t, 0)) + 1
+	if b.toggle_mode:
+		b.button_pressed = not b.button_pressed
+	else:
+		b.pressed.emit()
+	return true
+
+
+func _bot_btn_text(b: BaseButton) -> String:
+	var t: String = String(b.get("text")) if b.get("text") != null else ""
+	if t == "" and b.has_meta("title_lbl"):
+		t = String((b.get_meta("title_lbl") as Label).text)
+	if t == "":
+		t = b.tooltip_text.substr(0, 30)
+	return t.substr(0, 40)
+
+
+func _bot_text(root: Node) -> String:
+	var s := ""
+	for c in root.get_children():
+		if c is Label:
+			s += (c as Label).text + " "
+		elif c is RichTextLabel:
+			s += (c as RichTextLabel).get_parsed_text() + " "
+		s += _bot_text(c)
+	return s.substr(0, 300)
+
+
 func _collect_buttons(n: Node, out: Array) -> void:
 	for c in n.get_children():
 		if c is BaseButton:
@@ -261,7 +777,16 @@ func _self_test() -> void:
 		map.fit_view()
 		return
 	pick_nation = int(OS.get_environment("STOLETIYA_PLAYER")) if OS.has_environment("STOLETIYA_PLAYER") else 0
-	_begin_play()
+	if OS.has_environment("STOLETIYA_LOADSAVE"):
+		# открыть готовое сохранение (например, сделанное прошлой версией игры) тем же путём, что «Продолжить»
+		var src := FileAccess.get_file_as_string(OS.get_environment("STOLETIYA_LOADSAVE"))
+		var fw := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		fw.store_string(src)
+		fw.close()
+		await _load_game()
+		printerr("ЗАГРУЖЕНО: ", game.date_text(), " игрок ", game.player, " ", world["nations"][game.player].name)
+	else:
+		_begin_play()
 	var years := int(OS.get_environment("STOLETIYA_YEARS")) if OS.has_environment("STOLETIYA_YEARS") else 0
 	game.sim.update_vis()
 	for i in 24 * (40 + years * 360):
@@ -723,6 +1248,137 @@ func _self_test() -> void:
 		get_tree().quit()
 	elif what == "animdemo":
 		await _anim_demo()
+	elif what == "playbot":
+		await _play_bot()
+		get_tree().quit()
+	elif what == "gallery":
+		await _gallery()
+		get_tree().quit()
+	elif what == "tabmeasure":
+		# какие окна раздвигают боковую панель шире положенного (текст без переноса и т. п.)
+		var limit: float = SIDE_W - 36.0
+		var foe := -1
+		for n in world["nations"]:
+			if n.alive and n.id != game.player and game.sim.are_neighbors(game.player, n.id):
+				foe = n.id
+				break
+		var jobs: Array = []
+		for k in ["realm", "army", "mobil", "diplomacy", "economy", "overview", "provinces", "fleet", "population", "intel", "notifs", "market", "finance", "estates", "guilds", "stats", "news", "build", "journal"]:
+			jobs.append([k, k, -1, ""])
+		for t in ["dyn", "succ", "vass", "council", "laws", "unrest"]:
+			jobs.append(["court " + t, "court", -1, "court:" + t])
+		for t in ["rel", "church", "cul", "edu", "ev"]:
+			jobs.append(["faith " + t, "faith", -1, "faith:" + t])
+		for t in ["sum", "goods", "charts"]:
+			jobs.append(["econ " + t, "economy", -1, "econ:" + t])
+		for t in ["rel", "trade", "union", "court", "faith", "spy", "war"]:
+			jobs.append(["nation " + t, "nation", foe, "nation:" + t])
+		jobs.append(["province", "province", int(world["nations"][game.player].capital), ""])
+		jobs.append(["char", "char", int(game.sim.court.ruler_of(game.player).get("id", -1)), ""])
+		var vs0: Array = game.sim.court.vassals_of(game.player)
+		if not vs0.is_empty():
+			jobs.append(["vassal", "vassal", int(vs0[0].id), ""])
+		var arms0: Array = game.sim.armies_of(game.player)
+		if not arms0.is_empty():
+			jobs.append(["army_one", "army_one", int(arms0[0].id), ""])
+		var bad := 0
+		for j in jobs:
+			var tab: String = j[3]
+			if tab.begins_with("court:"):
+				court_tab = tab.substr(6)
+			elif tab.begins_with("faith:"):
+				faith_tab = tab.substr(6)
+			elif tab.begins_with("econ:"):
+				econ_tab = tab.substr(5)
+			elif tab.begins_with("nation:"):
+				nation_tab[int(j[2])] = tab.substr(7)
+			_open_panel(j[1], j[2])
+			for _i in 3:
+				await get_tree().process_frame
+			var mw: float = side_body.get_combined_minimum_size().x
+			if mw > limit + 1:
+				bad += 1
+				# самый глубокий узел, который ещё шире предела
+				var culprit: Control = side_body
+				var going := true
+				while going:
+					going = false
+					for ch in culprit.get_children():
+						if ch is Control and (ch as Control).visible and (ch as Control).get_combined_minimum_size().x > limit + 1:
+							culprit = ch
+							going = true
+							break
+				printerr("ШИРОКО ", j[0], ": ", int(mw), " > ", int(limit), " — ", culprit.get_class(), " «", (_bot_text(culprit) if not (culprit is Label) else String((culprit as Label).text)).substr(0, 90), "»")
+				var leaves: Array = []
+				var st2: Array = [culprit]
+				while not st2.is_empty():
+					var nd: Node = st2.pop_back()
+					for ch in nd.get_children():
+						st2.append(ch)
+						if ch is Control and (ch as Control).visible and ch.get_child_count() == 0:
+							leaves.append([(ch as Control).get_combined_minimum_size().x, ch.get_class(), String(ch.get("text")).substr(0, 70) if ch.get("text") != null else ""])
+				leaves.sort_custom(func(x, y): return x[0] > y[0])
+				for lv in leaves.slice(0, 3):
+					printerr("     лист: ", lv)
+				var chain: Array = []
+				var nd2: Node = culprit
+				for _d in 4:
+					var best: Control = null
+					for ch in nd2.get_children():
+						if ch is Control and (ch as Control).visible and (best == null or (ch as Control).get_combined_minimum_size().x > best.get_combined_minimum_size().x):
+							best = ch
+					if best == null:
+						break
+					chain.append("%s %d (своё %d)" % [best.get_class(), best.get_combined_minimum_size().x, best.custom_minimum_size.x])
+					nd2 = best
+				printerr("     цепочка: ", " → ".join(chain))
+		printerr("ШИРИНА ИТОГ: окон ", jobs.size(), ", шире положенного ", bad)
+		get_tree().quit()
+	elif what == "tutwalk":
+		await _tut_walk()
+		get_tree().quit()
+	elif what == "gameover":
+		# страна игрока пала: что видит игрок и не ломается ли игра, если окно закрыть
+		var foe := -1
+		for n in world["nations"]:
+			if n.alive and n.id != game.player and game.sim.are_neighbors(game.player, n.id):
+				foe = n.id
+				break
+		for p in game.sim.provinces_of(game.player):
+			game.sim.capture(int(p.id), foe, true)
+		await get_tree().process_frame
+		printerr("ПАЛА: окно ", dialog.visible, " ", _bot_text(dialog_box).substr(0, 120))
+		dialog.visible = false
+		for i in 24 * 60:
+			game._advance_hour()
+		for k in ["realm", "army", "economy", "diplomacy", "provinces", "court", "faith", "market"]:
+			_open_panel(k)
+			await get_tree().process_frame
+		printerr("ПАЛА: дальше без ошибок?")
+	elif what == "merged":
+		# страна игрока вошла в состав другой (присяга по миру, уния по праву на трон)
+		var big := -1
+		for n in world["nations"]:
+			if n.alive and n.id != game.player and game.sim.are_neighbors(game.player, n.id):
+				big = n.id
+				break
+		game.sim.court.vassalize(big, game.player)
+		await get_tree().process_frame
+		printerr("ПРИСЯГА: окно ", dialog.visible, " ", _bot_text(dialog_box).substr(0, 200), " игрок ", game.player, " жив ", world["nations"][game.player].alive)
+		var bs: Array = []
+		_collect_buttons(dialog_box, bs)
+		for b in bs:
+			if String(b.text).begins_with("Играть за"):
+				b.pressed.emit()
+		await get_tree().process_frame
+		printerr("ПРИСЯГА: теперь игрок ", game.player, " ", world["nations"][game.player].name, " жив ", world["nations"][game.player].alive, " окно ", dialog.visible)
+		game.paused = false
+		for i in 24 * 60:
+			game._advance_hour()
+		for k in ["realm", "army", "economy", "diplomacy", "provinces", "court"]:
+			_open_panel(k)
+			await get_tree().process_frame
+		printerr("ПРИСЯГА: дальше без ошибок?")
 	elif what == "zoomtest":
 		# плавное приближение: колёсико трижды, ждём, смотрим масштаб
 		_close_side()
@@ -921,7 +1577,8 @@ func _update_tip() -> void:
 			_tip.visible = false
 		return
 	var now := Time.get_ticks_msec()
-	var over_map: bool = map.hover_ms >= _mouse_ms - 3
+	# мышь ещё ни разу не двигалась в окне или ушла за окно — подсказки нет (иначе она висела в углу экрана)
+	var over_map: bool = _mouse_ms > 0 and map.hover_ms >= _mouse_ms - 3
 	if not over_map or now - _mouse_ms < 450 or map._dragging:
 		return
 	var pid: int = map.province_at_screen(map.hover_pos)
@@ -2503,7 +3160,16 @@ func _gridify(box: Container) -> void:
 		if ok:
 			run.append(ch)
 		else:
-			if run.size() >= 2:
+			# две длинные кнопки в ряд не влезают в окно и раздвигают его — тогда оставляем столбиком
+			var c0 := 0.0
+			var c1 := 0.0
+			for ri in run.size():
+				var mw: float = (run[ri] as Control).get_combined_minimum_size().x
+				if ri % 2 == 0:
+					c0 = maxf(c0, mw)
+				else:
+					c1 = maxf(c1, mw)
+			if run.size() >= 2 and c0 + c1 + 6 <= SIDE_W - 80:
 				var g := GridContainer.new()
 				g.columns = 2
 				g.add_theme_constant_override("h_separation", 6)
@@ -3415,7 +4081,13 @@ func _army_war_cards(a: Dictionary, own: bool) -> void:
 	for k in War.ORDER:
 		if float(r.get(k, 0.0)) >= 0.05:
 			var U: Dictionary = War.UNITS[k]
-			cc.add_child(UiTheme.row(U.name, "%.1f тыс. · %s" % [float(r[k]), U.note]))
+			var rw := UiTheme.row(U.name, "%.1f тыс. · %s" % [float(r[k]), U.note])
+			# пояснение длинное: переносится, а не раздвигает окно
+			var vl: Label = rw.get_child(1)
+			vl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			vl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			vl.size_flags_stretch_ratio = 2.4
+			cc.add_child(rw)
 	for it in [["Боевой дух", float(a.morale), "дух растёт на своей земле и падает от поражений и голода; при низком духе армия бьётся хуже"], ["Опыт", float(a.exp), "опыт копится в битвах: до +30% к силе"], ["Снабжение", float(a.supply), "на чужой земле обоз пустеет, фуражиры разоряют край; без хлеба воины бегут"]]:
 		cc.add_child(UiTheme.row(it[0], "%d из 100" % int(it[1])))
 		var bar := ProgressBar.new()
@@ -5671,6 +6343,21 @@ func _on_sim_event(kind: String, data: Dictionary) -> void:
 				dialog_box.add_child(_btn("Новая игра", func():
 					DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
 					_show_menu(), true))
+		"nation_merged":
+			# страну игрока поглотила другая (присяга, уния по праву на трон): раньше игра молча шла дальше за мёртвую страну
+			if int(data.from) == me and int(data.into) >= 0 and world["nations"][int(data.into)].alive:
+				game.paused = true
+				var big: Dictionary = world["nations"][int(data.into)]
+				_open_dialog("Держава вошла в состав другой")
+				dialog_box.add_child(_note("%s теперь часть страны %s. Можно продолжить игру за неё или начать заново." % [world["nations"][me].name, big.name], UiTheme.TEXT))
+				var into := int(data.into)
+				dialog_box.add_child(_btn("Играть за %s" % big.name, func():
+					dialog.visible = false
+					game.player = into
+					_enter_play(), true))
+				dialog_box.add_child(_btn("Новая игра", func():
+					DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+					_show_menu()))
 
 
 func _update_hud() -> void:
@@ -5778,6 +6465,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_game()
+	if what == NOTIFICATION_WM_MOUSE_EXIT:
+		_mouse_ms = 0
+		if _tip:
+			_tip.visible = false
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mute_unfocused:
 		AudioServer.set_bus_mute(0, true)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
@@ -5888,9 +6579,14 @@ func _panel_court() -> void:
 		["Смута", "война" if cw >= 0 else ("клика" if cr.C.factions.any(func(f): return int(f.nat) == me) else "нет"), Color("#ff8a7a") if cw >= 0 else UiTheme.TEXT, "revolt"],
 	], 3))
 	# просьбы вассалов
-	if cr.C.asks.size() > 0:
+	var my_asks: Array = []
+	for i in cr.C.asks.size():
+		var v0: Dictionary = cr.vassal(cr.C.asks[i].vid)
+		if not v0.is_empty() and int(v0.nat) == me:
+			my_asks.append(i)
+	if my_asks.size() > 0:
 		var ac := _card("Просьбы вассалов")
-		for i in cr.C.asks.size():
+		for i in my_asks:
 			var a: Dictionary = cr.C.asks[i]
 			ac.add_child(_note(cr.ask_text(a), UiTheme.TEXT))
 			var g := _grid2()
@@ -6143,7 +6839,10 @@ func _vassal_row(box: VBoxContainer, v: Dictionary, depth: int) -> void:
 	nm.autowrap_mode = TextServer.AUTOWRAP_WORD
 	vb.add_child(nm)
 	var army_txt := " · войско в поле" if int(v.army) >= 0 else ""
-	vb.add_child(UiTheme.label("%s · верность %+d (%s) · подати %d%% · %d тыс.%s" % [cr.full_name(cr.ch(v.cid)), int(loy), _loy_word(loy), int(round(float(v.tax) * 100)), int(v.troops), army_txt], 12, _loy_col(loy)))
+	var info := UiTheme.label("%s · верность %+d (%s) · подати %d%% · %d тыс.%s" % [cr.full_name(cr.ch(v.cid)), int(loy), _loy_word(loy), int(round(float(v.tax) * 100)), int(v.troops), army_txt], 12, _loy_col(loy))
+	# длинная строка без переноса раздвигала окно шире экрана меню
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(info)
 	h.add_child(vb)
 	var vid: int = int(v.id)
 	var b := Button.new()
@@ -6952,7 +7651,9 @@ func _faith_edu(me: int) -> void:
 	kc.add_child(_note("Накоплено %d. Знания открываются по порядку, быстрее при высокой грамотности и с университетами." % int(a.tech)))
 	for t in Faith.TECHS:
 		var have: bool = a.techs.has(t[0])
-		kc.add_child(UiTheme.label("%s %s — %s%s" % ["✓" if have else "·", t[1], t[3], "" if have else " (нужно %d)" % int(t[2])], 13, Color("#7fd38a") if have else UiTheme.MUTED))
+		var tl := UiTheme.label("%s %s — %s%s" % ["✓" if have else "·", t[1], t[3], "" if have else " (нужно %d)" % int(t[2])], 13, Color("#7fd38a") if have else UiTheme.MUTED)
+		tl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		kc.add_child(tl)
 
 
 func _faith_events(me: int) -> void:

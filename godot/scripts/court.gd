@@ -1534,8 +1534,11 @@ func _vassals_month() -> void:
 		if int(w["turn"]) >= int(v.get("ask_turn", 0)):
 			v.ask_turn = int(w["turn"]) + (randi_range(48, 110) if int(v.nat) == game.player else randi_range(18, 48))
 			_vassal_ask(v)
-	# неотвеченные просьбы забываются, но с обидой
+	# неотвеченные просьбы забываются, но с обидой; просьбы исчезнувших вассалов — сразу
 	for a in C.asks.duplicate():
+		if vassal(a.vid).is_empty():
+			C.asks.erase(a)
+			continue
 		if int(w["turn"]) - int(a.turn) > 12:
 			C.asks.erase(a)
 			var av := vassal(a.vid)
@@ -1597,6 +1600,8 @@ func _vassal_ask(v: Dictionary) -> void:
 
 func ask_text(a: Dictionary) -> String:
 	var v := vassal(a.vid)
+	if v.is_empty():
+		return ""
 	var kind := String(a.kind)
 	if kind == "tax":
 		return "%s просит снизить подати до %d%%." % [vassal_name(v), int(maxf(0.1, float(v.tax) - 0.1) * 100)]
@@ -1673,6 +1678,8 @@ func _remove_vassal(v: Dictionary, quiet: bool) -> void:
 	if not c.is_empty() and String(c.role) == "vassal":
 		c.role = "courtier"
 	C.vassals.erase(str(int(v.id)))
+	# его просьбы больше некому исполнять
+	C.asks = C.asks.filter(func(a): return int(a.vid) != int(v.id))
 	_vdirty = true
 	if not quiet:
 		sim.add_log("%s: лен %s упразднён." % [w["nations"][int(v.nat)].name, vassal_name(v)], "info", [int(v.nat)])
@@ -2708,6 +2715,9 @@ func merge_into(a: int, b: int, why: String) -> void:
 	for sb in w["subs"]:
 		if int(sb.occ) == b:
 			sb.occ = -1
+		# поселения, отданные стране b по договорам, теперь у a
+		if int(sb.get("own", -1)) == b:
+			sb.own = a
 	for ar in w["armies"]:
 		if int(ar.owner) == b:
 			ar.owner = a
@@ -2737,7 +2747,7 @@ func merge_into(a: int, b: int, why: String) -> void:
 	_vdirty = true
 	if why != "смута":
 		sim.add_log("%s вошла в состав страны %s (%s)." % [nb.name, na.name, why], "ruler", [a, b])
-	sim.event.emit("merged", {"into": a, "from": b})
+	sim.event.emit("nation_merged", {"into": a, "from": b})
 
 
 func _alive_count() -> int:
@@ -2828,6 +2838,8 @@ func spawn_nation(parent: int, regs: Array, ruler: Dictionary, gov: String, kind
 	sim.update_vis()
 	sim.faith.on_spawn(id)
 	sim.event.emit("spawned", {"id": id})
+	# у страны-родителя могли забрать столицу или все земли
+	sim.fix_nations()
 	return n
 
 

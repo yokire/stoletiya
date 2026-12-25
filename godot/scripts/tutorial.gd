@@ -54,7 +54,7 @@ const COURSE := [
 	{"title": "Цель", "wait": "target",
 		"text": "Нажмите на землю страны {target} на карте или найдите её в «Дипломатии». Откроется окно страны."},
 	{"title": "Объявите войну", "wait": "war",
-		"text": "В окне страны {target} нажмите «Объявить войну». Сначала поставьте время на паузу пробелом."},
+		"text": "В окне страны {target} откройте вкладку «Война» и нажмите «Объявить войну». Сначала поставьте время на паузу пробелом."},
 	{"title": "В поход", "wait": "march",
 		"text": "Нажмите на свою армию, потом на город страны {target}. Армия пойдёт туда. Двойной щелчок выбирает все отряды в одном месте."},
 	{"title": "Битва", "wait": "fight",
@@ -62,7 +62,7 @@ const COURSE := [
 	{"title": "Возьмите город", "wait": "occupy",
 		"text": "Встаньте армией у вражеского города. Начнётся осада — полоса покажет, когда город падёт."},
 	{"title": "Мир с землёй", "wait": "peace_land",
-		"text": "В окне страны {target} нажмите «Мирные переговоры», отметьте занятую область и предложите мир. Занятые вами земли стоят дешевле."},
+		"text": "В окне страны {target} нажмите «Переговоры: выбрать условия», отметьте занятую область и нажмите «Предложить мир». Занятые вами земли стоят дешевле."},
 	{"title": "Готово", "wait": "",
 		"text": "Вы взяли землю у соседа. Дальше играйте сами: стройтесь, торгуйте и не держите армию дольше нужного — хозяйство это помнит."},
 ]
@@ -147,7 +147,15 @@ func _state() -> Dictionary:
 	if not w.has("tut") or typeof(w["tut"]) != TYPE_DICTIONARY:
 		# Старое сохранение: обучения не было, все разделы открыты
 		w["tut"] = {"step": STEPS.size(), "skip": true, "tier": 3}
-	return w["tut"]
+	var st: Dictionary = w["tut"]
+	# сохранение из прошлой версии может не знать новых полей
+	if not st.has("tier"):
+		st["tier"] = 3
+	if not st.has("step"):
+		st["step"] = STEPS.size()
+	if not st.has("skip"):
+		st["skip"] = true
+	return st
 
 
 ## Новая кампания: обучение с первого шага, сложные разделы закрыты
@@ -241,6 +249,11 @@ func show_step() -> void:
 	text_l.text = String(st.text).replace("{nation}", nm).replace("{target}", tn)
 	step_l.text = "Обучение · %d из %d" % [int(s.step) + 1, steps().size()]
 	var wt: String = st.wait
+	# шаг «Объявите войну»: окно страны-цели сразу на вкладке «Война», где эта кнопка
+	if wt == "war" and tg >= 0:
+		main.nation_tab[tg] = "war"
+		if main.side.visible and main.panel == "nation" and int(main.panel_arg) == tg:
+			main._refresh_panel()
 	next_b.visible = true
 	next_b.text = "Начать играть" if int(s.step) == steps().size() - 1 else ("Дальше" if wt == "" else "Позже")
 	skip_b.visible = true
@@ -288,6 +301,10 @@ func _done(wt: String) -> bool:
 		"ready":
 			return sim.mobil.st(main.world["nations"][me]).queue.is_empty() and not main.game.paused
 		"target":
+			# щелчок по земле цели открывает окно области — сразу ведём в окно страны, как обещает подсказка
+			if main.side.visible and main.panel == "province" and int(main.panel_arg) >= 0 and tg >= 0 and int(main.world["provinces"][int(main.panel_arg)].owner) == tg:
+				main._open_panel("nation", tg, true)
+				return true
 			return main.side.visible and main.panel == "nation" and int(main.panel_arg) == tg
 		"war":
 			return tg >= 0 and sim.at_war(me, tg)
