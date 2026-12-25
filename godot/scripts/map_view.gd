@@ -640,7 +640,10 @@ func _process(_delta: float) -> void:
 		if absf(nz - _zt) < _zt * 0.002:
 			nz = _zt
 			_zt = 0.0
-		zoom_at(nz / z, _za)
+		_zoom_light(nz / z, _za)
+		# приближение закончилось — один раз перерисовать подписи и города под новый масштаб
+		if _zt == 0.0:
+			_redraw()
 	if _borders_dirty and Time.get_ticks_msec() / 1000.0 - _borders_at > 1.0:
 		_borders_dirty = false
 		_borders_at = Time.get_ticks_msec() / 1000.0
@@ -661,7 +664,9 @@ func _process(_delta: float) -> void:
 	# Камера ушла за запас неподвижного слоя — перерисовать его
 	if camera and _static_zoom > 0:
 		var v := _view_rect()
-		if not _static_rect.encloses(v) or absf(_static_zoom - camera.zoom.x) > 0.0001:
+		# пока идёт плавное приближение, неподвижный слой не перерисовываем каждый кадр (только если
+		# экран вышел за его запас) — так приближение не подтормаживает
+		if not _static_rect.encloses(v) or (absf(_static_zoom - camera.zoom.x) > 0.0001 and _zt <= 0.0):
 			var top := get_node_or_null("Top")
 			if top:
 				top.queue_redraw()
@@ -1332,6 +1337,18 @@ func _min_zoom() -> float:
 	var vs := get_viewport_rect().size
 	var ms := map_size()
 	return minf(vs.x / ms.x, vs.y / ms.y) * 0.6
+
+
+## Как zoom_at, но без перерисовки неподвижного слоя (для кадров плавного приближения)
+func _zoom_light(factor: float, screen_pos: Vector2) -> void:
+	var nz := clampf(camera.zoom.x * factor, _min_zoom(), 10.0)
+	var before := _screen_to_world(screen_pos)
+	camera.zoom = Vector2(nz, nz)
+	var after := _screen_to_world(screen_pos)
+	camera.position += before - after
+	_clamp()
+	queue_redraw()
+	_redraw_dyn()
 
 
 func zoom_at(factor: float, screen_pos: Vector2) -> void:

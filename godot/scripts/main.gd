@@ -132,6 +132,18 @@ func _anim_demo() -> void:
 	# другой раздел: «Экономика»
 	_open_panel("economy")
 	await wait.call(1.1)
+	# окошко «?»: пояснение проявляется рядом со значком
+	var qs: Array = []
+	_collect_buttons(side_body, qs)
+	for b in qs:
+		if b is Button and (b as Button).text == "?":
+			_help_hold = true
+			_help_show(b)
+			break
+	await wait.call(1.8)
+	_help_hold = false
+	_help_hide()
+	await wait.call(0.3)
 	# казна растёт — число бежит и вспыхивает
 	world["nations"][game.player].gold = float(world["nations"][game.player].gold) + 640.0
 	_update_hud()
@@ -196,6 +208,9 @@ func _anim_demo() -> void:
 	await wait.call(1.2)
 	menu.visible = false
 	await wait.call(0.4)
+	# выход в главное меню: шторка, окно выпрыгивает, кнопки появляются по очереди
+	_show_menu()
+	await wait.call(2.4)
 	get_tree().quit()
 
 
@@ -708,6 +723,15 @@ func _self_test() -> void:
 		get_tree().quit()
 	elif what == "animdemo":
 		await _anim_demo()
+	elif what == "zoomtest":
+		# плавное приближение: колёсико трижды, ждём, смотрим масштаб
+		_close_side()
+		var z0 := camera.zoom.x
+		var mid := get_viewport().get_visible_rect().size / 2.0
+		for i in 3:
+			map._wheel(MapView.zoom_step, mid)
+		await get_tree().create_timer(1.2).timeout
+		printerr("ПРИБЛИЖЕНИЕ %.3f → %.3f (ждали %.3f)" % [z0, camera.zoom.x, z0 * pow(MapView.zoom_step, 3)])
 	elif what == "autosave":
 		# автосохранение: три месяца игры, файл обновился и читается, дата совпадает
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
@@ -1527,6 +1551,11 @@ func _overlay() -> Control:
 func toast(text: String) -> void:
 	toast_lbl.text = text
 	var was := toast_pill.visible and _toast_t > 0.4
+	# окошко обучения внизу — сообщение встаёт над ним, а не под ним
+	var lift := 0.0
+	if tut and tut.visible:
+		lift = tut.size.y + 10.0
+	toast_pill.offset_bottom = -62.0 - lift
 	_fit_pill(toast_pill, toast_lbl, 640.0)
 	UiAnim.stop(toast_pill, "tw_f")
 	toast_pill.visible = true
@@ -1601,6 +1630,7 @@ func _short(text: String) -> String:
 # Пока курсор над значком или над окошком, оно не исчезает, его можно листать колесиком.
 # Увёл курсор — окошко прячется.
 
+var _help_hold := false     # для показа в видео: окошко не прячется само
 var _help_pop: PanelContainer
 var _help_txt: RichTextLabel
 var _help_scroll: ScrollContainer
@@ -1699,7 +1729,7 @@ func _help_tick() -> void:
 			var w := _help_want
 			_help_want = null
 			_help_show(w)
-	if _help_pop and _help_pop.visible:
+	if _help_pop and _help_pop.visible and not _help_hold:
 		var ok := _help_pop.get_global_rect().grow(4).has_point(mp)
 		if _help_owner and is_instance_valid(_help_owner) and _help_owner.is_visible_in_tree():
 			ok = ok or _help_owner.get_global_rect().grow(2).has_point(mp)
