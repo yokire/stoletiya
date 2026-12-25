@@ -1,7 +1,7 @@
 class_name Sfx
 extends Node
 ## Звуки событий (присланы автором игры, сделаны в Stable Audio): рог войны, зов мира, взятый город.
-## Громкость и «Без звука» — общие с музыкой.
+## «Без звука» — общий с музыкой, громкость — своя (шина Sfx, ползунок «Звуки событий»).
 
 const SOUNDS := {
 	"war": ["res://sfx/horn_drum_long.ogg", "res://sfx/horn_drum_short.ogg"],
@@ -26,6 +26,8 @@ var _foes := {}
 
 func _ready() -> void:
 	_p = AudioStreamPlayer.new()
+	# шина «Sfx»: громкость — ползунок «Звуки событий» в настройках
+	_p.bus = "Sfx" if AudioServer.get_bus_index("Sfx") >= 0 else "Master"
 	add_child(_p)
 	for k in SOUNDS:
 		_streams[k] = SOUNDS[k].filter(func(f): return ResourceLoader.exists(f)).map(func(f): return load(f))
@@ -53,7 +55,7 @@ func watch(sim: Sim, me: int) -> void:
 
 func play(kind: String) -> bool:
 	var lst: Array = _streams.get(kind, [])
-	if lst.is_empty() or not music or music.muted or music.volume <= 0.001:
+	if lst.is_empty() or not music or music.muted:
 		return false
 	var t := Time.get_ticks_msec()
 	if _last.has(kind) and t - int(_last[kind]) < GAP:
@@ -65,6 +67,6 @@ func play(kind: String) -> bool:
 	_last[kind] = t
 	_now = kind
 	_p.stream = lst[i % lst.size()]
-	_p.volume_db = linear_to_db(clampf(music.volume, 0.05, 1.0))
+	_p.volume_db = -1.0
 	_p.play()
 	return true

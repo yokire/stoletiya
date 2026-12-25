@@ -35,7 +35,8 @@ func _ready() -> void:
 	_a = AudioStreamPlayer.new()
 	_b = AudioStreamPlayer.new()
 	for p in [_a, _b]:
-		p.bus = "Master"
+		# своя шина «Music»: её громкость — ползунок «Музыка», общая — «Общая громкость»
+		p.bus = "Music" if AudioServer.get_bus_index("Music") >= 0 else "Master"
 		p.volume_db = -80.0
 		add_child(p)
 	_a.finished.connect(_on_finished.bind(_a))

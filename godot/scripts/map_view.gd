@@ -76,8 +76,22 @@ const LAYERS := {"nations": "Названия государств", "regions": 
 var layers := {"nations": true, "regions": true, "cities": true, "borders": true, "armies": true, "routes": false,
 	"sea": true, "castles": true, "ports": true, "capitals": true}
 var wasd := false
+## Настройки карты (окно «Настройки → Карта»), общие для всех карт
+static var smooth_zoom := true    # колёсико приближает плавно
+static var zoom_step := 1.15      # на сколько приближает один щелчок
+static var pan_k := 1.0           # скорость прокрутки стрелками и WASD
+static var edge_pan := false      # карта едет, когда мышь у края экрана
+static var bright := 1.0          # яркость карты
+static var troop_anim := true     # воины шагают
+var _zt := 0.0                    # куда идёт плавное приближение (0 — никуда)
+var _za := Vector2.ZERO           # вокруг какой точки экрана
 ## Простая карта (простой режим): меньше мелких поселений и подписей издалека
 var simple := false
+
+
+## Применить настройки вида: яркость
+func apply_prefs() -> void:
+	modulate = Color(bright, bright, bright)
 
 
 func set_layer(k: String, on: bool) -> void:
@@ -116,6 +130,7 @@ func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
 	world = w
 	game = g
 	camera = cam
+	apply_prefs()
 	# Шрифт с полем расстояний: надписи на карте чёткие при любом приближении
 	# Числа на значках — обычным шрифтом, остальные надписи — рукописными
 	_font = UiTheme.font("hand").duplicate()
@@ -601,9 +616,31 @@ func _process(_delta: float) -> void:
 			dir.y -= 1
 		if (wasd and Input.is_physical_key_pressed(KEY_S)) or Input.is_physical_key_pressed(KEY_DOWN):
 			dir.y += 1
+		# у края экрана (если включено в настройках и мышь над картой, а не над окном)
+		if edge_pan and DisplayServer.window_is_focused():
+			var mp := get_viewport().get_mouse_position()
+			var vs := get_viewport_rect().size
+			var e := 6.0
+			if Rect2(Vector2.ZERO, vs).has_point(mp) and get_viewport().gui_get_hovered_control() == null:
+				if mp.x <= e:
+					dir.x -= 1
+				elif mp.x >= vs.x - e:
+					dir.x += 1
+				if mp.y <= e:
+					dir.y -= 1
+				elif mp.y >= vs.y - e:
+					dir.y += 1
 		if dir != Vector2.ZERO:
-			camera.position += dir.normalized() * 700.0 * _delta / camera.zoom.x
+			camera.position += dir.normalized() * 700.0 * pan_k * _delta / camera.zoom.x
 			_clamp()
+	# плавное приближение: каждый кадр треть пути до цели, точка под мышью остаётся на месте
+	if _zt > 0.0 and camera:
+		var z := camera.zoom.x
+		var nz := lerpf(z, _zt, 1.0 - exp(-_delta * 14.0))
+		if absf(nz - _zt) < _zt * 0.002:
+			nz = _zt
+			_zt = 0.0
+		zoom_at(nz / z, _za)
 	if _borders_dirty and Time.get_ticks_msec() / 1000.0 - _borders_at > 1.0:
 		_borders_dirty = false
 		_borders_at = Time.get_ticks_msec() / 1000.0
@@ -1280,6 +1317,23 @@ func fit_view() -> void:
 	_redraw()
 
 
+## Щелчок колёсика: сразу или плавно (цель копится, если крутить быстро)
+func _wheel(factor: float, screen_pos: Vector2) -> void:
+	if not smooth_zoom or not UiAnim.on():
+		_zt = 0.0
+		zoom_at(factor, screen_pos)
+		return
+	var base := _zt if _zt > 0.0 else camera.zoom.x
+	_zt = clampf(base * factor, _min_zoom(), 10.0)
+	_za = screen_pos
+
+
+func _min_zoom() -> float:
+	var vs := get_viewport_rect().size
+	var ms := map_size()
+	return minf(vs.x / ms.x, vs.y / ms.y) * 0.6
+
+
 func zoom_at(factor: float, screen_pos: Vector2) -> void:
 	var vs := get_viewport_rect().size
 	var ms := map_size()
@@ -1354,9 +1408,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if get_viewport().gui_get_hovered_control() != null:
 				return
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-			zoom_at(1.15, event.position)
+			_wheel(zoom_step, event.position)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-			zoom_at(1 / 1.15, event.position)
+			_wheel(1.0 / zoom_step, event.position)
 		elif event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 			# двойной щелчок по своему отряду — выбрать все отряды, что стоят с ним рядом
 			if event.pressed and event.double_click and event.button_index == MOUSE_BUTTON_LEFT:
@@ -1679,7 +1733,7 @@ func _draw_side(ci: CanvasItem, arms: Array, owner: int, side: float, t: float, 
 		var kind: String = kinds[i % kinds.size()]
 		var lunge := sin(t * 6.0 + float(i + seed) * 1.3) * 1.6
 		var o := Vector2(side * (9.0 + i * 7.0) - side * lunge, (i % 2) * 4.0 - 2.0)
-		var fr := int(t * 8.0 + i + seed) % 4
+		var fr := (int(t * 8.0 + i + seed) % 4) if troop_anim else 0
 		var tex: Texture2D = PixelTroops.frame(world, owner, kind, fr)
 		var sz := PixelTroops.draw_size(tex, kind, 26.0)
 		ci.draw_colored_polygon(_ell(o + Vector2(1, 0.6), sz.x * 0.34, 1.6, 12), Color(0.05, 0.04, 0.02, 0.4))
@@ -2972,7 +3026,7 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	if not a.path.is_empty():
 		left = world["subs"][a.path[0]].x < world["subs"][a.at].x
 	for i in spots.size():
-		var fr := (int(t * 7.0 + i * 1.7 + float(a.id)) % 4) if moving else 0
+		var fr := (int(t * 7.0 + i * 1.7 + float(a.id)) % 4) if moving and troop_anim else 0
 		var tex: Texture2D = PixelTroops.frame(world, a.owner, kind, fr)
 		var sz := PixelTroops.draw_size(tex, kind, 32.0)
 		var o: Vector2 = spots[i]

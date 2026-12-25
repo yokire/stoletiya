@@ -164,7 +164,102 @@ static func make() -> Theme:
 	t.set_stylebox("fill", "ProgressBar", box(Color(0.86, 0.66, 0.2), Color(0.36, 0.25, 0.07), 1, 0, 0))
 	t.set_color("font_color", "RichTextLabel", TEXT)
 	t.set_color("default_color", "RichTextLabel", TEXT)
+	# Всплывающие подсказки: тёмно-синее окошко с тонкой золотой рамкой
+	var tip := box(Color(0.03, 0.06, 0.15, 0.97), Color(0.95, 0.76, 0.3, 0.75), 1, 6, 8)
+	tip.shadow_color = Color(0, 0, 0, 0.45)
+	tip.shadow_size = 6
+	t.set_stylebox("panel", "TooltipPanel", tip)
+	t.set_color("font_color", "TooltipLabel", TEXT)
+	t.set_font_size("font_size", "TooltipLabel", fs(14))
+	t.set_font("font", "TooltipLabel", font("hand"))
+	# Выпадающие списки (кнопка «Карта» и другие): то же окошко, строка под мышью — золотая
+	var pm := box(Color(0.03, 0.06, 0.15, 0.98), Color(0.95, 0.76, 0.3, 0.7), 1, 6, 6)
+	pm.shadow_color = Color(0, 0, 0, 0.45)
+	pm.shadow_size = 8
+	t.set_stylebox("panel", "PopupMenu", pm)
+	var ph := box(Color(1.0, 0.8, 0.3, 0.16), Color(1.0, 0.8, 0.3, 0.35), 1, 4, 4)
+	t.set_stylebox("hover", "PopupMenu", ph)
+	t.set_color("font_color", "PopupMenu", TEXT)
+	t.set_color("font_hover_color", "PopupMenu", Color("#ffe27a"))
+	t.set_color("font_separator_color", "PopupMenu", Color("#d9b84a"))
+	t.set_font_size("font_size", "PopupMenu", fs(14))
+	t.set_constant("v_separation", "PopupMenu", 8)
+	# Поле поиска
+	var le := box(Color(0.02, 0.04, 0.11, 0.85), Color(0.95, 0.76, 0.3, 0.45), 1, 6, 6)
+	var lef := box(Color(0.03, 0.06, 0.16, 0.95), Color(1.0, 0.85, 0.35, 0.95), 1, 6, 6)
+	t.set_stylebox("normal", "LineEdit", le)
+	t.set_stylebox("focus", "LineEdit", lef)
+	t.set_color("font_color", "LineEdit", TEXT)
+	t.set_color("font_placeholder_color", "LineEdit", Color(0.72, 0.68, 0.56, 0.7))
+	t.set_color("caret_color", "LineEdit", Color("#ffd84a"))
+	t.set_color("selection_color", "LineEdit", Color(1.0, 0.8, 0.3, 0.35))
+	# Галочки — золотые переключатели
+	for pair in [["checked", "v2_check_on"], ["unchecked", "v2_check_off"], ["checked_disabled", "v2_check_on_dis"], ["unchecked_disabled", "v2_check_off_dis"]]:
+		var ic := tex(pair[1])
+		if ic:
+			t.set_icon(pair[0], "CheckButton", ic)
+			t.set_icon(pair[0], "CheckBox", ic)
+	var cbn := StyleBoxEmpty.new()
+	cbn.content_margin_left = 4
+	cbn.content_margin_right = 4
+	cbn.content_margin_top = 4
+	cbn.content_margin_bottom = 4
+	var cbh := box(Color(1.0, 0.85, 0.4, 0.07), Color(0, 0, 0, 0), 0, 6, 4)
+	for cls in ["CheckButton", "CheckBox"]:
+		t.set_stylebox("normal", cls, cbn)
+		t.set_stylebox("pressed", cls, cbn)
+		t.set_stylebox("hover", cls, cbh)
+		t.set_stylebox("hover_pressed", cls, cbh)
+		t.set_stylebox("focus", cls, StyleBoxEmpty.new())
+		t.set_color("font_color", cls, TEXT)
+		t.set_color("font_hover_color", cls, Color("#ffe27a"))
+		t.set_color("font_pressed_color", cls, TEXT)
+		t.set_color("font_hover_pressed_color", cls, Color("#ffe27a"))
+	t.set_constant("h_separation", "CheckButton", 10)
+	# Ползунок: круглая золотая пуговица
+	var knob := knob_tex()
+	if knob:
+		t.set_icon("grabber", "HSlider", knob)
+		t.set_icon("grabber_highlight", "HSlider", knob)
 	return t
+
+
+static var _knob: Texture2D
+
+
+## Пуговица ползунка — уменьшенная круглая кнопка
+static func knob_tex() -> Texture2D:
+	if _knob:
+		return _knob
+	var t := tex("v2_round")
+	if t == null:
+		return null
+	var img := t.get_image()
+	if img == null:
+		return null
+	img.decompress()
+	img.resize(24, 24, Image.INTERPOLATE_LANCZOS)
+	_knob = ImageTexture.create_from_image(img)
+	return _knob
+
+
+## Тонкая золотая черта под заголовком: яркая слева, гаснет вправо
+static func header_line(alpha := 0.75) -> TextureRect:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
+	g.colors = PackedColorArray([Color(1.0, 0.82, 0.3, alpha), Color(1.0, 0.82, 0.3, alpha * 0.35), Color(1.0, 0.82, 0.3, 0.0)])
+	var gt := GradientTexture2D.new()
+	gt.gradient = g
+	gt.width = 256
+	gt.height = 1
+	var r := TextureRect.new()
+	r.texture = gt
+	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	r.stretch_mode = TextureRect.STRETCH_SCALE
+	r.custom_minimum_size = Vector2(0, 1)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	r.set_meta("hline", true)
+	return r
 
 
 ## Главная кнопка: светлая рамка с листьями и золотой текст
@@ -207,6 +302,7 @@ static func row(name: String, value: String) -> HBoxContainer:
 	b.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	h.add_child(a)
 	h.add_child(b)
+	h.set_meta("row", true)
 	# числа со знаком: минус — красным со стрелкой вниз, плюс — зелёным со стрелкой вверх
 	var v := value.strip_edges()
 	if v.length() >= 2 and (v[0] == "−" or v[0] == "-") and v[1].is_valid_int() and v.substr(1).replace(" ", "").replace(",", "").replace(".", "").to_int() != 0:

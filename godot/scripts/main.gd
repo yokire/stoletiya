@@ -52,6 +52,9 @@ var _history: Array = []
 
 
 func _ready() -> void:
+	# Анимации интерфейса: раньше всех, чтобы каждая новая кнопка получила отклик на мышь
+	add_child(UiAnim.new())
+	_setup_buses()
 	# Кнопки не держат фокус: пробел всегда ставит паузу, а не нажимает последнюю кнопку
 	get_tree().node_added.connect(func(n):
 		if n is BaseButton:
@@ -80,8 +83,127 @@ func _run_test() -> void:
 	if shot != "":
 		for _i in 8:
 			await get_tree().process_frame
+		# дождаться, пока доиграют анимации окон
+		if UiAnim.on():
+			await get_tree().create_timer(0.9).timeout
 		get_viewport().get_texture().get_image().save_png(shot)
 		get_tree().quit()
+
+
+## Показ анимаций для видео (запуск с --write-movie): окна, кнопки, числа, карта, настройки
+func _anim_demo() -> void:
+	var wait := func(sec: float) -> void:
+		await get_tree().create_timer(sec).timeout
+	world["pending"].clear()
+	dialog.visible = false
+	if tut:
+		tut.visible = false
+	_select_armies([])
+	_close_side()
+	game.paused = true
+	var cap: int = world["nations"][game.player]["capital"]
+	camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
+	camera.zoom = Vector2(2.2, 2.2)
+	map._redraw()
+	await wait.call(0.8)
+	# раздел «Армия»: окно выезжает, карточки проявляются
+	_open_panel("army")
+	await wait.call(1.3)
+	# наведение и нажатие на карточку
+	var cards: Array = []
+	_collect_buttons(side_body, cards)
+	var pick: Button = null
+	for b in cards:
+		if b.has_meta("title_lbl") and not b.disabled:
+			pick = b
+			break
+	if pick:
+		pick.mouse_entered.emit()
+		UiAnim.inst._hover(pick, true)
+		await wait.call(0.7)
+		UiAnim.inst._press(pick, true)
+		await wait.call(0.12)
+		UiAnim.inst._press(pick, false)
+		await wait.call(0.5)
+		UiAnim.inst._hover(pick, false)
+		pick.mouse_exited.emit()
+	toast("Наёмники «Белая рота» идут в столицу.")
+	await wait.call(1.4)
+	# другой раздел: «Экономика»
+	_open_panel("economy")
+	await wait.call(1.1)
+	# казна растёт — число бежит и вспыхивает
+	world["nations"][game.player].gold = float(world["nations"][game.player].gold) + 640.0
+	_update_hud()
+	await wait.call(1.0)
+	# новые уведомления — колокольчик мерцает
+	notif_unread = 3
+	_update_notif_btn()
+	toast("Королевство Корвен предлагает торговый договор.")
+	await wait.call(1.6)
+	_close_side()
+	await wait.call(0.6)
+	# плавное приближение колёсиком
+	var mid := get_viewport().get_visible_rect().size / 2.0
+	for i in 3:
+		map._wheel(MapView.zoom_step, mid + Vector2(60, -20))
+		await wait.call(0.16)
+	await wait.call(0.9)
+	for i in 4:
+		map._wheel(1.0 / MapView.zoom_step, mid)
+		await wait.call(0.12)
+	await wait.call(0.9)
+	# перелёт камеры к дальней области
+	var far := -1
+	var best := 0.0
+	for p in game.sim.provinces_of(game.player):
+		var d := Vector2(p.x, p.y).distance_to(Vector2(world["provinces"][cap].x, world["provinces"][cap].y))
+		if d > best:
+			best = d
+			far = p.id
+	if far >= 0:
+		_goto_province(far)
+	await wait.call(1.6)
+	_close_side()
+	await wait.call(0.5)
+	# настройки: окно выпрыгивает, разделы, переключатель, выбор
+	_show_settings()
+	await wait.call(1.0)
+	settings_ui.show_tab("ui")
+	await wait.call(0.9)
+	var sws: Array = []
+	_collect_buttons(settings_ui, sws)
+	for b in sws:
+		if b is UiSwitch and b.is_visible_in_tree():
+			b.button_pressed = not b.button_pressed
+			await wait.call(0.6)
+			b.button_pressed = not b.button_pressed
+			break
+	await wait.call(0.4)
+	for want in ["Сразу", "Обычно"]:
+		for b in sws:
+			if b is Button and (b as Button).text == want and b.is_visible_in_tree():
+				(b as Button).pressed.emit()
+				break
+		await wait.call(0.5)
+	settings_ui.show_tab("map")
+	await wait.call(0.9)
+	settings_ui.show_tab("sound")
+	await wait.call(0.9)
+	settings_ui.hide_settings()
+	await wait.call(0.6)
+	_show_game_menu()
+	await wait.call(1.2)
+	menu.visible = false
+	await wait.call(0.4)
+	get_tree().quit()
+
+
+func _collect_buttons(n: Node, out: Array) -> void:
+	for c in n.get_children():
+		if c is BaseButton:
+			out.append(c)
+		_collect_buttons(c, out)
 
 
 ## Замер скорости: время идёт на 5×, считаем кадры и время рисования карты
@@ -572,6 +694,36 @@ func _self_test() -> void:
 			side_scroll.scroll_vertical = int(OS.get_environment("STOLETIYA_SCROLL"))
 	elif what == "settings":
 		_show_settings()
+		if OS.has_environment("STOLETIYA_STAB"):
+			settings_ui.show_tab(OS.get_environment("STOLETIYA_STAB"), false)
+	elif what == "settings_all":
+		# снимки всех разделов настроек за один запуск: /tmp/set_<раздел>.png
+		_show_settings()
+		await get_tree().create_timer(0.8).timeout
+		for t in SettingsUI.TABS:
+			settings_ui.show_tab(String(t[0]), false)
+			for _i in 6:
+				await get_tree().process_frame
+			get_viewport().get_texture().get_image().save_png("/tmp/set_%s.png" % String(t[0]))
+		get_tree().quit()
+	elif what == "animdemo":
+		await _anim_demo()
+	elif what == "autosave":
+		# автосохранение: три месяца игры, файл обновился и читается, дата совпадает
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+		var worst := 0
+		for i in 24 * 30 * 3 + 30:
+			var t0 := Time.get_ticks_usec()
+			game._advance_hour()
+			worst = maxi(worst, Time.get_ticks_usec() - t0)
+			world["pending"].clear()
+			dialog.visible = false
+		_save_wait()
+		var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
+		var ok := f != null
+		var d = JSON.parse_string(f.get_as_text()) if ok else null
+		printerr("АВТОСОХРАНЕНИЕ ", "есть" if ok else "НЕТ", " дата ", d.date if d is Dictionary else "?", " игра ", [game.year, game.month, game.day], " худший час %.0f мс" % (worst / 1000.0))
+		get_tree().quit()
 	elif what == "economy" and OS.has_environment("STOLETIYA_ETAB"):
 		econ_tab = OS.get_environment("STOLETIYA_ETAB")
 		_open_panel("economy")
@@ -612,8 +764,103 @@ func _apply_window() -> void:
 	var w := get_window()
 	if fullscreen:
 		w.mode = Window.MODE_FULLSCREEN
-	elif w.mode == Window.MODE_FULLSCREEN or w.mode == Window.MODE_EXCLUSIVE_FULLSCREEN:
-		w.mode = Window.MODE_MAXIMIZED
+	else:
+		if w.mode != Window.MODE_WINDOWED:
+			w.mode = Window.MODE_WINDOWED
+		# окно выбранного размера посреди экрана (не больше самого экрана)
+		var scr := DisplayServer.screen_get_usable_rect(w.current_screen)
+		var sz := Vector2i(mini(win_size.x, scr.size.x), mini(win_size.y, scr.size.y))
+		w.size = sz
+		w.position = scr.position + (scr.size - sz) / 2
+
+
+## Кадры: вертикальная синхронизация, предел кадров, счётчик в углу
+func _apply_video() -> void:
+	if not OS.has_environment("STOLETIYA_TEST"):
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if vsync else DisplayServer.VSYNC_DISABLED)
+	Engine.max_fps = fps_cap
+	if fps_lbl:
+		fps_lbl.visible = show_fps
+
+
+## Звук идёт по трём шинам: общая (Master), музыка (Music) и звуки (Sfx)
+func _setup_buses() -> void:
+	for nm in ["Music", "Sfx"]:
+		if AudioServer.get_bus_index(nm) < 0:
+			AudioServer.add_bus()
+			var i := AudioServer.bus_count - 1
+			AudioServer.set_bus_name(i, nm)
+			AudioServer.set_bus_send(i, "Master")
+
+
+func _apply_sound() -> void:
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(master_volume, 0.0001)))
+	AudioServer.set_bus_mute(0, master_volume <= 0.001)
+	var si := AudioServer.get_bus_index("Sfx")
+	if si >= 0:
+		AudioServer.set_bus_volume_db(si, linear_to_db(maxf(sfx_volume, 0.0001)))
+		AudioServer.set_bus_mute(si, sfx_volume <= 0.001)
+
+
+## Сбросить раздел настроек как было в начале
+func prefs_reset(tab: String) -> void:
+	match tab:
+		"screen":
+			if not fullscreen:
+				_toggle_fullscreen()
+			win_size = Vector2i(1600, 900)
+			vsync = true
+			fps_cap = 0
+			show_fps = false
+			ui_scale = 1.0
+			_apply_scale()
+			_apply_video()
+		"map":
+			MapView.smooth_zoom = true
+			MapView.zoom_step = 1.15
+			MapView.pan_k = 1.0
+			MapView.edge_pan = false
+			MapView.bright = 1.0
+			MapView.troop_anim = true
+			cam_glide = true
+			if map:
+				map.set_detail(true)
+				for k in MapView.LAYERS:
+					map.set_layer(k, k != "routes")
+				map.apply_prefs()
+		"sound":
+			master_volume = 1.0
+			sfx_volume = 0.8
+			mute_unfocused = true
+			if music:
+				music.set_volume(0.6)
+				music.set_muted(false)
+			_apply_sound()
+		"ui":
+			UiAnim.speed = 1.0
+			help_delay = 330
+			toast_time = 4.0
+			show_hint = true
+		"game":
+			autosave_months = 1
+			start_speed = 1
+			autopause = {"war": true, "dynasty": true, "politics": false, "econ": false, "dip": false, "religion": false, "people": false, "trade": false, "region": false}
+		"keys":
+			keys = KEY_DEFAULTS.duplicate()
+			if map:
+				map.wasd = false
+	_settings_save()
+
+
+func _restart_tutorial() -> void:
+	dialog.visible = false
+	_key_wait = ""
+	_close_side()
+	tut.restart()
+
+
+func _on_settings_closed() -> void:
+	_update_hud()
 
 
 func _toggle_fullscreen() -> void:
@@ -627,6 +874,14 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
 			_toggle_fullscreen()
+			get_viewport().set_input_as_handled()
+			return
+		# F10 — настройки из любого места игры
+		if event.keycode == KEY_F10 and settings_ui:
+			if settings_ui.visible:
+				settings_ui.hide_settings()
+			else:
+				_show_settings()
 			get_viewport().set_input_as_handled()
 			return
 	if event is InputEventMouseMotion:
@@ -878,6 +1133,7 @@ func _greet(c: Dictionary) -> void:
 		return
 	if not _voice:
 		_voice = AudioStreamPlayer.new()
+		_voice.bus = "Sfx" if AudioServer.get_bus_index("Sfx") >= 0 else "Master"
 		if ResourceLoader.exists("res://sfx/greet.mp3"):
 			_voice.stream = load("res://sfx/greet.mp3")
 		add_child(_voice)
@@ -892,7 +1148,7 @@ func _greet(c: Dictionary) -> void:
 	var h := int(c.get("id", 0)) * 2654435761 % 1000
 	p += (float(h) / 1000.0 - 0.5) * 0.16
 	_voice.pitch_scale = clampf(p, 0.7, 1.35)
-	_voice.volume_db = linear_to_db(clampf(music.volume if music else 0.6, 0.05, 1.0)) + 2.0
+	_voice.volume_db = 2.0
 	_voice.play()
 
 
@@ -918,9 +1174,27 @@ func _process(delta: float) -> void:
 			sfx.watch(game.sim, game.player)
 	if _toast_t > 0:
 		_toast_t -= delta
-		toast_lbl.modulate.a = clampf(_toast_t, 0, 1)
 		if _toast_t <= 0:
-			toast_lbl.visible = false
+			UiAnim.fade_out(toast_pill, 0.35)
+	# подсказка над картой: видна, когда есть текст (и не выключена в настройках)
+	if hint_pill:
+		var ht := hint_lbl.text if show_hint else ""
+		if ht != _hint_last:
+			_hint_last = ht
+			if ht != "":
+				_fit_pill(hint_pill, hint_lbl, 700.0)
+			if ht == "":
+				UiAnim.fade_out(hint_pill, 0.18)
+			else:
+				UiAnim.stop(hint_pill, "tw_f")
+				hint_pill.visible = true
+				UiAnim.fade_in(hint_pill, 0.22)
+	# счётчик кадров
+	if fps_lbl and fps_lbl.visible:
+		_fps_t -= delta
+		if _fps_t <= 0.0:
+			_fps_t = 0.5
+			fps_lbl.text = "%d кадр/с" % Engine.get_frames_per_second()
 
 
 # ---------- Мир ----------
@@ -1109,33 +1383,52 @@ func _build_ui() -> void:
 	sv.add_child(side_scroll)
 	side_body = VBoxContainer.new()
 	side_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	side_body.add_theme_constant_override("separation", 6)
+	side_body.add_theme_constant_override("separation", 10)
 	side_scroll.add_child(side_body)
 
-	hint_lbl = UiTheme.label("", 15, Color("#ffd84a"))
-	hint_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	hint_lbl.offset_top = 60
-	hint_lbl.offset_left = -330
-	hint_lbl.offset_right = 330
+	# Подсказка над картой: тёмная «таблетка» с золотой каймой, читается на любой местности
+	hint_pill = PanelContainer.new()
+	hint_pill.add_theme_stylebox_override("panel", _pill_style(Color(0.02, 0.04, 0.10, 0.82), 0.55))
+	hint_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	hint_pill.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hint_pill.offset_top = 62
+	hint_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint_pill.visible = false
+	ui.add_child(hint_pill)
+	hint_lbl = UiTheme.label("", 15, Color("#ffe08a"))
 	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	hint_lbl.add_theme_constant_override("outline_size", 6)
-	hint_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	hint_lbl.custom_minimum_size = Vector2(0, 0)
 	hint_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui.add_child(hint_lbl)
+	hint_pill.add_child(hint_lbl)
+	# Короткие сообщения: такая же «таблетка» внизу, выезжает снизу и тает
+	toast_pill = PanelContainer.new()
+	toast_pill.add_theme_stylebox_override("panel", _pill_style(Color(0.03, 0.06, 0.15, 0.94), 0.85))
+	toast_pill.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	toast_pill.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	toast_pill.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	toast_pill.offset_bottom = -62
+	toast_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_pill.visible = false
+	ui.add_child(toast_pill)
+	var th := HBoxContainer.new()
+	th.add_theme_constant_override("separation", 10)
+	th.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_pill.add_child(th)
+	var tic := TextureRect.new()
+	tic.texture = UiTheme.tex("v2_ic_bell")
+	tic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tic.custom_minimum_size = Vector2(20, 20)
+	tic.modulate = Color("#f2c66a")
+	tic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	th.add_child(tic)
 	toast_lbl = UiTheme.label("", 15)
-	toast_lbl.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	toast_lbl.offset_top = -96
-	toast_lbl.offset_bottom = -56
-	toast_lbl.offset_left = -360
-	toast_lbl.offset_right = 360
-	toast_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	toast_lbl.add_theme_constant_override("outline_size", 6)
-	toast_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	toast_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	toast_lbl.visible = false
-	ui.add_child(toast_lbl)
+	toast_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	th.add_child(toast_lbl)
 
 	menu = _overlay()
 	menu_box = menu.get_meta("box")
@@ -1147,6 +1440,67 @@ func _build_ui() -> void:
 	tut = Tutorial.new().setup(self)
 	ui.add_child(tut)
 	ui.move_child(tut, dialog.get_index())
+	settings_ui = SettingsUI.new().setup(self)
+	ui.add_child(settings_ui)
+	# счётчик кадров в правом верхнем углу
+	fps_lbl = UiTheme.label("", 13, Color("#9fe0a0"))
+	fps_lbl.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	fps_lbl.offset_left = -120
+	fps_lbl.offset_right = -14
+	fps_lbl.offset_top = 56
+	fps_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fps_lbl.add_theme_constant_override("outline_size", 5)
+	fps_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	fps_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fps_lbl.visible = show_fps
+	ui.add_child(fps_lbl)
+
+
+## Шторка: экран темнеет и плавно открывается (вход в игру, выход в меню)
+func _curtain_out() -> void:
+	if not UiAnim.on():
+		return
+	if curtain == null:
+		var cl := CanvasLayer.new()
+		cl.layer = 20
+		add_child(cl)
+		curtain = ColorRect.new()
+		curtain.color = Color(0.01, 0.01, 0.02, 1.0)
+		curtain.set_anchors_preset(Control.PRESET_FULL_RECT)
+		curtain.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cl.add_child(curtain)
+	curtain.visible = true
+	curtain.modulate.a = 1.0
+	var t := UiAnim.tw(curtain, "tw_f")
+	t.tween_interval(UiAnim.dur(0.08))
+	t.tween_property(curtain, "modulate:a", 0.0, UiAnim.dur(0.6)).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	t.tween_callback(func(): curtain.visible = false)
+
+
+## «Таблетка» по размеру текста: короткий — одной строкой, длинный — переносится по ширине
+func _fit_pill(pill: PanelContainer, lbl: Label, maxw: float) -> void:
+	var f := lbl.get_theme_font("font")
+	var fsz := lbl.get_theme_font_size("font_size")
+	var w := f.get_string_size(lbl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
+	if w <= maxw:
+		lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+		lbl.custom_minimum_size.x = 0
+	else:
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+		lbl.custom_minimum_size.x = maxw
+	pill.reset_size()
+	pill.call_deferred("reset_size")
+
+
+## Фон «таблетки»: скруглённый, с тонкой золотой каймой и мягкой тенью
+func _pill_style(bg: Color, border_a: float) -> StyleBoxFlat:
+	var st := UiTheme.box(bg, Color(1.0, 0.82, 0.32, border_a), 1, 20, 9)
+	st.content_margin_left = 22
+	st.content_margin_right = 22
+	st.shadow_color = Color(0, 0, 0, 0.4)
+	st.shadow_size = 8
+	st.shadow_offset = Vector2(0, 2)
+	return st
 
 
 func _overlay() -> Control:
@@ -1172,9 +1526,16 @@ func _overlay() -> Control:
 
 func toast(text: String) -> void:
 	toast_lbl.text = text
-	toast_lbl.visible = true
-	toast_lbl.modulate.a = 1
-	_toast_t = 4.0
+	var was := toast_pill.visible and _toast_t > 0.4
+	_fit_pill(toast_pill, toast_lbl, 640.0)
+	UiAnim.stop(toast_pill, "tw_f")
+	toast_pill.visible = true
+	toast_pill.modulate.a = 1.0
+	_toast_t = toast_time
+	if was:
+		UiAnim.bump(toast_pill, 1.05)
+	else:
+		UiAnim.slide_in(toast_pill, Vector2(0, 18), 0.26)
 
 
 func _clear(box: Container) -> void:
@@ -1311,6 +1672,7 @@ func _help_show(c: Control) -> void:
 	_help_owner = c
 	_help_txt.text = String(c.get_meta("help", ""))
 	_help_pop.visible = true
+	UiAnim.fade_in(_help_pop, 0.14)
 	_help_pop.reset_size()
 	await get_tree().process_frame
 	if not _help_pop.visible:
@@ -1333,7 +1695,7 @@ func _help_tick() -> void:
 	if _help_want and is_instance_valid(_help_want):
 		if not _help_want.is_visible_in_tree() or not _help_want.get_global_rect().has_point(mp):
 			_help_want = null
-		elif Time.get_ticks_msec() - _help_at > 330 and _help_owner != _help_want:
+		elif Time.get_ticks_msec() - _help_at > help_delay and _help_owner != _help_want:
 			var w := _help_want
 			_help_want = null
 			_help_show(w)
@@ -1463,6 +1825,7 @@ func _card(title: String) -> VBoxContainer:
 			v.add_child(hb)
 		else:
 			v.add_child(hdr)
+		v.add_child(UiTheme.header_line())
 	return v
 
 
@@ -1526,6 +1889,8 @@ func _plain(b: Button) -> void:
 # ---------- Главное меню ----------
 
 func _show_menu() -> void:
+	if mode == "play":
+		_curtain_out()
 	mode = "menu"
 	if map:
 		map.mode_select = false
@@ -1577,6 +1942,8 @@ func _show_menu() -> void:
 	menu_box.add_child(_music_row())
 	if music:
 		music.play_mood("menu")
+	UiAnim.pop(menu_box.get_parent(), 0.36)
+	UiAnim.stagger(menu_box.get_children(), 0.05, 0.3, 12)
 
 
 ## Громкость музыки и «без звука»
@@ -1765,13 +2132,45 @@ func _create_world() -> void:
 
 # ---------- Сохранение ----------
 
-func _save_game() -> void:
+var _save_due := false
+var _save_task := -1
+
+
+## Сохранить игру. background — для автосохранения: в игре снимаем копию мира (быстро),
+## а превращение в текст и запись на диск идут в фоне, без заминки
+func _save_game(background := false) -> void:
 	if not game or game.player < 0 or mode != "play":
 		return
-	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(game.sim.to_save()))
-		f.close()
+	_save_wait()
+	var d: Dictionary = game.sim.to_save()
+	if background:
+		var copy: Dictionary = d.duplicate(true)
+		_save_task = WorkerThreadPool.add_task(func(): _write_save(JSON.stringify(copy)), false, "автосохранение")
+	else:
+		_write_save(JSON.stringify(d))
+
+
+## Записать во временный файл и подменить: если игру закроют посреди записи, старое сохранение цело
+func _write_save(js: String) -> void:
+	var tmp := SAVE_PATH + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(js)
+	f.close()
+	if DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(SAVE_PATH)) != OK:
+		# не удалось подменить (бывает на некоторых дисках) — пишем прямо
+		var f2 := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		if f2:
+			f2.store_string(js)
+			f2.close()
+
+
+## Дождаться фоновой записи (перед новой записью и при выходе)
+func _save_wait() -> void:
+	if _save_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_save_task)
+		_save_task = -1
 
 
 func _load_game() -> void:
@@ -1859,6 +2258,7 @@ func _begin_play() -> void:
 
 func _enter_play() -> void:
 	mode = "play"
+	_curtain_out()
 	menu.visible = false
 	hint_lbl.text = ""
 	_hud_visible(true)
@@ -1880,8 +2280,9 @@ func _enter_play() -> void:
 	map._redraw()
 	var cap: int = world["nations"][game.player]["capital"]
 	if cap >= 0:
+		UiAnim.stop(camera, "tw_cam")
 		camera.position = Vector2(world["provinces"][cap].x, world["provinces"][cap].y) * WorldGen.CELL
-	game.speed = 1
+	game.speed = start_speed
 	game.paused = true
 	_layout_nav()
 	var cfm := ConfigFile.new()
@@ -1952,9 +2353,15 @@ func _side_back() -> void:
 
 func _render_panel(keep_scroll := false) -> void:
 	var sc := side_scroll.scroll_vertical
+	var was_open := side.visible and not side.has_meta("closing")
+	UiAnim.stop(side, "tw_s")
+	side.remove_meta("closing")
+	side.modulate.a = 1.0
 	side.visible = true
 	side_back.visible = true
 	_layout_nav()
+	if not was_open:
+		UiAnim.slide_in(side, Vector2(-26, 0), 0.26)
 	_clear(side_body)
 	_mark_nav()
 	var em := "res://icons/emblem_%s.png" % panel
@@ -2020,21 +2427,27 @@ func _render_panel(keep_scroll := false) -> void:
 	_gridify(side_body)
 	_divide(side_body, true)
 	_update_light()
+	# новый раздел или вкладка — карточки проявляются сверху вниз (обновление по времени — без этого)
+	if not keep_scroll:
+		UiAnim.stagger(side_body.get_children(), 0.03, 0.22, 14)
 	if keep_scroll:
 		await get_tree().process_frame
 		side_scroll.scroll_vertical = sc
 
 
-## Тонкие золотые линии между всеми частями панели и строками в карточках
+## Между карточками — только воздух; внутри карточки строки «название — значение» разделены
+## еле заметной чертой, чтобы глаз не терял строку
 func _divide(box: Container, top: bool) -> void:
-	if box is VBoxContainer:
+	if box is VBoxContainer and not top:
 		var kids := box.get_children()
 		for i in range(kids.size() - 1, 0, -1):
 			var a: Node = kids[i - 1]
 			var b: Node = kids[i]
-			if a is HSeparator or b is HSeparator or a.has_meta("hline") or b.has_meta("hline"):
+			if not (a.has_meta("row") and b.has_meta("row")):
 				continue
-			var l := UiTheme.divider(top)
+			var l := ColorRect.new()
+			l.color = Color(1.0, 0.82, 0.3, 0.09)
+			l.custom_minimum_size = Vector2(0, 1)
 			l.set_meta("hline", true)
 			l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			box.add_child(l)
@@ -2094,7 +2507,13 @@ func _update_light() -> void:
 
 
 func _close_side() -> void:
-	side.visible = false
+	if side.visible and not side.has_meta("closing") and UiAnim.on():
+		side.set_meta("closing", true)
+		UiAnim.slide_out(side, Vector2(-22, 0), 0.16, func():
+			side.remove_meta("closing")
+			_layout_nav())
+	else:
+		side.visible = false
 	panel = ""
 	_help_hide()
 	_layout_nav()
@@ -2720,7 +3139,7 @@ func _cycle_army(step: int) -> void:
 	arms.sort_custom(func(x, y): return int(x.id) < int(y.id))
 	_cycle_i = posmod(_cycle_i + step, arms.size())
 	var a: Dictionary = arms[_cycle_i]
-	camera.position = map.army_pos(a)
+	_cam_to(map.army_pos(a))
 	_select_armies([a.id])
 
 
@@ -2763,7 +3182,7 @@ func _panel_army_group() -> void:
 		c.add_child(_card_btn("Армия %d · %s" % [aid, _men(a.units)], where + " · " + game.sim.war.describe(a), "army", func():
 			var aa := game.sim.army_by_id(aid)
 			if not aa.is_empty():
-				camera.position = map.army_pos(aa)
+				_cam_to(map.army_pos(aa))
 				_select_armies([aid])))
 
 
@@ -3231,10 +3650,7 @@ func _panel_mobil() -> void:
 			mo.set_level(me, kk)
 			_refresh_panel())
 		if k == lvl:
-			b.add_theme_stylebox_override("normal", UiTheme.btn_skin("primary"))
-			b.add_theme_stylebox_override("hover", UiTheme.btn_skin("primary_hover"))
-			b.add_theme_color_override("font_color", Color("#2a1806"))
-			b.add_theme_color_override("font_hover_color", Color("#1a0e02"))
+			_card_mark(b, true)
 		lc.add_child(b)
 	# цена для хозяйства — коротко
 	var ec := _card("Цена для хозяйства")
@@ -3490,7 +3906,7 @@ func _panel_army() -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
 		var cb := _card_btn("Армия %d · %s%s" % [aid, _men(a.units), tag], sub, "army_tab", func():
-			camera.position = map.army_pos(sim.army_by_id(aid))
+			_cam_to(map.army_pos(sim.army_by_id(aid)))
 			_select_armies([aid]))
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(cb)
@@ -3498,7 +3914,7 @@ func _panel_army() -> void:
 			sim.split(sim.army_by_id(aid))
 			_after_action(), false, a.units < 2)
 		sp.tooltip_text = "Разделить пополам"
-		sp.custom_minimum_size = Vector2(72, 0)
+		sp.custom_minimum_size = Vector2(96, 0)
 		row.add_child(sp)
 		c.add_child(row)
 	var ids: Array = field.map(func(a): return a.id)
@@ -3547,18 +3963,11 @@ func _big_pair(t1: String, v1: String, t2: String, v2: String) -> Control:
 ## Кнопка-карточка: значок, заголовок и строчка пояснения; рамка, подсветка при наведении
 func _card_btn(title: String, sub: String, icon: String, cb: Callable, disabled := false) -> Button:
 	var b := Button.new()
-	b.text = title + ("\n" + sub if sub != "" else "")
-	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.autowrap_mode = TextServer.AUTOWRAP_WORD
-	b.custom_minimum_size = Vector2(0, 52 if sub != "" else 38)
 	b.disabled = disabled
+	b.tooltip_text = title + ("\n" + sub if sub != "" else "") if title.length() + sub.length() > 70 else ""
 	b.mouse_default_cursor_shape = Control.CURSOR_FORBIDDEN if disabled else Control.CURSOR_POINTING_HAND
-	if icon != "":
-		b.icon = PixelIcons.tex(icon)
-		b.expand_icon = false
-		b.add_theme_constant_override("icon_max_width", 26)
-		b.add_theme_constant_override("h_separation", 10)
-	b.add_theme_font_size_override("font_size", UiTheme.fs(14))
+	var base := 52.0 if sub != "" else 40.0
+	b.custom_minimum_size = Vector2(0, base)
 	b.add_theme_stylebox_override("normal", UiTheme.card_skin())
 	var hv := UiTheme.card_skin().duplicate()
 	hv.modulate_color = Color(1.35, 1.25, 1.05)
@@ -3569,9 +3978,75 @@ func _card_btn(title: String, sub: String, icon: String, cb: Callable, disabled 
 	var ds := UiTheme.card_skin().duplicate()
 	ds.modulate_color = Color(0.6, 0.6, 0.6)
 	b.add_theme_stylebox_override("disabled", ds)
-	b.add_theme_color_override("font_hover_color", Color("#ffe8a8"))
+	# содержимое — подписи внутри кнопки: заголовок жирнее, пояснение мельче и тусклее
+	var mc := MarginContainer.new()
+	mc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for side_k in ["margin_left", "margin_right"]:
+		mc.add_theme_constant_override(side_k, 13)
+	mc.add_theme_constant_override("margin_top", 7)
+	mc.add_theme_constant_override("margin_bottom", 7)
+	b.add_child(mc)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 11)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mc.add_child(h)
+	if icon != "":
+		var ic := PixelIcons.rect(icon, 28)
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		if disabled:
+			ic.modulate = Color(1, 1, 1, 0.5)
+		h.add_child(ic)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 1)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(v)
+	var tl := UiTheme.label(title, 15, Color("#f6ecd2") if not disabled else Color(0.75, 0.71, 0.6, 0.6))
+	tl.add_theme_font_override("font", UiTheme.font("bold"))
+	tl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	tl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(tl)
+	b.set_meta("title_lbl", tl)
+	if sub != "":
+		var sl := UiTheme.label(sub, 12, Color("#bfb391") if not disabled else Color(0.6, 0.58, 0.5, 0.55))
+		sl.autowrap_mode = TextServer.AUTOWRAP_WORD
+		sl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(sl)
+		b.set_meta("sub_lbl", sl)
+	if not disabled:
+		var arr := UiTheme.label("›", 22, Color("#d9b14a"))
+		arr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		arr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(arr)
+		b.mouse_entered.connect(func():
+			tl.add_theme_color_override("font_color", Color("#ffe8a8"))
+			arr.add_theme_color_override("font_color", Color("#ffe27a")))
+		b.mouse_exited.connect(func():
+			tl.add_theme_color_override("font_color", Color(b.get_meta("title_col", Color("#f6ecd2"))))
+			arr.add_theme_color_override("font_color", Color("#d9b14a")))
+	# высота кнопки следует за подписями (длинный текст переносится)
+	mc.minimum_size_changed.connect(func():
+		b.custom_minimum_size.y = maxf(base, mc.get_combined_minimum_size().y))
 	b.pressed.connect(cb)
 	return b
+
+
+## Выбранная или особая кнопка-карточка: золотая рамка или свой цвет заголовка
+func _card_mark(b: Button, gold: bool, col := Color(-1, 0, 0)) -> void:
+	var tl: Label = b.get_meta("title_lbl", null)
+	var sl: Label = b.get_meta("sub_lbl", null)
+	if gold:
+		b.add_theme_stylebox_override("normal", UiTheme.btn_skin("primary"))
+		b.add_theme_stylebox_override("hover", UiTheme.btn_skin("primary_hover"))
+		col = Color("#2a1806")
+		if sl:
+			sl.add_theme_color_override("font_color", Color("#4a3410"))
+	if col.r >= 0 and tl:
+		b.set_meta("title_col", col)
+		tl.add_theme_color_override("font_color", col)
 
 
 # ---------- Страна, экономика, стройки ----------
@@ -4564,9 +5039,19 @@ func _panel_build() -> void:
 		c2.add_child(_btn("%s · построек %d из %d" % [p.name, used, total], func(): _goto_province(pid)))
 
 
+## Камера летит к месту (или прыгает, если в настройках выключено)
+func _cam_to(pos: Vector2) -> void:
+	if not cam_glide or not UiAnim.on() or camera.position.distance_to(pos) < 4.0:
+		camera.position = pos
+		return
+	var t := UiAnim.tw(camera, "tw_cam")
+	var d := camera.position.distance_to(pos) * camera.zoom.x
+	t.tween_property(camera, "position", pos, UiAnim.dur(clampf(0.25 + d / 4000.0, 0.3, 0.75))).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+
+
 func _goto_province(pid: int) -> void:
 	var p: Dictionary = world["provinces"][pid]
-	camera.position = Vector2(p.x, p.y) * WorldGen.CELL
+	_cam_to(Vector2(p.x, p.y) * WorldGen.CELL)
 	map.select(pid)
 	_open_panel("province", pid, true)
 
@@ -4951,6 +5436,9 @@ func _confirm_war(id: int) -> void:
 
 func _open_dialog(title: String) -> void:
 	_clear(dialog_box)
+	if not dialog.visible:
+		UiAnim.pop(dialog_box.get_parent())
+		UiAnim.fade_in(dialog.get_child(0), 0.2)
 	dialog.visible = true
 	var t := UiTheme.label(title, 22, Color("#f5c518"))
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -5086,6 +5574,11 @@ func _set_speed(s: int) -> void:
 
 func _on_hour() -> void:
 	_poll_log()
+	if _save_task >= 0 and WorkerThreadPool.is_task_completed(_save_task):
+		_save_wait()
+	if _save_due and game.sim._month_q.is_empty():
+		_save_due = false
+		_save_game(true)
 	if game.hour == 0:
 		_update_hud()
 
@@ -5096,7 +5589,9 @@ func _on_month() -> void:
 		_apply_tiers(true)
 	_update_hud()
 	_refresh_panel()
-	_save_game()
+	# автосохранение — когда месячный ход доделается по часам (иначе он сделался бы рывком)
+	if autosave_months <= 1 or int(world.get("turn", 0)) % autosave_months == 0:
+		_save_due = true
 	_show_pending()
 
 
@@ -5164,7 +5659,10 @@ func _update_hud() -> void:
 	lbl_stats.text = ""
 	if top_chips.size() > 0:
 		var tc := top_chips
-		tc.coins.text = _fmt(n.gold)
+		var g_old := float(tc.coins.get_meta("count_val", float(n.gold)))
+		UiAnim.count(tc.coins, float(n.gold), func(v): return _fmt(v))
+		if absf(float(n.gold) - g_old) >= maxf(25.0, absf(g_old) * 0.04):
+			UiAnim.flash(tc.coins, Color(0.7, 1.5, 0.7) if float(n.gold) > g_old else Color(1.6, 0.7, 0.6))
 		tc.coins.add_theme_color_override("font_color", UiTheme.TEXT if float(n.gold) >= 0 else Color("#ff8a7a"))
 		tc.coins.tooltip_text = "Казна: %s монет.\nЗа год: доход %s, расход %s, итог %s%s.\nДолг: %s.\nНажмите — казна и бюджет." % [_fmt(n.gold), _fmt(eco.income), _fmt(eco.upkeep), "+" if eco.net >= 0 else "", _fmt(eco.net), _fmt(float(eco.debt))]
 		tc.net.text = ("+" if float(eco.net) >= 0 else "") + _fmt(eco.net) + " в год"
@@ -5198,6 +5696,9 @@ func _show_game_menu() -> void:
 		return
 	game.paused = true
 	_update_hud()
+	if not menu.visible:
+		UiAnim.pop(menu_box.get_parent())
+		UiAnim.fade_in(menu.get_child(0), 0.2)
 	menu.visible = true
 	_clear(menu_box)
 	var t := UiTheme.label("Меню игры", 24, Color("#f5c518"))
@@ -5217,12 +5718,8 @@ func _show_game_menu() -> void:
 		_save_game()
 		get_tree().quit()))
 	menu_box.add_child(_music_row())
-	var det := CheckButton.new()
-	det.text = "Текстуры местности (лес, горы, волны)"
-	det.button_pressed = MapView.detail_setting()
-	det.toggled.connect(func(on): map.set_detail(on))
-	menu_box.add_child(det)
-	menu_box.add_child(_note("Если карта подтормаживает, выключите текстуры. Игра сохраняется сама каждый месяц."))
+	var every := {1: "каждый месяц", 3: "раз в 3 месяца", 6: "раз в полгода", 12: "раз в год"}
+	menu_box.add_child(_note("Игра сохраняется сама %s. Звук, карта, клавиши и анимации — в «Настройках»." % String(every.get(autosave_months, "каждый месяц"))))
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -5251,6 +5748,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_game()
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mute_unfocused:
+		AudioServer.set_bus_mute(0, true)
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		AudioServer.set_bus_mute(0, master_volume <= 0.001)
 
 
 # ---------- Двор: династия, наследование, вассалы, совет, законы, смуты ----------
@@ -6577,6 +7078,27 @@ var notif_filter := {}
 var autopause := {"war": true, "dynasty": true, "politics": false, "econ": false, "dip": false, "religion": false, "people": false, "trade": false, "region": false}
 var keys := {}
 var ui_scale := 1.0
+# Настройки окна, звука и интерфейса (окно «Настройки»)
+var win_size := Vector2i(1600, 900)
+var vsync := true
+var fps_cap := 0
+var show_fps := false
+var master_volume := 1.0
+var sfx_volume := 0.8
+var mute_unfocused := true
+var help_delay := 330
+var toast_time := 4.0
+var show_hint := true
+var autosave_months := 1
+var start_speed := 1
+var cam_glide := true
+var settings_ui: SettingsUI
+var fps_lbl: Label
+var toast_pill: PanelContainer
+var hint_pill: PanelContainer
+var curtain: ColorRect
+var _hint_last := ""
+var _fps_t := 0.0
 var _log_seen := -1
 var _key_wait := ""
 var econ_tab := "sum"
@@ -6610,6 +7132,28 @@ func _settings_load() -> void:
 	goods_cat = int(cf.get_value("ui", "goods_cat", -1))
 	prov_sort = String(cf.get_value("ui", "prov_sort", "dev"))
 	simple_nav = bool(cf.get_value("ui", "simple_nav", true))
+	win_size = cf.get_value("video", "win_size", Vector2i(1600, 900))
+	vsync = bool(cf.get_value("video", "vsync", true))
+	fps_cap = int(cf.get_value("video", "fps_cap", 0))
+	show_fps = bool(cf.get_value("video", "show_fps", false))
+	master_volume = float(cf.get_value("sound", "master", 1.0))
+	sfx_volume = float(cf.get_value("sound", "sfx", 0.8))
+	mute_unfocused = bool(cf.get_value("sound", "mute_unfocused", true))
+	UiAnim.speed = float(cf.get_value("ui", "anim", 1.0))
+	help_delay = int(cf.get_value("ui", "help_delay", 330))
+	toast_time = float(cf.get_value("ui", "toast_time", 4.0))
+	show_hint = bool(cf.get_value("ui", "show_hint", true))
+	autosave_months = int(cf.get_value("game", "autosave_months", 1))
+	start_speed = int(cf.get_value("game", "start_speed", 1))
+	cam_glide = bool(cf.get_value("map", "cam_glide", true))
+	MapView.smooth_zoom = bool(cf.get_value("map", "smooth_zoom", true))
+	MapView.zoom_step = float(cf.get_value("map", "zoom_step", 1.15))
+	MapView.pan_k = float(cf.get_value("map", "pan_k", 1.0))
+	MapView.edge_pan = bool(cf.get_value("map", "edge_pan", false))
+	MapView.bright = float(cf.get_value("map", "bright", 1.0))
+	MapView.troop_anim = bool(cf.get_value("map", "troop_anim", true))
+	_apply_video()
+	_apply_sound()
 
 
 func _settings_save() -> void:
@@ -6625,6 +7169,26 @@ func _settings_save() -> void:
 	cf.set_value("ui", "goods_cat", goods_cat)
 	cf.set_value("ui", "prov_sort", prov_sort)
 	cf.set_value("ui", "simple_nav", simple_nav)
+	cf.set_value("video", "win_size", win_size)
+	cf.set_value("video", "vsync", vsync)
+	cf.set_value("video", "fps_cap", fps_cap)
+	cf.set_value("video", "show_fps", show_fps)
+	cf.set_value("sound", "master", master_volume)
+	cf.set_value("sound", "sfx", sfx_volume)
+	cf.set_value("sound", "mute_unfocused", mute_unfocused)
+	cf.set_value("ui", "anim", UiAnim.speed)
+	cf.set_value("ui", "help_delay", help_delay)
+	cf.set_value("ui", "toast_time", toast_time)
+	cf.set_value("ui", "show_hint", show_hint)
+	cf.set_value("game", "autosave_months", autosave_months)
+	cf.set_value("game", "start_speed", start_speed)
+	cf.set_value("map", "cam_glide", cam_glide)
+	cf.set_value("map", "smooth_zoom", MapView.smooth_zoom)
+	cf.set_value("map", "zoom_step", MapView.zoom_step)
+	cf.set_value("map", "pan_k", MapView.pan_k)
+	cf.set_value("map", "edge_pan", MapView.edge_pan)
+	cf.set_value("map", "bright", MapView.bright)
+	cf.set_value("map", "troop_anim", MapView.troop_anim)
 	if map:
 		cf.set_value("ui", "map_mode", map.map_mode)
 		cf.set_value("ui", "layers", map.layers)
@@ -7135,7 +7699,7 @@ func _search_go(r: Array) -> void:
 			_goto_province(int(r[3]))
 		"sub":
 			var sb: Dictionary = world["subs"][int(r[3])]
-			camera.position = Vector2(sb.x, sb.y) * WorldGen.CELL
+			_cam_to(Vector2(sb.x, sb.y) * WorldGen.CELL)
 			_on_province_clicked(sb.region, sb.id, false)
 		"char":
 			var c: Dictionary = game.sim.court.ch(int(r[3]))
@@ -7145,7 +7709,7 @@ func _search_go(r: Array) -> void:
 		"army":
 			var a: Dictionary = game.sim.army_by_id(int(r[3]))
 			if not a.is_empty():
-				camera.position = map.army_pos(a)
+				_cam_to(map.army_pos(a))
 				_select_armies([a.id])
 		"route":
 			map.show_routes = true
@@ -7155,7 +7719,7 @@ func _search_go(r: Array) -> void:
 
 func _cam_to_region(pid: int) -> void:
 	var p: Dictionary = world["provinces"][pid]
-	camera.position = Vector2(p.x, p.y) * WorldGen.CELL
+	_cam_to(Vector2(p.x, p.y) * WorldGen.CELL)
 	map._redraw()
 
 
@@ -7172,7 +7736,7 @@ func _quick_action(id: int) -> void:
 			else:
 				cap_army_i = (cap_army_i + 1) % arm.size()
 				var a: Dictionary = arm[cap_army_i]
-				camera.position = map.army_pos(a)
+				_cam_to(map.army_pos(a))
 				_select_armies([a.id])
 		2:
 			_goto_province(world["nations"][me].capital)
@@ -7259,6 +7823,11 @@ func _add_notif(text: String, kind: String, about: Array, force_imp := false) ->
 func _update_notif_btn() -> void:
 	if notif_btn:
 		notif_btn.text = "Уведомления" + (" (%d)" % notif_unread if notif_unread > 0 else "")
+		# непрочитанное — колокольчик мерцает
+		if notif_unread > 0:
+			UiAnim.pulse(notif_btn)
+		else:
+			UiAnim.stop_pulse(notif_btn)
 
 
 ## Новые записи летописи, которые касаются игрока, становятся уведомлениями
@@ -7365,98 +7934,10 @@ func _panel_notifs() -> void:
 # ---------- Настройки ----------
 
 func _show_settings() -> void:
-	if game:
+	if game and mode == "play":
 		game.paused = true
 		_update_hud()
-	_open_dialog("Настройки")
-	var sc := ScrollContainer.new()
-	sc.custom_minimum_size = Vector2(520, 460)
-	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	dialog_box.add_child(sc)
-	var v := VBoxContainer.new()
-	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	v.add_theme_constant_override("separation", 6)
-	sc.add_child(v)
-	var fsb := CheckButton.new()
-	fsb.text = "Полный экран (F11 или Alt+Enter)"
-	fsb.button_pressed = fullscreen
-	fsb.toggled.connect(func(_on): _toggle_fullscreen())
-	v.add_child(fsb)
-	v.add_child(UiTheme.group("Размер интерфейса: %d%%" % int(ui_scale * 100)))
-	var g := HBoxContainer.new()
-	v.add_child(g)
-	for s in [0.8, 0.9, 1.0, 1.1, 1.25, 1.4]:
-		var b := _btn("%d%%" % int(s * 100), func():
-			ui_scale = s
-			_apply_scale()
-			_settings_save()
-			_show_settings(), absf(ui_scale - s) < 0.01)
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		g.add_child(b)
-	v.add_child(UiTheme.group("Обучение и простой режим"))
-	var cs := CheckButton.new()
-	cs.text = "Простой режим: сложные разделы открываются по ходу игры"
-	cs.button_pressed = simple_nav
-	cs.toggled.connect(func(on):
-		simple_nav = on
-		_apply_tiers(false)
-		_settings_save())
-	v.add_child(cs)
-	v.add_child(_note("Выключите, чтобы сразу видеть все разделы левого меню."))
-	v.add_child(_btn("Пройти обучение заново", func():
-		dialog.visible = false
-		_key_wait = ""
-		_close_side()
-		tut.restart()))
-	v.add_child(UiTheme.group("Панели"))
-	var c1 := CheckButton.new()
-	c1.text = "Левое меню свёрнуто до значков"
-	c1.button_pressed = nav_collapsed
-	c1.toggled.connect(func(on):
-		nav_collapsed = on
-		_layout_nav()
-		_settings_save())
-	v.add_child(c1)
-	var c2 := CheckButton.new()
-	c2.text = "Двигать карту клавишами WASD (иначе только стрелками)"
-	c2.button_pressed = map.wasd
-	c2.toggled.connect(func(on):
-		map.wasd = on
-		var cf := ConfigFile.new()
-		cf.load("user://settings.cfg")
-		cf.set_value("ui", "wasd", on)
-		cf.save("user://settings.cfg"))
-	v.add_child(c2)
-	v.add_child(_note("Если включить WASD, клавиши A и D двигают карту, а не открывают армию и дипломатию."))
-	v.add_child(UiTheme.group("Горячие клавиши"))
-	for k in KEY_ACTIONS:
-		var h := HBoxContainer.new()
-		var l := UiTheme.label(KEY_ACTIONS[k], 14)
-		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		h.add_child(l)
-		var kb := Button.new()
-		var kk: String = k
-		kb.text = "Нажмите клавишу…" if _key_wait == k else OS.get_keycode_string(int(keys.get(k, KEY_DEFAULTS[k])))
-		kb.custom_minimum_size = Vector2(160, 0)
-		kb.pressed.connect(func():
-			_key_wait = kk
-			_show_settings())
-		h.add_child(kb)
-		v.add_child(h)
-	v.add_child(_btn("Вернуть клавиши как было", func():
-		keys = KEY_DEFAULTS.duplicate()
-		_settings_save()
-		_show_settings()))
-	v.add_child(UiTheme.group("Звук и карта"))
-	v.add_child(_music_row())
-	var det := CheckButton.new()
-	det.text = "Текстуры местности (лес, горы, волны)"
-	det.button_pressed = MapView.detail_setting()
-	det.toggled.connect(func(on): map.set_detail(on))
-	v.add_child(det)
-	dialog_box.add_child(_btn("Закрыть", func():
-		_key_wait = ""
-		dialog.visible = false, true))
+	settings_ui.show_settings()
 
 
 func _hotkey(event: InputEventKey) -> bool:
@@ -7467,6 +7948,8 @@ func _hotkey(event: InputEventKey) -> bool:
 		_show_settings()
 		return true
 	if mode != "play" or menu.visible:
+		return false
+	if settings_ui and settings_ui.visible:
 		return false
 	if search_edit and search_edit.has_focus():
 		return false
@@ -7729,7 +8212,7 @@ func _panel_provinces() -> void:
 		var title := "%s%s · развитие %d" % ["Мятеж! " if p.get("revolt") else "", String(p.name), int(p.dev)]
 		var b := _card_btn(title, " · ".join(bits), icon, func(): _goto_province(pid))
 		if p.get("revolt"):
-			b.add_theme_color_override("font_color", Color("#ff8a7a"))
+			_card_mark(b, false, Color("#ff8a7a"))
 		side_body.add_child(b)
 
 
@@ -7779,7 +8262,7 @@ func _pirates_card(me: int) -> void:
 		sb.tooltip_text = "Нужен флот хотя бы 8 кораблей."
 	c.add_child(sb)
 	var go := _btn("Показать логово на карте", func():
-		camera.position = (pr.base_pos() + Vector2(0.5, 0.5)) * WorldGen.CELL)
+		_cam_to((pr.base_pos() + Vector2(0.5, 0.5)) * WorldGen.CELL))
 	c.add_child(go)
 
 
