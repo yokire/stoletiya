@@ -1359,6 +1359,28 @@ func _self_test() -> void:
 		await get_tree().create_timer(0.6).timeout
 		var c2: Dictionary = world["provinces"][int(tps2[0].id)]
 		camera.position = Vector2(c2.x, c2.y) * WorldGen.CELL
+	elif what == "zoomshots":
+		# города и войска при разном приближении: на экране должны быть одного размера
+		world["pending"].clear()
+		dialog.visible = false
+		var capz: int = world["nations"][game.player]["capital"]
+		var csz: Dictionary = world["subs"][world["provinces"][capz].city]
+		for zz in [1.4, 2.2, 3.5, 6.0]:
+			camera.position = Vector2(csz.x + 0.5, csz.y + 0.5) * WorldGen.CELL
+			camera.zoom = Vector2(zz, zz)
+			map._redraw()
+			for _i in 4:
+				await get_tree().process_frame
+			await get_tree().create_timer(0.5).timeout
+			get_viewport().get_texture().get_image().save_png("/tmp/zs_%s.png" % str(zz))
+			printerr("СНИМОК приближение ", zz)
+		# плавное приближение колесом: сколько стоит перерисовка городов за кадр
+		map.bench.clear()
+		for i in 60:
+			map._zoom_light(1.02 if i < 30 else 0.98, get_viewport().get_visible_rect().size / 2)
+			await get_tree().process_frame
+		var bs0: Array = map.bench.get("settle_us", [0, 0])
+		printerr("ГОРОДА за кадр: ", bs0[0], " перерисовок, в среднем ", int(bs0[1] / maxf(1, bs0[0])), " мкс")
 	elif what == "tutwalk":
 		await _tut_walk()
 		get_tree().quit()

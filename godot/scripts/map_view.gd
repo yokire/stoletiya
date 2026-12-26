@@ -36,6 +36,8 @@ var _prov_r: Array = []
 var _coast_r: Array = []
 var _nation_r: Array = []
 var _static_zoom := 0.0
+var _settle_zoom := 0.0
+var _settle_rect := Rect2()
 var _borders_dirty := false
 var _borders_at := 0.0
 var _drag_tok: Dictionary = {}
@@ -671,6 +673,11 @@ func _process(_delta: float) -> void:
 			if top:
 				top.queue_redraw()
 				_static_zoom = camera.zoom.x
+		# города и войска в городах — каждый раз, когда меняется приближение или сдвиг
+		if absf(_settle_zoom - camera.zoom.x) > 0.0001 or not _settle_rect.encloses(v):
+			_settle_zoom = camera.zoom.x
+			_settle_rect = v.grow(v.size.x * 0.25)
+			_redraw_settle()
 
 
 ## Границы поселений внутри провинций: видны при сильном приближении
@@ -742,6 +749,12 @@ func _build_paper() -> void:
 	top.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	top.draw.connect(_draw_top.bind(top))
 	add_child(top)
+	var st := Node2D.new()
+	st.name = "Settle"
+	st.z_index = 2
+	st.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	st.draw.connect(_draw_settle_layer.bind(st))
+	add_child(st)
 	# Линии торговых путей: свой слой, перерисовывается только при смене приближения или путей
 	var rl := Node2D.new()
 	rl.name = "Routes"
@@ -1009,7 +1022,14 @@ func _redraw() -> void:
 	var top := get_node_or_null("Top")
 	if top:
 		top.queue_redraw()
+	_redraw_settle()
 	_redraw_dyn()
+
+
+func _redraw_settle() -> void:
+	var st := get_node_or_null("Settle")
+	if st:
+		st.queue_redraw()
 
 
 ## Перерисовать только войска и пути
@@ -1080,7 +1100,6 @@ func _draw_top_real(ci: CanvasItem) -> void:
 	_draw_peaks(ci, view, z)
 	if light_mode != "":
 		_draw_light(ci, view, z, k)
-	_gtok.clear()
 	var P: Array = world["provinces"]
 	var S: Array = world["subs"]
 	# Ресурсы областей: значок в кружке
@@ -1116,6 +1135,43 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if not view.has_point(sp0) or not _explored(sb0.region):
 				continue
 			_label(ci, sp0 + Vector2(0, 13) * k, sb0.name, 10, k, Color(0.15, 0.1, 0.06, 0.9), false)
+	_draw_geo(ci, view, z, k)
+	# Названия стран с флагами
+	for l in (_labels if layers.nations else []):
+		var n: Dictionary = world["nations"][l.id]
+		var size: float = l.size
+		var screen_size := size * z
+		if screen_size < 8 or z >= 1.6:
+			continue
+		# пока видны материки, названия стран бледнее и появляются по мере приближения
+		var nal := smoothstep(1.05, 1.55, z / _fit_z())
+		if nal <= 0.01:
+			continue
+		var fsz := int(size * 1.35)
+		var text: String = n.base
+		var tw := _title.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
+		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.3)
+		ci.draw_string_outline(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55 * nal))
+		ci.draw_string(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.85 * nal))
+		var fh := size * 0.7
+		if nal > 0.6:
+			Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
+
+
+## Подвижный слой: войска в поле, пути, рамка выбора. Перерисовывается каждый кадр, пока идёт время
+
+## Поселения, звёзды столиц и войска в городах — свой слой. Он перерисовывается и во время плавного
+## приближения, поэтому города и войска на экране всегда одного размера и не «едут» вместе с картой.
+func _draw_settle_layer(ci: CanvasItem) -> void:
+	if not _tex or world.is_empty():
+		return
+	var _t0 := Time.get_ticks_usec()
+	var z := _zoom()
+	var k := 1.0 / z
+	var view := _view_rect().grow(_view_rect().size.x * 0.3)
+	var P: Array = world["provinces"]
+	var S: Array = world["subs"]
+	_gtok.clear()
 	# Поселения: появляются плавно по мере приближения — сначала столицы, потом города, посёлки и деревни
 	if z >= SET_FADE["capital"][0]:
 		var vis_s: Array = []
@@ -1134,16 +1190,16 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			if not _explored(sb.region) and not spied:
 				continue
 			_settle_a = _settle_alpha(sb, P[sb.region], z)
-			ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 0.85, 3.0))
+			ci.draw_set_transform(pos, 0, Vector2(k, k) * SET_SC)
 			if spied and not _vis(sb.region):
 				ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(1, 0.85, 0.3, 0.9), 1.6, true)
 			_draw_settlement(ci, sb, P[sb.region])
 			if sb.kind == "city" and P[sb.region].owner < 0 and P[sb.region].army > 0 and _vis(sb.region):
-				ci.draw_set_transform(pos + Vector2(15, 6) * k * clampf(z / 1.9, 0.85, 3.0), 0, Vector2(k, k) * clampf(z / 2.2, 1.0, 1.7) * 1.3)
+				ci.draw_set_transform(pos + Vector2(15, 6) * k * SET_SC, 0, Vector2(k, k) * TROOP_SC * 1.3)
 				_draw_militia(ci, sb, P[sb.region])
-				ci.draw_set_transform(pos, 0, Vector2(k, k) * clampf(z / 1.9, 0.85, 3.0))
+				ci.draw_set_transform(pos, 0, Vector2(k, k) * SET_SC)
 			if z >= 2.4 and layers.ports and sb.get("coast", false) and _owner_of(sb.region) >= 0:
-				_draw_docked(ci, sb, k * clampf(z / 1.9, 0.85, 3.0))
+				_draw_docked(ci, sb, k * SET_SC)
 			if z >= 3.0 and (sb.get("bld", []).size() > 0 or sb.get("cons")) and _owner_of(sb.region) != Sim.UNKNOWN:
 				_draw_blds(ci, sb, P[sb.region])
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
@@ -1190,30 +1246,8 @@ func _draw_top_real(ci: CanvasItem) -> void:
 			ci.draw_string(_font, Vector2(-tw / 2, 4.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.12, 0.09, 0.06))
 			_gtok.append({"kind": "garrison", "id": p.id, "pos": pos, "r": maxf(14.0, tw / 2 + 6)})
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
-	_draw_geo(ci, view, z, k)
-	# Названия стран с флагами
-	for l in (_labels if layers.nations else []):
-		var n: Dictionary = world["nations"][l.id]
-		var size: float = l.size
-		var screen_size := size * z
-		if screen_size < 8 or z >= 1.6:
-			continue
-		# пока видны материки, названия стран бледнее и появляются по мере приближения
-		var nal := smoothstep(1.05, 1.55, z / _fit_z())
-		if nal <= 0.01:
-			continue
-		var fsz := int(size * 1.35)
-		var text: String = n.base
-		var tw := _title.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x
-		var pos: Vector2 = l.pos - Vector2(tw / 2, -fsz * 0.3)
-		ci.draw_string_outline(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, maxi(2, int(fsz / 6.0)), Color(1, 0.98, 0.92, 0.55 * nal))
-		ci.draw_string(_title, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.16, 0.12, 0.08, 0.85 * nal))
-		var fh := size * 0.7
-		if nal > 0.6:
-			Flags.draw(ci, world, l.id, Rect2(pos + Vector2(-fh * 1.5 - fh * 0.4, -fsz * 0.7 - fh * 0.05), Vector2(fh * 1.5, fh)))
+	_bench_add("settle_us", Time.get_ticks_usec() - _t0)
 
-
-## Подвижный слой: войска в поле, пути, рамка выбора. Перерисовывается каждый кадр, пока идёт время
 func _draw_dyn(ci: CanvasItem) -> void:
 	if not _tex:
 		return
@@ -1240,7 +1274,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	# Дым над разорёнными и горящими поселениями
 	if z >= 1.2:
 		var S: Array = world["subs"]
-		var ssc := clampf(z / 1.9, 1.3, 3.2)
+		var ssc := 1.3
 		for sb in S:
 			var rn: float = sb.get("ruin", 0.0)
 			if rn < 0.3:
@@ -1253,7 +1287,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	# Войска в поле: игрушечные солдатики цвета страны, шагают в походе
 	# несколько отрядов в одном месте стоят рядком, чтобы каждый было видно и можно было выбрать
-	var fsc0 := clampf(z / 2.2, 1.0, 1.7)
+	var fsc0 := TROOP_SC
 	_stacks = {}
 	for a in (world.get("armies", []) if layers.armies else []):
 		if a.path.is_empty() and int(a.get("battle", -1)) < 0:
@@ -1279,7 +1313,7 @@ func _draw_dyn(ci: CanvasItem) -> void:
 			continue
 		var n: Dictionary = world["nations"][a.owner]
 		var picked: bool = sel_armies.has(a.id)
-		var fsc := clampf(z / 2.2, 1.0, 1.7)
+		var fsc := TROOP_SC
 		# войско в бою рисует сама битва; выбрать его можно по-прежнему
 		if int(a.get("battle", -1)) >= 0:
 			_atok.append({"kind": "army", "id": a.id, "pos": pos, "r": 18.0})
@@ -1617,8 +1651,8 @@ func _odds_bar(ci: CanvasItem, c: Vector2, wdt: float, frac: float, ca: Color, c
 
 func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) -> void:
 	var wr = game.sim.war
-	var fsc := clampf(z / 2.2, 1.0, 1.7) * 1.35
-	var bsc := clampf(z / 2.5, 1.0, 1.5)
+	var fsc := TROOP_SC * 1.35
+	var bsc := 1.0
 	# сражения на суше
 	for b in wr.battles():
 		var pos := _sub_pos(int(b.sub))
@@ -2417,6 +2451,9 @@ static func _preload_art() -> void:
 
 
 ## Когда видно поселение: [начало появления, полная видимость] по приближению
+## Поселения и войска одного размера на экране при любом приближении (как при обычном приближении 2.2)
+const SET_SC := 1.16
+const TROOP_SC := 1.0
 const SET_FADE := {"capital": [0.95, 1.25], "city": [1.35, 1.75], "town": [2.1, 2.55], "village": [3.0, 3.6]}
 var _settle_a := 1.0
 
@@ -3277,7 +3314,7 @@ func _draw_pirates(ci: CanvasItem, k: float, view: Rect2) -> void:
 	var z := _zoom()
 	var bp: Vector2 = (pr.base_pos() + Vector2(0.5, 0.5)) * CELL
 	if view.grow(60 * k).has_point(bp):
-		ci.draw_set_transform(bp, 0, Vector2(k, k) * clampf(z / 1.6, 1.0, 1.6))
+		ci.draw_set_transform(bp, 0, Vector2(k, k) * 1.375)
 		ci.draw_line(Vector2(0, 6), Vector2(0, -26), Color(0.25, 0.17, 0.1), 2.2)
 		var fl := PackedVector2Array([Vector2(1, -26), Vector2(20, -22), Vector2(18, -15), Vector2(20, -10), Vector2(1, -12)])
 		ci.draw_colored_polygon(fl, Color(0.06, 0.06, 0.07))
@@ -3290,7 +3327,7 @@ func _draw_pirates(ci: CanvasItem, k: float, view: Rect2) -> void:
 			ci.draw_string(_font, Vector2(-tw / 2, 20), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.95, 0.85, 0.8))
 		ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 	var tex := _art("convoy/cog")
-	var hsz := 40.0 * k * clampf(z / 2.0, 0.9, 1.6)
+	var hsz := 40.0 * k * 1.1
 	for f in pr.fleets():
 		if String(f.state) == "rest":
 			continue
@@ -3442,7 +3479,7 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		# караваны идут по игровому времени, как войска: на паузе стоят, на скорости ×5 идут быстрее
 		var spd: float = CONVOY_SPEED.get(r.mode, 5.0)
 		var gh := _game_hours()
-		var hsz := 22.0 * k * clampf(_zoom() / 2.0, 0.9, 1.6)
+		var hsz := 22.0 * k * 1.1
 		var seed := float(hash(r.a * 977 + r.b)) * 0.001
 		for i in n:
 			var back := i % 2 == 1
