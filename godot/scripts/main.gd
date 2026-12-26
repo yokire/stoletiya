@@ -1549,6 +1549,7 @@ func prefs_reset(tab: String) -> void:
 			MapView.edge_pan = false
 			MapView.bright = 1.0
 			MapView.troop_anim = true
+			MapView.troop_style = "chips"
 			cam_glide = true
 			if map:
 				map.set_detail(true)
@@ -7930,6 +7931,7 @@ func _settings_load() -> void:
 	MapView.edge_pan = bool(cf.get_value("map", "edge_pan", false))
 	MapView.bright = float(cf.get_value("map", "bright", 1.0))
 	MapView.troop_anim = bool(cf.get_value("map", "troop_anim", true))
+	MapView.troop_style = String(cf.get_value("map", "troop_style", "chips"))
 	_apply_video()
 	_apply_sound()
 
@@ -7967,6 +7969,7 @@ func _settings_save() -> void:
 	cf.set_value("map", "edge_pan", MapView.edge_pan)
 	cf.set_value("map", "bright", MapView.bright)
 	cf.set_value("map", "troop_anim", MapView.troop_anim)
+	cf.set_value("map", "troop_style", MapView.troop_style)
 	if map:
 		cf.set_value("ui", "map_mode", map.map_mode)
 		cf.set_value("ui", "layers", map.layers)

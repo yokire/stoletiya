@@ -286,6 +286,11 @@ func _tab_map() -> void:
 		if mp:
 			mp.apply_prefs()
 		m._settings_save())))
+	_add(_row("Вид войск", "Фишки, как на штабной карте, или фигурки воинов.", _choice([["Фишки", "chips"], ["Воины", "soldiers"]], MapView.troop_style, func(v):
+		MapView.troop_style = String(v)
+		if mp:
+			mp._redraw_dyn()
+		m._settings_save())))
 	_add(_row("Шаг войск", "Воины на карте шагают, когда армия идёт.", _switch(MapView.troop_anim, func(on):
 		MapView.troop_anim = on
 		m._settings_save())))

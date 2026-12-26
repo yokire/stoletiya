@@ -85,6 +85,7 @@ static var pan_k := 1.0           # скорость прокрутки стре
 static var edge_pan := false      # карта едет, когда мышь у края экрана
 static var bright := 1.0          # яркость карты
 static var troop_anim := true     # воины шагают
+static var troop_style := "chips" # как рисовать войска на карте: "chips" — фишки, как на штабной карте; "soldiers" — воины
 var _zt := 0.0                    # куда идёт плавное приближение (0 — никуда)
 var _za := Vector2.ZERO           # вокруг какой точки экрана
 ## Простая карта (простой режим): меньше мелких поселений и подписей издалека
@@ -2682,6 +2683,9 @@ static func _militia_tex() -> Array:
 
 ## Ополчение у вольного города: трое бедняков с дубинами, вилами, топорами и пращами под рваным знаменем
 func _draw_militia(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> void:
+	if troop_style == "chips":
+		_chip(ci, Color("#9c8a5e"), -1, "spear", false, false, false, 0.8, 0.0)
+		return
 	var tx := _militia_tex()
 	if tx.size() < 4 or tx[0] == null:
 		return
@@ -3062,6 +3066,9 @@ func _smoke(ci: CanvasItem, t: float, seed: int, strength: float, burning: bool)
 
 ## Отряд игрушечных солдатиков: трое пеших или двое конных, знамя страны у заднего
 func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, moving: bool, t: float) -> void:
+	if troop_style == "chips":
+		_draw_chip(ci, a, n, picked, moving, t)
+		return
 	var col: Color = n.color
 	var kind := _troop_kind(a)
 	var cult: String = n.get("culture", _default_culture(n))
@@ -3095,6 +3102,87 @@ func _draw_squad(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, mov
 	ci.draw_line(bp, bp + Vector2(0, -27), Color("#4a3320"), 1.0)
 	ci.draw_circle(bp + Vector2(0, -27.5), 0.9, Color("#e5b83a"))
 	Flags.draw(ci, world, a.owner, Rect2(bp + Vector2(0.5 + sway, -26.5), Vector2(10, 6.6)))
+
+
+var _chip_sb := {}
+
+
+func _chip_box(fill: Color, border: Color, bw: float, rad: int) -> StyleBoxFlat:
+	var key := "%s|%s|%s|%d" % [fill.to_html(), border.to_html(), bw, rad]
+	if _chip_sb.has(key):
+		return _chip_sb[key]
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = fill
+	sb.border_color = border
+	sb.set_border_width_all(int(ceil(bw)))
+	sb.set_corner_radius_all(rad)
+	sb.anti_aliasing = true
+	sb.anti_aliasing_size = 0.8
+	_chip_sb[key] = sb
+	return sb
+
+
+## Фишка, как на штабной карте: плашка цвета страны, флаг и знак рода войск
+## (крест — пехота, косая черта — конница, дуга — стрелки). Подпись с числом рисуется ниже.
+func _draw_chip(ci: CanvasItem, a: Dictionary, n: Dictionary, picked: bool, moving: bool, t: float) -> void:
+	_chip(ci, n.color, int(a.owner), _troop_kind(a), moving, picked, int(a.get("siege", -1)) >= 0, clampf(float(a.get("morale", 80.0)) / 100.0, 0.0, 1.0), t)
+
+
+func _chip(ci: CanvasItem, col: Color, owner: int, kind: String, moving: bool, picked: bool, siege: bool, mor: float, t: float) -> void:
+	var lift := 1.5 if moving else 0.0
+	var r := Rect2(-16, -32 - lift, 32, 28)
+	# тень на карте: в походе фишка «приподнята»
+	ci.draw_style_box(_chip_box(Color(0.04, 0.03, 0.02, 0.38), Color(0, 0, 0, 0), 0, 4), Rect2(r.position + Vector2(2.0, 2.5 + lift), r.size))
+	if picked:
+		var gl := 0.55 + 0.25 * sin(t * 5.0)
+		ci.draw_style_box(_chip_box(Color(1, 0.86, 0.35, gl * 0.45), Color("#ffe27a"), 2.0, 6), r.grow(3.5))
+	# осада: красная рамка
+	if siege:
+		ci.draw_style_box(_chip_box(Color(0, 0, 0, 0), Color(0.85, 0.18, 0.12, 0.95), 2.0, 6), r.grow(2.0))
+	var edge := col.darkened(0.6)
+	ci.draw_style_box(_chip_box(col, edge, 1.6, 4), r)
+	# блик сверху и тень снизу — плашка «объёмная»
+	ci.draw_line(r.position + Vector2(3, 2), r.position + Vector2(r.size.x - 3, 2), Color(1, 1, 1, 0.35), 1.2)
+	ci.draw_line(r.position + Vector2(3, r.size.y - 2.2), r.end - Vector2(3, 2.2), Color(0, 0, 0, 0.25), 1.2)
+	# флаг страны в верхнем левом углу
+	if owner >= 0:
+		Flags.draw(ci, world, owner, Rect2(r.position + Vector2(3.5, 3.5), Vector2(11, 7.3)))
+	else:
+		# вольные земли: без флага, знак — щит
+		ci.draw_colored_polygon(PackedVector2Array([r.position + Vector2(4, 3.5), r.position + Vector2(13, 3.5), r.position + Vector2(13, 7.5), r.position + Vector2(8.5, 10.5), r.position + Vector2(4, 7.5)]), col.darkened(0.45))
+	# знак рода войск в белой рамке
+	var bx := Rect2(r.position + Vector2(6, 12.5), Vector2(20, 12))
+	ci.draw_rect(bx, Color("#f4ecd6"))
+	var ink := Color(0.1, 0.08, 0.06)
+	match kind:
+		"sword":
+			ci.draw_line(bx.position, bx.end, ink, 1.4, true)
+			ci.draw_line(Vector2(bx.position.x, bx.end.y), Vector2(bx.end.x, bx.position.y), ink, 1.4, true)
+		"spear":
+			ci.draw_line(Vector2(bx.position.x, bx.end.y), Vector2(bx.end.x, bx.position.y), ink, 1.4, true)
+			ci.draw_line(bx.position, bx.end, ink, 1.4, true)
+			ci.draw_line(Vector2(bx.position.x + 3, bx.position.y + 2.5), Vector2(bx.end.x - 3, bx.position.y + 2.5), ink, 1.2)
+		"bow":
+			ci.draw_arc(bx.get_center() + Vector2(3, 0), 5.0, PI * 0.55, PI * 1.45, 10, ink, 1.4, true)
+			ci.draw_line(bx.get_center() + Vector2(-6, 0), bx.get_center() + Vector2(7, 0), ink, 1.2)
+			ci.draw_line(bx.get_center() + Vector2(7, 0), bx.get_center() + Vector2(4.5, -2), ink, 1.1)
+			ci.draw_line(bx.get_center() + Vector2(7, 0), bx.get_center() + Vector2(4.5, 2), ink, 1.1)
+		"xbow":
+			ci.draw_arc(bx.get_center() + Vector2(0, 3.5), 6.0, PI * 1.1, PI * 1.9, 10, ink, 1.4, true)
+			ci.draw_line(bx.get_center() + Vector2(0, -4.5), bx.get_center() + Vector2(0, 5), ink, 1.3)
+		"horse":
+			ci.draw_line(Vector2(bx.position.x, bx.end.y), Vector2(bx.end.x, bx.position.y), ink, 1.5, true)
+		"knight":
+			ci.draw_line(Vector2(bx.position.x, bx.end.y), Vector2(bx.end.x, bx.position.y), ink, 1.5, true)
+			ci.draw_polyline(_ell(bx.get_center(), 6.5, 3.6, 16) + PackedVector2Array([bx.get_center() + Vector2(6.5, 0)]), ink, 1.2, true)
+		_:
+			ci.draw_line(bx.position, bx.end, ink, 1.4, true)
+			ci.draw_line(Vector2(bx.position.x, bx.end.y), Vector2(bx.end.x, bx.position.y), ink, 1.4, true)
+	ci.draw_rect(bx, ink, false, 1.2)
+	# полоска духа справа сверху: зелёная — бодры, красная — измотаны
+	var mb := Rect2(r.position + Vector2(17, 4.5), Vector2(11.5, 4))
+	ci.draw_rect(mb, Color(0, 0, 0, 0.45))
+	ci.draw_rect(Rect2(mb.position, Vector2(mb.size.x * mor, mb.size.y)), Color(0.85, 0.25, 0.15).lerp(Color(0.35, 0.85, 0.35), mor))
 
 
 ## Игрушечный солдатик на подставке: ноги шагают, руки машут, оружие по роду войск
