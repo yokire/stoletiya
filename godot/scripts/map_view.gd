@@ -72,6 +72,8 @@ var _pan_btn := false
 var mode_select := false
 var show_routes := false
 var _sea_only := false
+var last_click_world := Vector2.ZERO   # куда щёлкнули на карте: туда встанет войско
+var _road_ver := -1
 ## Слои карты, которые можно включать и выключать
 const LAYERS := {"nations": "Названия государств", "regions": "Названия областей", "cities": "Названия городов",
 	"borders": "Границы", "armies": "Армии", "routes": "Торговые пути", "sea": "Морские пути", "castles": "Замки и стены",
@@ -677,6 +679,11 @@ func _process(_delta: float) -> void:
 			if top:
 				top.queue_redraw()
 				_static_zoom = camera.zoom.x
+		if int(world.get("road_ver", 0)) != _road_ver:
+			_road_ver = int(world.get("road_ver", 0))
+			var top2 := get_node_or_null("Top")
+			if top2:
+				top2.queue_redraw()
 		# города и войска в городах — каждый раз, когда меняется приближение или сдвиг
 		if absf(_settle_zoom - camera.zoom.x) > 0.0001 or not _settle_rect.encloses(v):
 			_settle_zoom = camera.zoom.x
@@ -1539,6 +1546,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						else:
 							garrison_clicked.emit(t2.id)
 					elif event.button_index != MOUSE_BUTTON_MIDDLE:
+						last_click_world = _screen_to_world(event.position)
 						province_clicked.emit(province_at_screen(event.position), sub_at_screen(event.position), right)
 				_redraw()
 	elif event is InputEventMouseMotion:
@@ -1963,7 +1971,16 @@ func stack_of(aid: int) -> Array:
 func army_pos(a: Dictionary) -> Vector2:
 	var p0 := _sub_pos(a.at)
 	if a.path.is_empty():
+		# стоит в той точке земли, куда его поставили
+		if a.has("spot"):
+			var sp: Array = a.spot
+			return Vector2(float(sp[0]), float(sp[1]))
 		return p0
+	if a.has("from_spot"):
+		var fs: Array = a.from_spot
+		p0 = Vector2(float(fs[0]), float(fs[1]))
+	if a.get("halt", false):
+		return p0.lerp(_sub_pos(a.path[0]), clampf(float(a.prog) / maxf(1.0, float(a.edge)), 0.0, 1.0))
 	var f := clampf((float(a.prog) + game.hour_fraction()) / maxf(1.0, float(a.edge)), 0.0, 1.0)
 	return p0.lerp(_sub_pos(a.path[0]), f)
 
@@ -3749,7 +3766,7 @@ func _build_roads() -> void:
 				continue
 			for sid in path:
 				on_road[int(sid)] = true
-			_roads.append([_road_curve(path, int(p.id) * 977 + q), true])
+			_roads.append([_road_curve(path, int(p.id) * 977 + q), true, [int(p.id), q]])
 	# просёлки: от каждого поселения в стороне — к ближайшему поселению на дороге в своей области
 	for sb in S:
 		var sid := int(sb.id)
@@ -3782,30 +3799,56 @@ func _build_roads() -> void:
 			c = int(prev[c])
 		for x in path2:
 			on_road[int(x)] = true
-		_roads.append([_road_curve(path2, sid * 31), false])
+		_roads.append([_road_curve(path2, sid * 31), false, [int(sb.region)]])
+
+
+## Вид дороги по уровню (Sim.ROADS): просёлок — земля, тракт — песок, мощёная — серый камень,
+## царский тракт — светлые плиты с бордюром. Толщина на экране одна при любом приближении: дороги тонкие.
+const ROAD_LOOK := [
+	{"w": 1.0, "edge": Color(0.24, 0.16, 0.08, 0.3), "fill": Color(0.76, 0.64, 0.45, 0.75), "dash": Color(0, 0, 0, 0)},
+	{"w": 1.5, "edge": Color(0.3, 0.2, 0.08, 0.55), "fill": Color(0.86, 0.74, 0.46, 0.95), "dash": Color(0, 0, 0, 0)},
+	{"w": 1.9, "edge": Color(0.16, 0.15, 0.14, 0.7), "fill": Color(0.6, 0.58, 0.55, 1.0), "dash": Color(0.82, 0.8, 0.76, 0.9)},
+	{"w": 2.4, "edge": Color(0.45, 0.32, 0.08, 0.85), "fill": Color(0.9, 0.87, 0.8, 1.0), "dash": Color(0.62, 0.5, 0.3, 0.9)},
+]
 
 
 func _draw_roads(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
 	if not _roads_built:
 		_build_roads()
 	var a := clampf((z - 1.05) / 0.5, 0.0, 1.0)
-	var big_w := clampf(1.1 * k, 0.32, 0.9)
-	var small_w := clampf(0.7 * k, 0.22, 0.6)
-	for r in _roads:
-		var pts: PackedVector2Array = r[0]
-		if pts.size() < 2:
-			continue
-		var bb := Rect2(pts[0], Vector2.ZERO)
-		bb = bb.expand(pts[pts.size() - 1]).expand(pts[pts.size() / 2])
-		if not view.intersects(bb.grow(12)):
-			continue
-		var big: bool = r[1]
-		if not big and z < 1.6:
-			continue
-		var w := big_w if big else small_w
-		var aa := a if big else a * clampf((z - 1.6) / 0.6, 0.0, 1.0)
-		ci.draw_polyline(pts, Color(0.24, 0.16, 0.08, 0.32 * aa), w + 0.8 * k, true)
-		ci.draw_polyline(pts, Color(0.8, 0.68, 0.48, 0.8 * aa) if big else Color(0.74, 0.64, 0.46, 0.65 * aa), w, true)
+	var sim: Sim = game.sim if game else null
+	# сначала простые, потом лучшие — хорошие дороги поверх
+	for pass_lvl in 4:
+		for r in _roads:
+			var pts: PackedVector2Array = r[0]
+			if pts.size() < 2:
+				continue
+			var regs: Array = r[2] if r.size() > 2 else []
+			var lvl := 0
+			if sim and not regs.is_empty():
+				lvl = 99
+				for rg in regs:
+					lvl = mini(lvl, sim.road_of(int(rg)))
+			if lvl != pass_lvl:
+				continue
+			var bb := Rect2(pts[0], Vector2.ZERO)
+			bb = bb.expand(pts[pts.size() - 1]).expand(pts[pts.size() / 2])
+			if not view.intersects(bb.grow(12)):
+				continue
+			var big: bool = r[1]
+			if not big and lvl == 0 and z < 1.6:
+				continue
+			var lk: Dictionary = ROAD_LOOK[lvl]
+			var aa := a if (big or lvl > 0) else a * clampf((z - 1.6) / 0.6, 0.0, 1.0)
+			var w: float = float(lk.w) * (1.0 if big else 0.75) * k
+			var ec: Color = lk.edge
+			var fc: Color = lk.fill
+			ci.draw_polyline(pts, Color(ec, ec.a * aa), w + 1.1 * k, true)
+			ci.draw_polyline(pts, Color(fc, fc.a * aa), w, true)
+			var dc: Color = lk.dash
+			if dc.a > 0 and z >= 1.8:
+				# камни мостовой / вёрсты царского тракта
+				_dashed(ci, pts, Color(dc, dc.a * aa), maxf(0.5 * k, w * 0.32), (2.0 if lvl == 2 else 5.0) * k)
 
 
 func _check_route_layer() -> void:

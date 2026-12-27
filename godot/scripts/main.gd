@@ -1406,6 +1406,61 @@ func _self_test() -> void:
 			get_viewport().get_texture().get_image().save_png("/tmp/bt_%d.png" % i)
 			printerr("СНИМОК битва ", st3)
 		pcb.terrain = orig
+	elif what == "roadshots":
+		# дороги разных уровней, войско «стой» посреди дороги и войско в своей точке земли
+		world["pending"].clear()
+		dialog.visible = false
+		var capr: int = world["nations"][game.player]["capital"]
+		var prc: Dictionary = world["provinces"][capr]
+		prc.road = 3
+		for nq in prc.nb:
+			if int(world["provinces"][int(nq)].owner) == game.player:
+				world["provinces"][int(nq)].road = 2
+				for nq2 in world["provinces"][int(nq)].nb:
+					if int(world["provinces"][int(nq2)].owner) == game.player and int(world["provinces"][int(nq2)].get("road", 0)) == 0:
+						world["provinces"][int(nq2)].road = 1
+		world["road_ver"] = int(world.get("road_ver", 0)) + 1
+		var arms3: Array = game.sim.armies_of(game.player)
+		var a1: Dictionary = arms3[0]
+		var far := -1
+		var fd := 0.0
+		for pp in game.sim.provinces_of(game.player):
+			var dd: float = Vector2(pp.x, pp.y).distance_to(Vector2(prc.x, prc.y))
+			if dd > fd:
+				fd = dd
+				far = int(pp.city)
+		a1.at = prc.city
+		a1.path = []
+		game.sim.order_move(a1, far)
+		var ms := 0
+		while ms < 40 and (a1.path.is_empty() or float(a1.prog) < float(a1.edge) * 0.5 or ms < 4):
+			game.sim._move_armies()
+			ms += 1
+		_halt([a1.id])
+		var halted_at := map.army_pos(a1)
+		var csr: Dictionary = world["subs"][prc.city]
+		var cpos := Vector2(csr.x + 0.5, csr.y + 0.5) * WorldGen.CELL
+		camera.position = cpos
+		camera.zoom = Vector2(2.6, 2.6)
+		if arms3.size() > 1:
+			var a2: Dictionary = arms3[1]
+			a2.path = []
+			a2.at = prc.city
+			a2.spot = [cpos.x + 14.0, cpos.y + 9.0]
+		map._redraw()
+		for _i in 6:
+			await get_tree().process_frame
+		await get_tree().create_timer(0.6).timeout
+		get_viewport().get_texture().get_image().save_png("/tmp/rd_map.png")
+		printerr("СТОЙ: армия ", a1.id, " путь ", a1.path.size(), " ход ", a1.prog, "/", a1.edge, " стоит в ", halted_at, " после часа ", map.army_pos(a1))
+		for i in 5:
+			game.sim._move_armies()
+		printerr("СТОЙ после 5 часов: ", map.army_pos(a1), " ход ", a1.prog)
+		_open_panel("province", capr)
+		for _i in 4:
+			await get_tree().process_frame
+		await get_tree().create_timer(0.6).timeout
+		get_viewport().get_texture().get_image().save_png("/tmp/rd_panel.png")
 	elif what == "zoomshots":
 		# города и войска при разном приближении: на экране должны быть одного размера
 		world["pending"].clear()
@@ -3640,6 +3695,30 @@ func _panel_province(pid: int) -> void:
 		if world["subs"][sid].occ >= 0:
 			occ += 1
 	c.add_child(UiTheme.row("Провинций", ("%d, занято врагом %d" % [p.subs.size(), occ]) if occ > 0 else str(p.subs.size())))
+	# Дорога области: уровень, скорость походов, прокладка следующей
+	var rl: int = game.sim.road_of(pid)
+	var rdc := _card("Дорога")
+	var RD: Dictionary = Sim.ROADS[rl]
+	rdc.add_child(UiTheme.row("Сейчас", String(RD.name)))
+	rdc.add_child(UiTheme.row("Походы по области", "обычная скорость" if rl == 0 else "быстрее на %d%%" % int(round((1.0 / float(RD.speed) - 1.0) * 100))))
+	if p.has("road_build"):
+		var rbd: Dictionary = p.road_build
+		rdc.add_child(_note("Строится: %s, осталось %d мес." % [String(Sim.ROADS[int(rbd.to)].name).to_lower(), int(rbd.left)], UiTheme.GOLD))
+	elif owner == me:
+		var ro: Dictionary = game.sim.road_offer(me, pid)
+		if rl < Sim.ROADS.size() - 1:
+			var nx: Dictionary = Sim.ROADS[rl + 1]
+			var lbl := "Проложить: %s · %d мон., %d мес." % [String(nx.name).to_lower(), int(ro.get("cost", nx.cost)), int(nx.months)]
+			var bt := _btn(lbl, func():
+				var r2: Dictionary = game.sim.start_road(me, pid)
+				toast(("Начали прокладывать: %s." % String(r2.name).to_lower()) if r2.ok else ("Нельзя: %s." % String(r2.why)))
+				_refresh_panel(), true, not bool(ro.ok))
+			rdc.add_child(bt)
+			if not bool(ro.ok):
+				rdc.add_child(_note("Нельзя: %s." % String(ro.why)))
+			rdc.add_child(_note("Тракт, мощёная дорога, царский тракт — войска и караваны идут быстрее. В горах, лесах и болотах дорога дороже."))
+		else:
+			rdc.add_child(_note("Лучше дороги не бывает."))
 	# Провинции области
 	var pc := _card("Провинции области")
 	var kinds := {"city": "главный город", "town": "посёлок", "village": "деревня"}
@@ -3910,7 +3989,7 @@ func _select_armies(ids: Array) -> void:
 	if ids.is_empty():
 		hint_lbl.text = ""
 	else:
-		hint_lbl.text = "Нажмите, куда идти. Рамка или Shift — добавить войска. Tab — следующая армия, G — собрать, H — разделить."
+		hint_lbl.text = "Нажмите, куда идти. Рамка или Shift — добавить войска. Tab — следующая армия, G — собрать, H — разделить, X — стой."
 		if ids.size() == 1:
 			_open_panel("army_one", ids[0])
 		else:
@@ -4075,9 +4154,14 @@ func _panel_army_one(aid: int) -> void:
 	g.add_child(_fit(_btn("Разделить 50 / 50", func():
 		game.sim.split(a)
 		_after_action(), false, a.units < 2)))
-	g.add_child(_fit(_btn("Стоять", func():
-		a.path = []
-		_after_action())))
+	if not a.path.is_empty() and a.get("halt", false):
+		g.add_child(_fit(_btn("Идти дальше", func():
+			a.erase("halt")
+			_after_action(), true)))
+	else:
+		g.add_child(_fit(_btn("Стой (X)", func():
+			_halt([a.id])
+			_after_action(), false, a.path.is_empty())))
 	var p: Dictionary = world["provinces"][sb.region]
 	var mo = game.sim.mobil
 	if p.owner == game.player and sb.kind == "city" and a.path.is_empty() and int(world["nations"][game.player].capital) == p.id and int(p.army) + int(a.units) <= mo.guard_cap(game.player):
@@ -6330,6 +6414,14 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 				continue
 			var r := game.sim.order_move(a, sub)
 			if r.ok:
+				# встанет ровно туда, куда щёлкнули (если щёлкнули по этой земле), армии рядом — веером
+				var wp: Vector2 = map.last_click_world
+				if map.sub_at_screen(map.get_viewport().get_mouse_position()) == sub or wp != Vector2.ZERO:
+					var idx := map.sel_armies.find(aid)
+					var off := Vector2(cos(idx * 2.1), sin(idx * 2.1)) * (6.0 if idx > 0 else 0.0)
+					var sp: Vector2 = wp + off
+					if Vector2(sp).distance_to(Vector2(world["subs"][sub].x + 0.5, world["subs"][sub].y + 0.5) * WorldGen.CELL) < 40.0:
+						a.spot = [sp.x, sp.y]
 				ok_any = true
 				hours = maxf(hours, r.hours)
 			else:
@@ -6354,6 +6446,19 @@ func _on_province_clicked(pid: int, sub: int, right: bool) -> void:
 		_open_panel("nation", o2, true)
 	else:
 		_open_panel("province", pid)
+
+
+## «Стой»: войска останавливаются там, где идут, хоть посреди дороги; новый приказ — с этого места
+func _halt(ids: Array) -> void:
+	var n := 0
+	for aid in ids:
+		var a: Dictionary = game.sim.army_by_id(aid)
+		if a.is_empty() or a.path.is_empty() or int(a.get("battle", -1)) >= 0:
+			continue
+		a.halt = true
+		n += 1
+	if n > 0:
+		toast("Войска остановились." if n > 1 else "Войско остановилось.")
 
 
 # ---------- Время и верхняя панель ----------
@@ -8798,6 +8903,9 @@ func _hotkey(event: InputEventKey) -> bool:
 		if r.ok:
 			toast("Армии собираются в одну." if r.moving > 0 else "Армии объединены: %s." % _men(r.leader.units))
 			_select_armies([r.leader.id])
+		return true
+	if kc == KEY_X and map.sel_armies.size() > 0:
+		_halt(map.sel_armies)
 		return true
 	if kc == KEY_H and map.sel_armies.size() == 1:
 		var a0 := game.sim.army_by_id(map.sel_armies[0])

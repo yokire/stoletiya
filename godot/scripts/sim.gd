@@ -45,6 +45,15 @@ const PERSON_B := ["вин", "дар", "мир", "слав", "рон", "лен",
 	"сан", "нор", "вид", "лан", "рет", "мон"]
 const TERRAIN_DEF := {"plains": 0.0, "forest": 0.15, "hills": 0.3, "mountains": 0.6, "desert": 0.05,
 	"steppe": 0.0, "tundra": 0.1, "taiga": 0.15, "jungle": 0.25, "swamp": 0.3}
+## Дороги области: просёлок → тракт → мощёная → царский тракт. Войска идут быстрее,
+## сухопутные караваны дешевле (пути пересчитываются раз в год). Стройка идёт месяцами, в занятой области стоит.
+const ROADS := [
+	{"name": "Просёлок", "speed": 1.0, "cost": 0, "months": 0},
+	{"name": "Тракт", "speed": 0.85, "cost": 50, "months": 3},
+	{"name": "Мощёная дорога", "speed": 0.7, "cost": 120, "months": 6},
+	{"name": "Царский тракт", "speed": 0.55, "cost": 260, "months": 10},
+]
+const ROAD_HARD := {"mountains": 2.0, "hills": 1.4, "forest": 1.3, "taiga": 1.4, "jungle": 1.6, "swamp": 1.7, "tundra": 1.2}
 ## Скорость походов по местности: степь быстрая, пески, джунгли, болота и горы медленные
 const TERRAIN_SPEED := {"mountains": 1.5, "hills": 1.2, "forest": 1.2, "taiga": 1.25, "tundra": 1.2,
 	"desert": 1.4, "jungle": 1.45, "swamp": 1.6, "steppe": 0.8}
@@ -1061,7 +1070,66 @@ func edge_hours(a: int, b: int) -> float:
 		# Через горный хребет: узкие тропы, перевалы — вшестеро дольше
 		return hours * 6.0
 	var t: String = w["provinces"][w["subs"][b].region].terrain
-	return hours * float(TERRAIN_SPEED.get(t, 1.0))
+	var rl := mini(road_of(int(w["subs"][a].region)), road_of(int(w["subs"][b].region)))
+	return hours * float(TERRAIN_SPEED.get(t, 1.0)) * float(ROADS[rl].speed)
+
+
+func road_of(pid: int) -> int:
+	return clampi(int(w["provinces"][pid].get("road", 0)), 0, ROADS.size() - 1)
+
+
+## Можно ли проложить дорогу следующего уровня: цена с поправкой на местность
+func road_offer(nid: int, pid: int) -> Dictionary:
+	var p: Dictionary = w["provinces"][pid]
+	var lvl := road_of(pid)
+	if lvl >= ROADS.size() - 1:
+		return {"ok": false, "why": "лучше дороги не бывает"}
+	var R: Dictionary = ROADS[lvl + 1]
+	var cost := int(round(float(R.cost) * float(ROAD_HARD.get(String(p.terrain), 1.0))))
+	var res := {"ok": true, "why": "", "to": lvl + 1, "name": R.name, "cost": cost, "months": int(R.months)}
+	if int(p.owner) != nid:
+		res.ok = false
+		res.why = "не ваша область"
+	elif p.has("road_build"):
+		res.ok = false
+		res.why = "уже строится"
+	elif int(w["subs"][int(p.city)].occ) >= 0:
+		res.ok = false
+		res.why = "город занят врагом"
+	elif float(nation(nid).gold) < cost:
+		res.ok = false
+		res.why = "не хватает денег"
+	return res
+
+
+func start_road(nid: int, pid: int) -> Dictionary:
+	var o := road_offer(nid, pid)
+	if not o.ok:
+		return o
+	nation(nid).gold = float(nation(nid).gold) - int(o.cost)
+	w["provinces"][pid].road_build = {"to": int(o.to), "left": int(o.months)}
+	return o
+
+
+func _road_month() -> void:
+	for p in w["provinces"]:
+		if not p.has("road_build"):
+			continue
+		if int(p.owner) < 0:
+			p.erase("road_build")
+			continue
+		if int(w["subs"][int(p.city)].occ) >= 0:
+			continue
+		var rb: Dictionary = p.road_build
+		rb.left = int(rb.left) - 1
+		if int(rb.left) > 0:
+			continue
+		p.road = int(rb.to)
+		p.erase("road_build")
+		w["road_ver"] = int(w.get("road_ver", 0)) + 1
+		_land_dij.clear()
+		add_log("В области %s проложили: %s." % [p.name, String(ROADS[int(p.road)].name).to_lower()], "build", [int(p.owner)])
+		event.emit("road_built", {"pid": int(p.id), "owner": int(p.owner)})
 
 
 ## Кратчайший путь по поселениям (Дейкстра). Пустой массив — пути нет
@@ -1206,6 +1274,11 @@ func path_hours(path: Array, from: int) -> float:
 
 
 func order_move(a: Dictionary, dest: int) -> Dictionary:
+	a.erase("halt")
+	# стояло в своей точке — путь начнётся оттуда
+	if a.path.is_empty() and a.has("spot"):
+		a.from_spot = a.spot
+	a.erase("spot")
 	# из боя уходят с потерями
 	if int(a.get("battle", -1)) >= 0 and dest != a.at:
 		war.withdraw(a)
@@ -1241,6 +1314,7 @@ func order_move(a: Dictionary, dest: int) -> Dictionary:
 			return {"ok": false, "why": "Туда не пройти по суше."}
 		if back:
 			# Разворот на месте: та же дорога, но в обратную сторону
+			a.erase("from_spot")
 			a.at = nxt
 			a.edge = edge_hours(nxt, start)
 			a.prog = maxf(0.0, a.edge * (1.0 - done / e))
@@ -1297,8 +1371,12 @@ func _move_armies() -> void:
 	for a in w["armies"].duplicate():
 		if a.path.is_empty() or not w["armies"].has(a) or int(a.get("battle", -1)) >= 0:
 			continue
+		# остановлено приказом «Стой»: стоит там, где застал приказ, хоть посреди дороги
+		if a.get("halt", false):
+			continue
 		a.prog += 1.0
 		if a.prog >= a.edge:
+			a.erase("from_spot")
 			var nxt: int = a.path.pop_front()
 			a.prev = a.at
 			a.via_lake = is_lake_edge(a.at, nxt)
@@ -2011,7 +2089,7 @@ func month() -> void:
 		["pirates.month()", func(): pirates.month()],
 		["_war_economy_month()", func(): _war_economy_month()],
 		["_stats_month()", func(): _stats_month()],
-		["_occupation_cleanup(); _repair_month(); _build_month()", func(): fix_nations(); _occupation_cleanup(); _repair_month(); _build_month()],
+		["_occupation_cleanup(); _repair_month(); _build_month()", func(): fix_nations(); _occupation_cleanup(); _repair_month(); _build_month(); _road_month()],
 		["_produce_month(); _market_month()", func(): _produce_month(); _market_month()],
 		["_world_news(); _ai_chatter()", func(): _world_news(); _ai_chatter()],
 	]
@@ -3371,6 +3449,17 @@ func _ai_build(id: int) -> void:
 	var own := provinces_of(id)
 	if own.is_empty():
 		return
+	# дороги: богатые и мирные мостят пути к главным городам
+	if not war and randf() < 0.08:
+		var best: Dictionary = {}
+		for pr in own:
+			if road_of(int(pr.id)) < 3 and not pr.has("road_build") and (best.is_empty() or int(pr.dev) - road_of(int(pr.id)) * 2 > int(best.dev) - road_of(int(best.id)) * 2):
+				best = pr
+		if not best.is_empty():
+			var ro := road_offer(id, int(best.id))
+			if ro.ok and float(n.gold) > int(ro.cost) + 150:
+				start_road(id, int(best.id))
+				return
 	if not war and randf() < 0.25:
 		var p0: Dictionary = own.pick_random()
 		if not p0.get("build") and p0.dev < 8 and n.gold > build_cost(p0, "dev") + 60:
