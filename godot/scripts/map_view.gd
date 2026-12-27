@@ -71,12 +71,13 @@ var _pan_btn := false
 ## Рамка выбора левой кнопкой (во время игры); при выборе страны левая кнопка двигает карту
 var mode_select := false
 var show_routes := false
+var _sea_only := false
 ## Слои карты, которые можно включать и выключать
 const LAYERS := {"nations": "Названия государств", "regions": "Названия областей", "cities": "Названия городов",
 	"borders": "Границы", "armies": "Армии", "routes": "Торговые пути", "sea": "Морские пути", "castles": "Замки и стены",
-	"ports": "Порты и корабли", "capitals": "Столицы"}
+	"ports": "Порты и корабли", "capitals": "Столицы", "roads": "Дороги"}
 var layers := {"nations": true, "regions": true, "cities": true, "borders": true, "armies": true, "routes": false,
-	"sea": true, "castles": true, "ports": true, "capitals": true}
+	"sea": true, "castles": true, "ports": true, "capitals": true, "roads": true}
 var wasd := false
 ## Настройки карты (окно «Настройки → Карта»), общие для всех карт
 static var smooth_zoom := true    # колёсико приближает плавно
@@ -130,6 +131,8 @@ var _pinch_d := 0.0
 
 
 func setup(w: Dictionary, g: Game, cam: Camera2D) -> void:
+	_roads_built = false
+	_roads.clear()
 	world = w
 	game = g
 	camera = cam
@@ -1103,6 +1106,9 @@ func _draw_top_real(ci: CanvasItem) -> void:
 		_draw_light(ci, view, z, k)
 	var P: Array = world["provinces"]
 	var S: Array = world["subs"]
+	# Дороги между городами (под поселениями и подписями)
+	if layers.get("roads", true) and z >= 1.05:
+		_draw_roads(ci, view, z, k)
 	# Ресурсы областей: значок в кружке
 	if z >= 1.15:
 		for p in P:
@@ -1259,8 +1265,9 @@ func _draw_dyn(ci: CanvasItem) -> void:
 	_atok.clear()
 	# Куда идут свои войска: тонкие золотые шевроны вдоль пути и точка в конце
 	var tt := Time.get_ticks_msec() / 1000.0
-	if show_routes:
-		_draw_routes(ci, k, tt, view)
+	_sea_only = not show_routes
+	_draw_routes(ci, k, tt, view)
+	_sea_only = false
 	if layers.armies:
 		_draw_pirates(ci, k, view)
 	_draw_revolts(ci, k, tt, view)
@@ -3620,6 +3627,8 @@ func _route_lines(ci: CanvasItem, k: float, view: Rect2) -> void:
 		var pts: PackedVector2Array = L[0]
 		if pts.size() < 2 or not view.grow(60 * k).intersects(L[2]):
 			continue
+		if _sea_only and r.mode != "sea":
+			continue
 		var runs := _vis_runs(L, view.grow(20 * k))
 		if r.mode == "sea" and not layers.sea:
 			continue
@@ -3660,6 +3669,145 @@ var _rl_rect := Rect2()
 
 ## Слой путей перерисовать, если поменялись приближение (шагами), пути, поток товаров
 ## или карту увели за край уже нарисованного куска (рисуется с запасом в полэкрана вокруг)
+# ---------- Дороги ----------
+## Большаки соединяют главные города соседних областей и идут через посёлки и деревни по пути;
+## от каждого поселения, что осталось в стороне, — просёлок к ближайшей дороге своей области.
+## Строится один раз по соседству поселений (по нему же ходят войска), поэтому через море не идёт.
+var _roads: Array = []      # [PackedVector2Array точек, большак ли]
+var _roads_built := false
+
+
+func _sub_path(a: int, b: int, allowed: Dictionary) -> Array:
+	var S: Array = world["subs"]
+	var prev := {a: -1}
+	var q: Array = [a]
+	var qi := 0
+	while qi < q.size():
+		var u: int = q[qi]
+		qi += 1
+		if u == b:
+			break
+		for v in S[u].get("nb", []):
+			var vi := int(v)
+			if prev.has(vi) or not allowed.has(int(S[vi].region)):
+				continue
+			prev[vi] = u
+			q.append(vi)
+	if not prev.has(b):
+		return []
+	var path: Array = []
+	var c := b
+	while c != -1:
+		path.push_front(c)
+		c = int(prev[c])
+	return path
+
+
+func _road_curve(ids: Array, seed: int) -> PackedVector2Array:
+	# точки поселений → плавная кривая с небольшими изгибами (детерминированно)
+	var pts := PackedVector2Array()
+	for i in ids.size():
+		var p := _sub_pos(int(ids[i]))
+		pts.append(p)
+		if i + 1 < ids.size():
+			var q := _sub_pos(int(ids[i + 1]))
+			var mid := (p + q) * 0.5
+			var nrm := (q - p).orthogonal().normalized()
+			var h := float(((seed + i * 131) * 2654435761) % 1000) / 1000.0 - 0.5
+			pts.append(mid + nrm * h * p.distance_to(q) * 0.1)
+	# сглаживание Чайкина
+	for _it in 2:
+		if pts.size() < 3:
+			break
+		var o := PackedVector2Array([pts[0]])
+		for i in pts.size() - 1:
+			o.append(pts[i].lerp(pts[i + 1], 0.25))
+			o.append(pts[i].lerp(pts[i + 1], 0.75))
+		o.append(pts[pts.size() - 1])
+		pts = o
+	return pts
+
+
+func _build_roads() -> void:
+	_roads.clear()
+	_roads_built = true
+	var P: Array = world["provinces"]
+	var S: Array = world["subs"]
+	var on_road := {}
+	var done := {}
+	for p in P:
+		for nq in p.nb:
+			var q := int(nq)
+			if q < 0 or q >= P.size():
+				continue
+			var key := "%d|%d" % [mini(p.id, q), maxi(p.id, q)]
+			if done.has(key):
+				continue
+			done[key] = true
+			var path := _sub_path(int(p.city), int(P[q].city), {int(p.id): true, q: true})
+			if path.size() < 2 or path.size() > 10:
+				continue
+			for sid in path:
+				on_road[int(sid)] = true
+			_roads.append([_road_curve(path, int(p.id) * 977 + q), true])
+	# просёлки: от каждого поселения в стороне — к ближайшему поселению на дороге в своей области
+	for sb in S:
+		var sid := int(sb.id)
+		if on_road.has(sid):
+			continue
+		var allowed := {int(sb.region): true}
+		# поиск в ширину до первого поселения на дороге
+		var prev := {sid: -1}
+		var q2: Array = [sid]
+		var qi := 0
+		var hit := -1
+		while qi < q2.size():
+			var u: int = q2[qi]
+			qi += 1
+			if u != sid and on_road.has(u):
+				hit = u
+				break
+			for v in S[u].get("nb", []):
+				var vi := int(v)
+				if prev.has(vi) or not allowed.has(int(S[vi].region)):
+					continue
+				prev[vi] = u
+				q2.append(vi)
+		if hit < 0:
+			continue
+		var path2: Array = []
+		var c := hit
+		while c != -1:
+			path2.push_front(c)
+			c = int(prev[c])
+		for x in path2:
+			on_road[int(x)] = true
+		_roads.append([_road_curve(path2, sid * 31), false])
+
+
+func _draw_roads(ci: CanvasItem, view: Rect2, z: float, k: float) -> void:
+	if not _roads_built:
+		_build_roads()
+	var a := clampf((z - 1.05) / 0.5, 0.0, 1.0)
+	var big_w := clampf(1.1 * k, 0.32, 0.9)
+	var small_w := clampf(0.7 * k, 0.22, 0.6)
+	for r in _roads:
+		var pts: PackedVector2Array = r[0]
+		if pts.size() < 2:
+			continue
+		var bb := Rect2(pts[0], Vector2.ZERO)
+		bb = bb.expand(pts[pts.size() - 1]).expand(pts[pts.size() / 2])
+		if not view.intersects(bb.grow(12)):
+			continue
+		var big: bool = r[1]
+		if not big and z < 1.6:
+			continue
+		var w := big_w if big else small_w
+		var aa := a if big else a * clampf((z - 1.6) / 0.6, 0.0, 1.0)
+		ci.draw_polyline(pts, Color(0.24, 0.16, 0.08, 0.32 * aa), w + 0.8 * k, true)
+		ci.draw_polyline(pts, Color(0.8, 0.68, 0.48, 0.8 * aa) if big else Color(0.74, 0.64, 0.46, 0.65 * aa), w, true)
+
+
 func _check_route_layer() -> void:
 	if not game:
 		return
@@ -3669,16 +3817,19 @@ func _check_route_layer() -> void:
 	var zb := int(round(log(_zoom()) / log(1.15)))
 	var key := "%s|%d|%d|%d|%d|%s|%s" % [show_routes, zb, game.sim.routes_ver, int(world.get("turn", 0)), game.player, layers.get("sea", true), menu_all]
 	var view := _view_rect()
-	if key != _rl_key or (show_routes and not _rl_rect.encloses(view)):
+	if key != _rl_key or not _rl_rect.encloses(view):
 		_rl_key = key
 		_rl_rect = view.grow(maxf(view.size.x, view.size.y) * 0.6)
 		rl.queue_redraw()
 
 
 func _draw_route_layer(ci: CanvasItem) -> void:
-	if not show_routes or not game or game.sim.routes.is_empty():
+	if not game or game.sim.routes.is_empty():
 		return
+	# без слоя «Торговые пути» видны только морские: суда ходят между торговыми портами
+	_sea_only = not show_routes
 	_route_lines(ci, 1.0 / _zoom(), _rl_rect)
+	_sea_only = false
 
 
 func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
@@ -3703,6 +3854,8 @@ func _draw_routes(ci: CanvasItem, k: float, t: float, view: Rect2) -> void:
 		if pts.size() < 2 or not view.grow(60 * k).intersects(L[2]):
 			continue
 		if r.mode == "sea" and not layers.sea:
+			continue
+		if _sea_only and r.mode != "sea":
 			continue
 		if fl > 0.0 or mine or menu_all:
 			later.append([r, L, maxf(fl, top * 0.3) if menu_all else fl])
