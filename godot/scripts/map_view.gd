@@ -1653,6 +1653,7 @@ func _odds_bar(ci: CanvasItem, c: Vector2, wdt: float, frac: float, ca: Color, c
 func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) -> void:
 	var wr = game.sim.war
 	var fsc := TROOP_SC * 1.35
+	var lfsc := TROOP_SC * 1.9   # битва на суше крупнее: видно, кто теснит
 	var bsc := 1.0
 	# сражения на суше
 	for b in wr.battles():
@@ -1666,10 +1667,21 @@ func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) ->
 		if absf(dir.x) < 0.3:
 			dir = Vector2(signf(dir.x) if dir.x != 0 else 1.0, 0)
 		dir = Vector2(signf(dir.x), 0)
-		ci.draw_set_transform(pos, 0, Vector2(k, k) * fsc)
+		ci.draw_set_transform(pos, 0, Vector2(k, k) * lfsc)
 		var att: Array = wr._side_armies(b, "att")
 		var dfn: Array = wr._side_armies(b, "def")
-		# пыль и дым над полем боя
+		var terr := String(world["provinces"][int(b.get("pid", world["subs"][int(b.sub)].region))].terrain)
+		var wth := String((b.get("info", {}) as Dictionary).get("weather", "clear"))
+		# поле боя: местность под войсками (лес, холмы, горы, болото, пески, снег)
+		_battle_ground(ci, terr, int(b.id))
+		# линия фронта сдвигается к тому, кто проигрывает; у проигравшего лежат павшие
+		var chb := float(b.chance) / 100.0
+		var push := (chb - 0.5) * 2.0
+		var front := -dir.x * -push * 9.0
+		_battle_fallen(ci, -dir.x, chb, int(b.hours), int(b.id))
+		_battle_fallen(ci, dir.x, 1.0 - chb, int(b.hours), int(b.id) + 7)
+		ci.draw_set_transform(pos + Vector2(front * k * lfsc, 0), 0, Vector2(k, k) * lfsc)
+		# пыль и дым над схваткой
 		for i in 5:
 			var ph := fmod(t * 0.6 + i * 0.21, 1.0)
 			var dp := Vector2(sin(i * 2.3 + t) * 6.0, -4.0 - ph * 14.0)
@@ -1681,6 +1693,8 @@ func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) ->
 			var sp := Vector2(sin(t * 9.0 + i * 1.7) * 3.0, -7.0 + cos(t * 7.0 + i) * 3.0)
 			if fmod(t * 4.0 + i * 0.37, 1.0) < 0.5:
 				ci.draw_circle(sp, 0.9, Color(1, 0.9, 0.4, 0.9))
+		ci.draw_set_transform(pos, 0, Vector2(k, k) * lfsc)
+		_battle_weather(ci, wth, t)
 		ci.draw_set_transform(pos, 0, Vector2(k, k) * bsc)
 		var ca: Color = world["nations"][int(b.ao)]["color"]
 		var cd: Color = world["nations"][int(b.do)]["color"]
@@ -1692,9 +1706,25 @@ func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) ->
 		var ud: int = wr.side_units(b, "def")
 		var lt := "%d%% · %dк" % [int(round(left_f * 100)), ua if dir.x >= 0 else ud]
 		var rt := "%dк · %d%%" % [ud if dir.x >= 0 else ua, int(round((1.0 - left_f) * 100))]
-		_odds_bar(ci, Vector2(0, -40), 120.0, left_f, left_c, right_c, lt, rt, "Битва · %d ч" % int(b.hours))
-		Flags.draw(ci, world, int(b.ao) if dir.x >= 0 else int(b.do), Rect2(Vector2(-76, -44), Vector2(12, 8)))
-		Flags.draw(ci, world, int(b.do) if dir.x >= 0 else int(b.ao), Rect2(Vector2(64, -44), Vector2(12, 8)))
+		var wname: String = wr.WEATHER.get(wth, "") if wth != "clear" else ""
+		_odds_bar(ci, Vector2(0, -62), 130.0, left_f, left_c, right_c, lt, rt, "")
+		var info_txt := "Битва · %s%s · %d ч" % [wr.TERRAIN_RU.get(terr, terr), (" · " + wname) if wname != "" else "", int(b.hours)]
+		var itw := _font.get_string_size(info_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		ci.draw_string_outline(_font, Vector2(-itw / 2, -80), info_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 3, Color(0, 0, 0, 0.8))
+		ci.draw_string(_font, Vector2(-itw / 2, -80), info_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 0.88, 0.5))
+		# кто берёт верх — крупно над полосой
+		var lead_txt := "Равный бой"
+		var lead_col := Color(1, 0.95, 0.8)
+		if absf(chb - 0.5) >= 0.08:
+			var lw: int = int(b.ao) if chb > 0.5 else int(b.do)
+			lead_txt = "%s %s" % [String(world["nations"][lw].base), "теснит врага" if absf(chb - 0.5) < 0.25 else "побеждает"]
+			lead_col = (world["nations"][lw]["color"] as Color).lightened(0.35)
+		var lfs := 13
+		var ltw := _font.get_string_size(lead_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, lfs).x
+		ci.draw_string_outline(_font, Vector2(-ltw / 2, -95), lead_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, lfs, 4, Color(0, 0, 0, 0.85))
+		ci.draw_string(_font, Vector2(-ltw / 2, -95), lead_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, lfs, lead_col)
+		Flags.draw(ci, world, int(b.ao) if dir.x >= 0 else int(b.do), Rect2(Vector2(-81, -66), Vector2(12, 8)))
+		Flags.draw(ci, world, int(b.do) if dir.x >= 0 else int(b.ao), Rect2(Vector2(69, -66), Vector2(12, 8)))
 	# морские сражения
 	for s in wr.sea_battles():
 		var pos2 := Vector2(float(s.x) + 0.5, float(s.y) + 0.5) * CELL
@@ -1769,6 +1799,82 @@ func _draw_battles(ci: CanvasItem, view: Rect2, z: float, k: float, t: float) ->
 			ci.draw_set_transform(cp2, 0, Vector2(k, k))
 			_odds_bar(ci, Vector2(0, 30), 80.0, lost, world["nations"][by]["color"] if by >= 0 else Color.RED, (world["nations"][p.owner]["color"] as Color).darkened(0.2), "захвачено %d%%" % int(lost * 100), "", "")
 	ci.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+
+## Земля под битвой: овал местности с приметами — деревья, холмы, скалы, кочки, барханы, снег
+func _battle_ground(ci: CanvasItem, terr: String, seed: int) -> void:
+	var cols := {"plains": Color("#8fa65a"), "steppe": Color("#b9ae6a"), "forest": Color("#4f7a3c"), "taiga": Color("#46684a"),
+		"hills": Color("#9a9a5e"), "mountains": Color("#8d8a80"), "desert": Color("#d8bf82"), "tundra": Color("#b7c0b0"),
+		"jungle": Color("#3f7a3a"), "swamp": Color("#5f7452")}
+	var gc: Color = cols.get(terr, Color("#8fa65a"))
+	ci.draw_colored_polygon(_ell(Vector2(0, 1), 44, 15, 32), Color(gc.r, gc.g, gc.b, 0.0).lerp(gc, 0.35))
+	ci.draw_colored_polygon(_ell(Vector2(0, 1), 38, 12, 32), Color(gc.r, gc.g, gc.b, 0.75))
+	ci.draw_polyline(_ell(Vector2(0, 1), 38, 12, 32) + PackedVector2Array([Vector2(38, 1)]), gc.darkened(0.35), 0.8, true)
+	var rnd := func(i: int) -> float: return fmod(absf(sin(float(seed * 31 + i) * 12.9898) * 43758.5453), 1.0)
+	for i in 9:
+		var ang: float = rnd.call(i) * TAU
+		var rr: float = 0.55 + rnd.call(i + 50) * 0.4
+		var o := Vector2(cos(ang) * 36.0 * rr, 1.0 + sin(ang) * 11.0 * rr)
+		if absf(o.x) < 8.0:
+			continue
+		match terr:
+			"forest", "jungle":
+				ci.draw_line(o, o + Vector2(0, -3), Color("#4a3320"), 1.0)
+				ci.draw_circle(o + Vector2(0, -5), 3.2, gc.darkened(0.25))
+				ci.draw_circle(o + Vector2(-0.8, -5.8), 1.4, gc.lightened(0.15))
+			"taiga":
+				ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-3, 0), o + Vector2(0, -8), o + Vector2(3, 0)]), gc.darkened(0.35))
+			"hills":
+				ci.draw_colored_polygon(_ell(o, 6, 3, 12).slice(6, 12) + PackedVector2Array([o + Vector2(6, 0)]), gc.darkened(0.2))
+			"mountains":
+				ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-5, 1), o + Vector2(-0.5, -7), o + Vector2(4.5, 1)]), Color("#6d6a62"))
+				ci.draw_colored_polygon(PackedVector2Array([o + Vector2(-2, -4), o + Vector2(-0.5, -7), o + Vector2(1.2, -4)]), Color("#eeeeea"))
+			"swamp":
+				ci.draw_colored_polygon(_ell(o, 4, 1.5, 10), Color("#3d5a66"))
+				ci.draw_line(o + Vector2(2, 0), o + Vector2(2.6, -4), Color("#556b2f"), 0.8)
+			"desert":
+				ci.draw_arc(o + Vector2(0, 3), 6.0, PI * 1.15, PI * 1.85, 8, gc.darkened(0.2), 1.2, true)
+			"tundra":
+				ci.draw_circle(o, 1.6, Color("#f4f6f8"))
+			_:
+				ci.draw_line(o, o + Vector2(-1, -3), gc.darkened(0.3), 0.8)
+				ci.draw_line(o + Vector2(1.5, 0), o + Vector2(2.2, -2.5), gc.darkened(0.3), 0.8)
+
+
+## Павшие на стороне side: чем хуже идут дела у стороны и чем дольше бой, тем их больше
+func _battle_fallen(ci: CanvasItem, side: float, share: float, hours: int, seed: int) -> void:
+	var n := clampi(int((1.0 - share) * 2.0 + hours / 6), 0, 7)
+	for i in n:
+		var x := side * (10.0 + fmod(float(seed * 17 + i * 23), 22.0))
+		var y := 3.0 + fmod(float(seed * 7 + i * 11), 7.0) - 2.0
+		var o := Vector2(x, y)
+		ci.draw_line(o + Vector2(-2.5, 0), o + Vector2(2.5, 0.5), Color(0.32, 0.26, 0.2, 0.85), 1.4)
+		ci.draw_circle(o + Vector2(3.0, 0.3), 0.9, Color(0.82, 0.68, 0.52, 0.85))
+		if i % 3 == 0:
+			ci.draw_line(o + Vector2(-1, -2), o + Vector2(1.5, 1.5), Color(0.25, 0.22, 0.2, 0.8), 0.6)
+
+
+## Погода над полем боя: дождь, снег, туман, зной
+func _battle_weather(ci: CanvasItem, wth: String, t: float) -> void:
+	match wth:
+		"rain":
+			for i in 14:
+				var x := fmod(i * 7.3 + t * 30.0, 70.0) - 35.0
+				var y := fmod(i * 5.1 + t * 60.0, 34.0) - 30.0
+				ci.draw_line(Vector2(x, y), Vector2(x - 1.2, y + 4.0), Color(0.75, 0.82, 0.95, 0.55), 0.7)
+		"snow":
+			for i in 14:
+				var x := fmod(i * 7.3 + sin(t + i) * 3.0, 70.0) - 35.0
+				var y := fmod(i * 5.1 + t * 10.0, 34.0) - 30.0
+				ci.draw_circle(Vector2(x, y), 0.9, Color(1, 1, 1, 0.85))
+		"fog":
+			for i in 3:
+				var x := sin(t * 0.3 + i * 2.0) * 10.0
+				ci.draw_colored_polygon(_ell(Vector2(x, -6.0 - i * 5.0), 34.0, 4.0, 16), Color(0.9, 0.9, 0.92, 0.22))
+		"heat":
+			for i in 4:
+				var y := -18.0 - i * 4.0 + sin(t * 2.0 + i) * 1.0
+				ci.draw_line(Vector2(-26, y), Vector2(26, y), Color(1, 0.85, 0.5, 0.12), 1.2)
 
 
 ## Одна сторона боя: до трёх бойцов её родов войск; side — с какой стороны от центра (−1 слева)
@@ -2514,7 +2620,7 @@ func _draw_free_art(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> bool:
 ## Город сверху, как на плане: у каждой из 9 культур свой рисунок (art/cities/<вид>_<культура>.png).
 ## Культура — того народа, что живёт в области: захваченный город выглядит по-старому, пока народ не сольётся.
 ## Небольшие, чтобы между городами были видны области и их границы
-const CITY_SIZE := {"capital": 46.0, "city": 34.0, "fortress": 30.0, "port": 34.0, "town": 20.0, "village": 16.0}
+const CITY_SIZE := {"capital": 58.0, "city": 46.0, "fortress": 42.0, "port": 46.0, "town": 30.0, "village": 22.0}
 const CULT_FALLBACK := {"republic": "west", "priest": "priest_south"}
 var _cgroup := {}
 
@@ -2540,34 +2646,85 @@ func _city_group(p: Dictionary, owner: int) -> String:
 	return g
 
 
+## Квадратные города (art/cities2, рисует ui_src/make_cities.py): стены, башни, кварталы.
+## Три слоя: основа, крыши в главный цвет страны и крыши во второй цвет флага. Вариант — по номеру поселения.
+const CITY2_KINDS := ["capital", "city", "fortress", "town", "village", "port_s", "port_n", "port_e", "port_w"]
+const CITY2_CELL := 192
+const CITY2_FAMILY := {"west": "stone", "highland": "stone", "north": "stone", "tsar": "stone",
+	"ashur": "south", "sultan": "south", "priest_south": "south", "steppe": "wood", "jungle": "wood"}
+const FREE_ROOFS := [Color("#b4643c"), Color("#9a7a52"), Color("#8c5a3a"), Color("#a88a5c"), Color("#7a6248")]
+var _city2 := {}
+
+
+func _city2_tex(fam: String, layer: String) -> Texture2D:
+	var key := fam + "_" + layer
+	if not _city2.has(key):
+		var path := "res://art/cities2/%s.png" % key
+		_city2[key] = load(path) if ResourceLoader.exists(path) else null
+	return _city2[key]
+
+
 func _draw_city_plan(ci: CanvasItem, sb: Dictionary, p: Dictionary, owner: int, free := false) -> bool:
 	var kind := _settle_kind(sb, p)
-	if free:
-		kind = "town" if sb.kind == "city" else "village"
-	elif kind == "city":
-		if int(p.fort) >= 2:
+	if kind == "city":
+		if int(p.fort) >= 2 and not free:
 			kind = "fortress"
 		elif sb.get("coast", false):
-			kind = "port"
-	var g := _city_group(p, owner)
-	var mirror := kind in ["town", "village"] and (int(sb.id) * 7919) % 2 == 1
-	var tex := _art("cities/%s_%s%s" % [kind, g, "_m" if mirror else ""])
-	if not tex:
+			if not sb.has("sea_dir"):
+				sb.sea_dir = _sea_dir(sb)
+			var sv: Vector2 = sb.sea_dir
+			if sv != Vector2.ZERO:
+				kind = ("port_e" if sv.x > 0 else "port_w") if absf(sv.x) > absf(sv.y) else ("port_s" if sv.y > 0 else "port_n")
+	var fam: String = CITY2_FAMILY.get(_city_group(p, owner), "stone")
+	var base := _city2_tex(fam, "base")
+	if base == null:
 		return false
-	var d: float = CITY_SIZE.get(kind, 44.0)
-	var sz := Vector2(d, d)
+	var col := CITY2_KINDS.find(kind)
+	if col < 0:
+		col = 1
+	var row := (int(sb.id) * 7919 + 3) % 6
+	var src := Rect2(col * CITY2_CELL, row * CITY2_CELL, CITY2_CELL, CITY2_CELL)
+	var d: float = CITY_SIZE.get(kind if not kind.begins_with("port") else "port", 44.0)
+	var dst := Rect2(Vector2(-d, -d) * 0.5, Vector2(d, d))
 	var ruin: float = sb.get("ruin", 0.0)
 	var mod := Color(1, 1, 1).lerp(Color(0.5, 0.45, 0.4), clampf(ruin, 0.0, 1.0) * 0.75)
-	if free:
-		mod = mod * Color(0.8, 0.78, 0.74)
 	mod.a = _settle_a
-	ci.draw_texture_rect(tex, Rect2(-sz * 0.5, sz), false, mod)
-	_draw_damage(ci, sb, p, sz * 0.8)
-	if not free and _settle_a > 0.6 and kind != "village":
-		_settlement_flag(ci, sb, p, owner, Vector2(sz.x * 0.04, -sz.y * 0.42), sz.y * 0.16)
+	# цвета крыш: у страны — её цвет и второй цвет флага, у вольных — земляные, у каждого города свои
+	var ca: Color
+	var cb: Color
+	if owner >= 0:
+		ca = world["nations"][owner]["color"]
+		var sh: Array = Flags.shapes(world, owner)
+		cb = sh[1].c if sh.size() > 1 else ca.lightened(0.45)
+		if cb.get_luminance() < 0.12 or absf(cb.get_luminance() - ca.get_luminance()) < 0.04:
+			cb = ca.lightened(0.5)
+		# у каждого города чуть свой оттенок
+		var jit := float((int(sb.id) * 37) % 7 - 3) * 0.035
+		ca = ca.lightened(jit) if jit > 0 else ca.darkened(-jit)
+	else:
+		ca = FREE_ROOFS[int(sb.id) % FREE_ROOFS.size()]
+		cb = FREE_ROOFS[(int(sb.id) + 2) % FREE_ROOFS.size()].lightened(0.2)
+	# крыши светлее цвета страны: маска умножает, поэтому поднимаем тёмные цвета
+	ca = ca.lerp(Color.WHITE, 0.28)
+	cb = cb.lerp(Color.WHITE, 0.15)
+	ci.draw_texture_rect_region(base, dst, src, mod)
+	var ra := _city2_tex(fam, "roofa")
+	if ra:
+		ci.draw_texture_rect_region(ra, dst, src, Color(ca.r * mod.r, ca.g * mod.g, ca.b * mod.b, mod.a))
+	var rb := _city2_tex(fam, "roofb")
+	if rb:
+		ci.draw_texture_rect_region(rb, dst, src, Color(cb.r * mod.r, cb.g * mod.g, cb.b * mod.b, mod.a))
+	_draw_damage(ci, sb, p, Vector2(d, d) * 0.8)
+	if not free and owner >= 0 and _settle_a > 0.6 and kind != "village":
+		_settlement_flag(ci, sb, p, owner, Vector2(d * 0.04, -d * 0.42), d * 0.16)
+	if free and sb.kind == "city" and _settle_a > 0.6:
+		# рваное знамя вольного города
+		var top := Vector2(d * 0.06, -d * 0.4)
+		ci.draw_line(top + Vector2(0, d * 0.2), top + Vector2(0.6, -9), Color(0.25, 0.17, 0.09), 1.0)
+		ci.draw_colored_polygon(PackedVector2Array([top + Vector2(0.6, -9), top + Vector2(7, -8), top + Vector2(5.4, -6.6), top + Vector2(7.2, -5), top + Vector2(0.6, -4.6)]), Color(0.55, 0.45, 0.3, _settle_a))
 	if sb.occ >= 0:
-		ci.draw_line(Vector2(9, 3), Vector2(9, -9), Color(0.15, 0.1, 0.06), 1.0)
-		Flags.draw(ci, world, sb.occ, Rect2(Vector2(9, -9), Vector2(7.5, 5)))
+		ci.draw_line(Vector2(d * 0.3, 3), Vector2(d * 0.3, -9), Color(0.15, 0.1, 0.06), 1.0)
+		Flags.draw(ci, world, sb.occ, Rect2(Vector2(d * 0.3, -9), Vector2(7.5, 5)))
 	return true
 
 

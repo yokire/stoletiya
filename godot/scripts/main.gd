@@ -1359,6 +1359,53 @@ func _self_test() -> void:
 		await get_tree().create_timer(0.6).timeout
 		var c2: Dictionary = world["provinces"][int(tps2[0].id)]
 		camera.position = Vector2(c2.x, c2.y) * WorldGen.CELL
+	elif what == "battleshots":
+		# битвы на разной местности и с разным перевесом: /tmp/bt_<n>.png
+		world["pending"].clear()
+		dialog.visible = false
+		var me2 := game.player
+		var foe2 := -1
+		for n in world["nations"]:
+			if n.alive and n.id != me2 and game.sim.are_neighbors(me2, n.id):
+				foe2 = n.id
+				break
+		world["truces"].erase(game.sim.key(me2, foe2))
+		world["naps"].erase(game.sim.key(me2, foe2))
+		if not game.sim.at_war(me2, foe2):
+			game.sim.declare_war(me2, foe2)
+		world["pending"].clear()
+		dialog.visible = false
+		var pcb: Dictionary = world["provinces"][world["nations"][me2]["capital"]]
+		var sid: int = int(pcb.subs[1]) if pcb.subs.size() > 1 else int(pcb.city)
+		var mk := func(o: int, u: int) -> Dictionary:
+			var a2 := {"id": world["next_army"], "owner": o, "units": u, "at": sid, "path": [], "prog": 0.0, "edge": 0.0}
+			world["next_army"] += 1
+			world["armies"].append(a2)
+			game.sim.war.comp(a2)
+			return a2
+		var aa: Dictionary = mk.call(me2, 14)
+		var ff: Dictionary = mk.call(foe2, 11)
+		game.sim.war.start_battle(aa, [ff], pcb)
+		var bb: Dictionary = game.sim.war.battles()[game.sim.war.battles().size() - 1]
+		var sp: Dictionary = world["subs"][sid]
+		camera.position = Vector2(sp.x + 0.5, sp.y + 0.2) * WorldGen.CELL
+		camera.zoom = Vector2(3.0, 3.0)
+		map._redraw()
+		var sets := [["plains", "clear", 50.0, 2], ["forest", "rain", 70.0, 9], ["mountains", "snow", 22.0, 14], ["desert", "heat", 88.0, 20], ["swamp", "fog", 40.0, 6], ["taiga", "clear", 60.0, 4]]
+		var orig: String = pcb.terrain
+		for i in sets.size():
+			var st3: Array = sets[i]
+			pcb.terrain = st3[0]
+			bb.info.weather = st3[1]
+			bb.chance = st3[2]
+			bb.hours = st3[3]
+			map._redraw_dyn()
+			for _i in 4:
+				await get_tree().process_frame
+			await get_tree().create_timer(0.4).timeout
+			get_viewport().get_texture().get_image().save_png("/tmp/bt_%d.png" % i)
+			printerr("СНИМОК битва ", st3)
+		pcb.terrain = orig
 	elif what == "zoomshots":
 		# города и войска при разном приближении: на экране должны быть одного размера
 		world["pending"].clear()
