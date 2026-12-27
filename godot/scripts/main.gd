@@ -1406,6 +1406,9 @@ func _self_test() -> void:
 			get_viewport().get_texture().get_image().save_png("/tmp/bt_%d.png" % i)
 			printerr("СНИМОК битва ", st3)
 		pcb.terrain = orig
+	elif what == "mainmenu":
+		_show_menu()
+		await get_tree().create_timer(2.5).timeout
 	elif what == "roadshots":
 		# дороги разных уровней, войско «стой» посреди дороги и войско в своей точке земли
 		world["pending"].clear()
@@ -2774,7 +2777,7 @@ func _show_menu() -> void:
 	if has_save:
 		menu_box.add_child(_menu_btn("Продолжить игру", "play", _load_game, true))
 	menu_box.add_child(_menu_btn("Начать кампанию", "crown", func(): _create_world(), not has_save))
-	menu_box.add_child(_menu_btn("Обучение: первая война", "note", func(): _start_tutorial(), false))
+	menu_box.add_child(_menu_btn("Обучение: первая война", "map", func(): _start_tutorial(), false))
 	menu_box.add_child(_menu_btn("Выйти", "exit", func(): get_tree().quit(), false))
 	menu_box.add_child(_music_row())
 	if music:
@@ -2823,6 +2826,8 @@ func _music_row() -> Control:
 	mute.custom_minimum_size = Vector2(130, 34)
 	h.add_child(mute)
 	var now := _note("")
+	# в главном меню — только громкость, без строки «сейчас играет»
+	now.visible = false
 	v.add_child(now)
 	var upd := func():
 		if music and not music.muted and music.now_playing() != "":
@@ -3695,6 +3700,10 @@ func _panel_province(pid: int) -> void:
 		if world["subs"][sid].occ >= 0:
 			occ += 1
 	c.add_child(UiTheme.row("Провинций", ("%d, занято врагом %d" % [p.subs.size(), occ]) if occ > 0 else str(p.subs.size())))
+	# Разрушенная область: «Состояние» с кнопкой «Восстановить» — наверх, чтобы не искать
+	var ruined := owner == me and (float(game.sim.occup.damage(p)) > 0.02 or game.sim.region_ruin(p) > 0.02)
+	if ruined:
+		_war_status_card(pid)
 	# Дорога области: уровень, скорость походов, прокладка следующей
 	var rl: int = game.sim.road_of(pid)
 	var rdc := _card("Дорога")
@@ -3752,7 +3761,8 @@ func _panel_province(pid: int) -> void:
 	var sg: Dictionary = game.sim.war.siege_of(pid)
 	if not sg.is_empty():
 		_siege_card(pid, int(sg.owner) == game.player)
-	_war_status_card(pid)
+	if not ruined:
+		_war_status_card(pid)
 	if owner == me:
 		var n: Dictionary = world["nations"][me]
 		var mo = game.sim.mobil
@@ -6635,8 +6645,18 @@ func _show_game_menu() -> void:
 		_save_game()
 		get_tree().quit()))
 	menu_box.add_child(_music_row())
-	var every := {1: "каждый месяц", 3: "раз в 3 месяца", 6: "раз в полгода", 12: "раз в год"}
-	menu_box.add_child(_note("Игра сохраняется сама %s. Звук, карта, клавиши и анимации — в «Настройках»." % String(every.get(autosave_months, "каждый месяц"))))
+	# окно обучения не лезет поверх меню; вернётся, когда меню закроют
+	if tut and tut.visible:
+		tut.visible = false
+		if not menu.visibility_changed.is_connected(_on_game_menu_vis):
+			menu.visibility_changed.connect(_on_game_menu_vis)
+
+
+func _on_game_menu_vis() -> void:
+	if not menu.visible and mode == "play" and tut and tut.active() and not dialog.visible:
+		tut.visible = true
+	if not menu.visible and menu.visibility_changed.is_connected(_on_game_menu_vis):
+		menu.visibility_changed.disconnect(_on_game_menu_vis)
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -9105,6 +9125,25 @@ func _panel_provinces() -> void:
 	side_title.text = "Провинции"
 	var own: Array = sim.provinces_of(me)
 	side_body.add_child(_note("%d областей. Нажмите на карточку — карта покажет область." % own.size()))
+	# разрушенные войной области — сразу с кнопкой восстановления
+	var ruins: Array = own.filter(func(q): return float(sim.occup.damage(q)) > 0.02 or sim.region_ruin(q) > 0.02)
+	if not ruins.is_empty():
+		var rc0 := _card("Разрушенные области")
+		var gold_now := float(world["nations"][me].gold)
+		for q in ruins:
+			var qq: Dictionary = q
+			var dm := maxf(float(sim.occup.damage(qq)), sim.region_ruin(qq))
+			if int(qq.get("rebuild", 0)) > 0:
+				rc0.add_child(UiTheme.row(qq.name, "разрушено %d%% · отстраивают, ещё %d мес." % [int(dm * 100), int(qq.rebuild)]))
+				continue
+			var cost0: float = sim.occup.rebuild_cost(qq)
+			var occ0: bool = sim.occup.occupied_by(qq) >= 0 or qq.get("revolt", false)
+			var bt0 := _btn("%s · разрушено %d%% · восстановить за %d мон." % [qq.name, int(dm * 100), int(cost0)], func():
+				var r0: Dictionary = sim.occup.start_rebuild(qq)
+				toast("Начали отстраивать %s: полгода работ." % qq.name if r0.ok else String(r0.why))
+				_refresh_panel(), true, occ0 or gold_now < cost0)
+			rc0.add_child(_fit(bt0))
+		rc0.add_child(_note("Без денег отстраивается само, но втрое медленнее. Под врагом и в мятеже не строят."))
 	var fl := HFlowContainer.new()
 	fl.add_theme_constant_override("h_separation", 2)
 	side_body.add_child(fl)

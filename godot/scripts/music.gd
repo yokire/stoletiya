@@ -6,7 +6,7 @@ extends Node
 ## Смена пьес плавная; громкость и «без звука» сохраняются в user://settings.cfg.
 
 const TRACKS := {"menu": "res://music/menu.mp3", "epic1": "res://music/epic1.mp3", "epic2": "res://music/epic2.mp3", "epic3": "res://music/epic3.mp3", "onslaught": "res://music/onslaught.mp3", "battle": "res://music/battle.mp3", "conqueror": "res://music/conqueror.mp3", "peace": "res://music/peace.ogg", "journey": "res://music/journey.ogg", "war": "res://music/war.ogg"}
-const NAMES := {"menu": "Тема главного меню", "epic1": "Эпос I", "epic2": "Эпос II", "epic3": "Эпос III: Великая битва", "onslaught": "Натиск (присланная запись)", "battle": "Битва (присланная запись)", "conqueror": "March of the Conqueror", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
+const NAMES := {"menu": "Столетия", "epic1": "Эпос I", "epic2": "Эпос II", "epic3": "Эпос III: Великая битва", "onslaught": "Натиск", "battle": "Битва", "conqueror": "Марш завоевателя", "peace": "Мирное королевство", "journey": "Дорога через степь", "war": "Знамёна"}
 ## Очередь пьес: мирная и военная; кончилась пьеса — играет следующая
 const PEACE_LIST := ["conqueror", "peace", "conqueror", "journey"]
 const WAR_LIST := ["epic3", "battle", "epic1", "onslaught", "war", "epic2", "conqueror"]
