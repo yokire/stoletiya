@@ -2620,7 +2620,7 @@ func _draw_free_art(ci: CanvasItem, sb: Dictionary, p: Dictionary) -> bool:
 ## Город сверху, как на плане: у каждой из 9 культур свой рисунок (art/cities/<вид>_<культура>.png).
 ## Культура — того народа, что живёт в области: захваченный город выглядит по-старому, пока народ не сольётся.
 ## Небольшие, чтобы между городами были видны области и их границы
-const CITY_SIZE := {"capital": 58.0, "city": 46.0, "fortress": 42.0, "port": 46.0, "town": 30.0, "village": 22.0}
+const CITY_SIZE := {"capital": 78.0, "city": 56.0, "fortress": 44.0, "port": 56.0, "town": 44.0, "village": 34.0}
 const CULT_FALLBACK := {"republic": "west", "priest": "priest_south"}
 var _cgroup := {}
 
